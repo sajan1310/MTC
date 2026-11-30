@@ -1201,7 +1201,16 @@ body.mb-selecting select.mb-chip-select { pointer-events: none; }
 
 /* What a lot is, beyond its number: the colours that make it up, the
    product it is for, an output that is not the process's own, what it
-   pays. One wrapping line of small print under the title row. */
+   pays. One wrapping line of small print under the title row.
+
+   Each piece stays whole while it fits on a line of its own -- flex-wrap
+   moves a piece down at its full width -- and wraps inside itself only
+   when it is wider than the card. It used to be white-space: nowrap,
+   which let a long output or product name ("Output: 20" Orange-White /
+   Black Fitted Frame ...") run off the card's edge and set the whole
+   screen scrolling sideways, on the phone and in the tablet's card grid
+   alike. overflow-wrap: anywhere covers a name with no spaces to break
+   at, which would otherwise overflow the same way. */
 .mapp-lot-extras {
   display: flex;
   flex-wrap: wrap;
@@ -1209,6 +1218,7 @@ body.mb-selecting select.mb-chip-select { pointer-events: none; }
   margin-top: var(--mb-sp-2);
   font-size: 0.8125rem;
   color: var(--mb-steel);
+  overflow-wrap: anywhere;
 }
 
 .mapp-lot-colors-text {
@@ -1216,7 +1226,7 @@ body.mb-selecting select.mb-chip-select { pointer-events: none; }
   font-weight: 600;
 }
 
-.mapp-lot-extra { white-space: nowrap; }
+.mapp-lot-extra { min-width: 0; }
 /* "Received 4 · Balance 6" on an open lot's card (migration 055). */
 .mapp-lot-received { font-weight: 700; color: var(--mb-ink); }
 
