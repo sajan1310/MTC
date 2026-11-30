@@ -276,7 +276,11 @@
 // main thread; the inspection checklist takes one photo at a time and, when
 // Android closes the app for the camera, reopens on that lot. mobile.js and
 // mobile_styles.css carry it.
-const CACHE_NAME = 'erp-mobile-shell-v113';
+// v114: a long output or product name on a Production card wraps inside the
+// card instead of running off its edge and scrolling the whole screen
+// sideways, on the phone and in the tablet's card grid. mobile_styles.css
+// carries it.
+const CACHE_NAME = 'erp-mobile-shell-v114';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so
