@@ -140,21 +140,34 @@ describe('built-in roles', () => {
     expect(document.querySelectorAll('#mapp-drawer-body .mapp-group')).toHaveLength(MApp.Drawer.GROUPS.length);
   });
 
-  test('a User keeps every page, with no figures', () => {
+  test('a User keeps every page but the admin ones, with no figures', () => {
     mount(USER);
 
     expect(MApp.Access.isLimited()).toBe(false);
     expect(MApp.Access.seesFigures()).toBe(false);
-    expect(MApp.Shortcuts.available()).toHaveLength(MApp.Shortcuts.DESTINATIONS.length);
+    // Rates (2026-12-06) is the one module only an admin opens.
+    const forAdmins = MApp.Shortcuts.DESTINATIONS.filter(d => d.needs === 'admin').map(d => d.key);
+    expect(forAdmins).toEqual(['rates']);
+    expect(MApp.Shortcuts.available().map(d => d.key))
+      .toEqual(MApp.Shortcuts.DESTINATIONS.map(d => d.key).filter(key => !forAdmins.includes(key)));
     expect(MApp.TabBar.defaults()).toEqual(MApp.TabBar.DEFAULTS);
   });
 
   test('admin screens are offered to admins only', () => {
     mount(USER);
     expect(MApp.GlobalSearch.destinations().map(d => d.label)).not.toContain('Custom Roles');
+    expect(MApp.GlobalSearch.destinations().map(d => d.label)).not.toContain('Rates');
+    MApp.Shell.showTab('more');
+    expect(content().querySelector('[data-dest="rates"]')).toBeNull();
+    MApp.Drawer.render();
+    expect(document.getElementById('mapp-drawer-body').textContent).not.toContain('Rates');
 
     mount(ADMIN);
-    expect(MApp.GlobalSearch.destinations().map(d => d.label)).toContain('Custom Roles');
+    expect(MApp.GlobalSearch.destinations().map(d => d.label)).toEqual(expect.arrayContaining(['Custom Roles', 'Rates']));
+    MApp.Shell.showTab('more');
+    expect(content().querySelector('[data-dest="rates"]')).not.toBeNull();
+    MApp.Drawer.render();
+    expect(document.getElementById('mapp-drawer-body').textContent).toContain('Rates');
   });
 
   test('with no user on the page nothing is hidden', () => {

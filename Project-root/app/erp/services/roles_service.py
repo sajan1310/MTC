@@ -89,6 +89,9 @@ _LEVELS = ("viewer", "commenter", "editor")
 TAB_BY_SERVICE_MODULE = {
     "vendors_service": "vendorMaster",
     "items_service": "itemMaster",
+    # getItemRates is Admin-only (roles={"admin"}), which already keeps
+    # every custom role out; mapped as well so the tab gate agrees.
+    "rates_service": "itemMaster",
     "po_service": "poLedger",
     "bill_service": "billLedger",
     "return_service": "returnLedger",

@@ -36,6 +36,7 @@ from . import profile_service  # noqa: F401
 from . import roles_service  # noqa: F401
 from . import remarks_service  # noqa: F401
 from . import audit_service  # noqa: F401
+from . import rates_service  # noqa: F401
 
 __all__ = [
     "activity_service",
@@ -67,4 +68,5 @@ __all__ = [
     "roles_service",
     "remarks_service",
     "audit_service",
+    "rates_service",
 ]

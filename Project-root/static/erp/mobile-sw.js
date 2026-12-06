@@ -283,7 +283,12 @@
 // v115: editing a process resends its saved Primary Axis and Dispatch
 // Differentiator instead of blanking them, and says when only the desktop
 // can set a missing Primary Axis. mobile.js carries it.
-const CACHE_NAME = 'erp-mobile-shell-v115';
+// v117 (v116 is the inspection photo change, on a branch of its own): a
+// Rates screen for Admin and Super Admin under More > Lookup -- search an
+// item, size or vendor, and compare an item's vendors by their latest bill
+// or PO, with every purchase's date. mobile.js, mobile_styles.css and
+// mobile_views.html carry it.
+const CACHE_NAME = 'erp-mobile-shell-v117';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so
