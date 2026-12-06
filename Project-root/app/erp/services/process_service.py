@@ -636,43 +636,12 @@ def save_process(conn, cur, form_data):
         form_data.get("colorLinks"), "Invalid color link data format."
     )
 
-    # Uses the already-PERSISTED color links (_get_all_process_color_links),
-    # not the just-submitted `color_links` above -- those arrive in a
-    # process-relative client shape ({otherProcessId, myColor, ...}, see
-    # _save_process_color_links_for_process), not the absolute
-    # {processAId, processBId, ...} shape _compute_color_axes_for_process
-    # expects. A link added in this very save therefore isn't reflected in
-    # this one default-label resolution; links only affect axis
-    # merging/labels, and the first-in-recipe-order pick itself is stable
-    # either way, so this is a harmless simplification, not a correctness gap.
+    # The Process form asks previewProcessColorAxes for these same axes
+    # (one helper, _color_axes_for_form_recipe), so its Primary Axis picker
+    # is on screen exactly when the check below would refuse a blank one.
     if not primary_color_axis:
-        pool_rows = _get_all_warehouse_pool_rows_for_color_axes(cur)
-        saved_color_links = _get_all_process_color_links(cur)
-        # _compute_color_axes_for_process indexes itemName/sourceType/
-        # colorGroup directly (no .get() fallback) -- it's normally fed
-        # DB-read rows (_fetch_process_components), which always carry
-        # every key. `components` here is the raw, just-submitted client
-        # array instead, which may omit any of them (e.g. a component with
-        # no sourceType typed yet), so it needs the same normalization
-        # _save_process_components_for_process applies before insert.
-        axis_components = [
-            {
-                "itemName": str((c or {}).get("itemName") or "").strip(),
-                "sourceType": "POOL"
-                if str((c or {}).get("sourceType") or "").strip().upper() == "POOL"
-                else "ITEM",
-                "colorGroup": str((c or {}).get("colorGroup") or "").strip()
-                or _COLOR_GROUP_COMMON,
-                "colorAxis": str((c or {}).get("colorAxis") or "").strip(),
-            }
-            for c in components
-            if str((c or {}).get("itemName") or "").strip()
-        ]
-        axes = _compute_color_axes_for_process(
-            str(form_data.get("processId") or "").strip(),
-            axis_components,
-            pool_rows,
-            saved_color_links,
+        axes = _color_axes_for_form_recipe(
+            cur, str(form_data.get("processId") or "").strip(), components
         )
         # 2+ independent axes (this process pool-sources 2+ upstream
         # processes/items that each carry their own color history, and/or
@@ -2533,6 +2502,74 @@ def get_process_color_groups(process_id):
         cur,
     ):
         return build_response(True, _fetch_process_color_groups(cur, process_id))
+
+
+def _color_axes_for_form_recipe(cur, process_id: str, components: list) -> list:
+    """The Color Axes a recipe submitted from the Process form has, before
+    it is saved. save_process decides from this whether a blank Primary
+    Axis is a choice the operator still owes; previewProcessColorAxes
+    answers the form with it, so the two cannot disagree.
+
+    _compute_color_axes_for_process indexes itemName/sourceType/colorGroup
+    directly (no .get() fallback) -- it's normally fed DB-read rows
+    (_fetch_process_components), which always carry every key. A submitted
+    array may omit any of them (e.g. a component with no sourceType typed
+    yet), so it gets the same normalization
+    _save_process_components_for_process applies before insert.
+
+    Uses the already-PERSISTED color links (_get_all_process_color_links),
+    not ones submitted alongside -- those arrive in a process-relative
+    client shape ({otherProcessId, myColor, ...}, see
+    _save_process_color_links_for_process), not the absolute
+    {processAId, processBId, ...} shape _compute_color_axes_for_process
+    expects. A link added in the same save therefore isn't reflected; links
+    only affect axis merging/labels, and the first-in-recipe-order pick
+    itself is stable either way, so this is a harmless simplification, not
+    a correctness gap.
+    """
+    axis_components = [
+        {
+            "itemName": str(c.get("itemName") or "").strip(),
+            "sourceType": "POOL"
+            if str(c.get("sourceType") or "").strip().upper() == "POOL"
+            else "ITEM",
+            "colorGroup": str(c.get("colorGroup") or "").strip() or _COLOR_GROUP_COMMON,
+            "colorAxis": str(c.get("colorAxis") or "").strip(),
+        }
+        for c in components
+        if isinstance(c, dict) and str(c.get("itemName") or "").strip()
+    ]
+    return _compute_color_axes_for_process(
+        process_id,
+        axis_components,
+        _get_all_warehouse_pool_rows_for_color_axes(cur),
+        _get_all_process_color_links(cur),
+    )
+
+
+@rpc_method("previewProcessColorAxes")
+def preview_process_color_axes(process_id, components=None):
+    """The Color Axes the recipe now on the Process form would have if it
+    were saved as it stands. `components` is the form's own unsaved array
+    (as serializeComponents builds it, list or JSON string).
+
+    getProcessColorAxes reads the SAVED recipe, so it cannot serve the
+    form: a new process has none yet, and an edit that adds a Pool row
+    changes the axes before anything is saved. Fed from it, the Primary
+    Axis picker stayed hidden while save_process refused the save for want
+    of a Primary Axis -- reported 2026-12-06 as "the Primary Axis dropdown
+    doesn't appear", for new and existing processes alike.
+
+    `primaryRequired` mirrors save_process's own rule: 2+ axes means a
+    blank Primary Axis is refused.
+    """
+    parsed = _parse_json_array(components, "Invalid component data format.")
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        axes = _color_axes_for_form_recipe(cur, str(process_id or "").strip(), parsed)
+    return build_response(True, {"axes": axes, "primaryRequired": len(axes) >= 2})
 
 
 @rpc_method("getProcessColorAxes")

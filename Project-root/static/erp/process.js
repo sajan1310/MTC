@@ -78,6 +78,15 @@ App.Process = {
   _upstreamColorCombos: [],
   _upstreamColorSeq: 0,
 
+  // Pool-detected Color Axis labels of the recipe now on the form, from
+  // refreshFormColorAxes; _formAxesSeq lets only its latest call land.
+  // _axisPresets holds the saved Primary Axis / Dispatch Differentiator of
+  // the process being opened (or copied) until the pickers have options to
+  // take them -- see _applyAxisPresets.
+  _poolAxisLabels: [],
+  _formAxesSeq: 0,
+  _axisPresets: null,
+
   // The 3 dimensions selectable in the "Group by" dropdowns. getValue
   // returns the dimension's value for a process row; rank orders those
   // values the same way the row-level dropdown already orders them
@@ -860,8 +869,8 @@ App.Process = {
 
     this.clearComponentsTable();
     this.clearColorGroups();
-    this._presetDispatchDifferentiator = '';
-    this.loadPoolColorAxisLabels('');
+    this._resetFormAxes(null);
+    this.refreshFormColorAxes();
     this.clearColorLinks();
     this.toggleColorLinksAvailability(false);
     this.clearContractorRatesTable();
@@ -920,6 +929,7 @@ App.Process = {
     document.getElementById('processFormOutputItemName').value = p.outputItemName || '';
 
     this.toggleColorLinksAvailability(true);
+    this._resetFormAxes(p);
     try {
       const [compRes, linksRes] = await Promise.all([
         Api.call('getProcessComponentsData', p.processId),
@@ -939,8 +949,7 @@ App.Process = {
       if (seq !== this._modalLoadSeq) return;
       this.renderComponentsGrouped(compRes.success ? compRes.data : []);
       this.renderColorLinksData(linksRes.success ? linksRes.data : []);
-      this._presetDispatchDifferentiator = p.dispatchDifferentiator || '';
-      await this.loadPoolColorAxisLabels(p.processId, p.primaryColorAxis || '');
+      await this.refreshFormColorAxes();
     } catch (err) {
       App.Utils.showToast(err.message || 'Failed to load process components', true);
     }
@@ -1020,6 +1029,11 @@ App.Process = {
     document.getElementById('processFormRemarks').value = p.remarks || '';
     document.getElementById('processFormOutputItemName').value = p.outputItemName || '';
 
+    // The copy keeps the source's Primary Axis and Dispatch Differentiator
+    // wherever the copied recipe still has that axis -- pool axes included,
+    // since they come from the upstream processes the copy draws on too.
+    this._resetFormAxes(p);
+
     try {
       await App.Color.ensureLoaded();
       await App.ProcessType.ensureLoaded();
@@ -1030,6 +1044,7 @@ App.Process = {
       App.Utils.showToast(err.message || 'Failed to load process components', true);
     }
     if (seq !== this._modalLoadSeq) return;
+    this.refreshFormColorAxes();
     App.ProcessType.populateSelect();
     const procTypeEl = document.getElementById('processFormProcessType');
     if (procTypeEl) {
@@ -1041,17 +1056,6 @@ App.Process = {
     this.clearColorLinks();
     this.toggleColorLinksAvailability(false);
     this.clearContractorRatesTable();
-
-    this._poolAxisLabels = [];
-    this._presetDispatchDifferentiator = '';
-    this.refreshColorAxisOptions();
-    const primaryPicker = document.getElementById('processPrimaryColorAxis');
-    if (primaryPicker) primaryPicker.value = p.primaryColorAxis && this.collectColorAxisLabels().includes(p.primaryColorAxis) ? p.primaryColorAxis : '';
-    // A duplicate keeps the source's differentiator only if that axis label
-    // survives on the copied recipe -- the pool-detected labels belong to the
-    // original's saved history, which the copy doesn't have yet.
-    const dupDiffPicker = document.getElementById('processDispatchDifferentiator');
-    if (dupDiffPicker) dupDiffPicker.value = p.dispatchDifferentiator && this.collectColorAxisLabels().includes(p.dispatchDifferentiator) ? p.dispatchDifferentiator : '';
 
     document.getElementById('processFormTitle').innerText = `Duplicate Process (from ${p.processId})`;
     document.getElementById('processSubmitBtn').innerText = 'Save Process';
@@ -1512,8 +1516,10 @@ App.Process = {
   // change so already-rendered pickers can be widened/narrowed via
   // refreshColorGroupPickerOptions once the fetch resolves.
   // _upstreamColorSeq guards against an earlier, slower scan overwriting a
-  // later one's result.
+  // later one's result. The same changes can add or drop a Color Axis, so
+  // the Primary Axis picker is re-asked here too (refreshFormColorAxes).
   async refreshUpstreamColorCombos() {
+    this.refreshFormColorAxes();
     const seq = ++this._upstreamColorSeq;
     const itemNames = new Set();
     document.querySelectorAll('#processComponentsBody tr, #processColorGroupsContainer .proc-colorgroup-body tr').forEach(row => {
@@ -1826,33 +1832,78 @@ App.Process = {
     wrapper.style.display = (isFinal && all.length >= 1) ? '' : 'none';
   },
 
-  // Fetches this (already-saved) process's auto-detected Warehouse Pool
-  // color axes so their labels appear as Primary Axis options too.
-  // Everything but "tag" axes -- those come live from the Group fields
-  // typed on-form (collectColorAxisLabels). A "merged" axis (two pool axes
-  // paired by a Process Color Link) is a real axis save_process counts, so
-  // dropping it hid the picker while the server still demanded a choice.
-  async loadPoolColorAxisLabels(processId, presetPrimary) {
-    this._poolAxisLabels = [];
-    if (processId) {
+  // Asks the server which Color Axes the recipe now on the form would have
+  // if saved as it stands (previewProcessColorAxes -- the computation
+  // save_process itself runs on the submitted components) and rebuilds the
+  // Primary Axis / Dispatch Differentiator pickers from the answer. Every
+  // pool-row add, change or removal calls this (via
+  // refreshUpstreamColorCombos), and Save calls it again first, so the
+  // picker is on screen whenever a save would demand a choice.
+  //
+  // Reading the SAVED recipe (getProcessColorAxes) instead was the bug
+  // reported 2026-12-06: a new process has none, and an edit that adds a
+  // Pool row changes the axes before anything is saved, so the picker
+  // stayed hidden while the save was refused for want of a Primary Axis.
+  //
+  // Takes every axis but "tag" ones -- those come live from the Group
+  // fields typed on-form (collectColorAxisLabels). A "merged" axis (two
+  // pool axes paired by a Process Color Link) is a real axis save_process
+  // counts, so it stays.
+  //
+  // Resolves true once the pickers hold the server's answer; false if none
+  // could be had (the last known axes then stand) or a newer call, or a
+  // form reload (_resetFormAxes), superseded this one.
+  async refreshFormColorAxes() {
+    const seq = ++this._formAxesSeq;
+    const processId = document.getElementById('processFormProcessId')?.value || '';
+    const components = this.serializeComponents();
+    let labels = [];
+    if (components.length) {
       try {
-        const res = await Api.call('getProcessColorAxes', processId);
-        if (res.success && res.data && Array.isArray(res.data.axes)) {
-          this._poolAxisLabels = res.data.axes.filter(a => a.source !== 'tag').map(a => a.label);
-        }
+        const res = await Api.call('previewProcessColorAxes', processId, components);
+        labels = res && res.success && res.data && Array.isArray(res.data.axes)
+          ? res.data.axes.filter(a => a.source !== 'tag').map(a => a.label)
+          : null;
       } catch (err) {
-        // Non-fatal -- the picker just falls back to whatever's typed on-form.
+        labels = null;
       }
     }
+    if (seq !== this._formAxesSeq) return false;
+    if (labels) this._poolAxisLabels = labels;
     this.refreshColorAxisOptions();
-    const picker = document.getElementById('processPrimaryColorAxis');
-    if (picker && presetPrimary) picker.value = presetPrimary;
-    // Set after refreshColorAxisOptions, which rebuilds (and would otherwise
-    // clear) the differentiator's own <option> list.
-    const diffPicker = document.getElementById('processDispatchDifferentiator');
-    if (diffPicker && this._presetDispatchDifferentiator) {
-      diffPicker.value = this._presetDispatchDifferentiator;
-    }
+    if (!labels) return false;
+    this._applyAxisPresets();
+    return true;
+  },
+
+  // Starts the axis pickers over for a form being (re)loaded: forgets the
+  // previous recipe's pool axes, drops any answer still in flight for it
+  // (which would otherwise land on this form), and holds `process`'s saved
+  // Primary Axis / Dispatch Differentiator until this recipe's axes arrive.
+  _resetFormAxes(process) {
+    this._formAxesSeq++;
+    this._poolAxisLabels = [];
+    this._axisPresets = process
+      ? { primary: process.primaryColorAxis || '', differentiator: process.dispatchDifferentiator || '' }
+      : null;
+  },
+
+  // Puts the held presets into the pickers, each only if the recipe still
+  // has that axis (matched case-insensitively, as getProcessColorAxes
+  // matches a saved label). Once: from then on refreshColorAxisOptions
+  // keeps the operator's own pick, including a deliberate "None".
+  _applyAxisPresets() {
+    const presets = this._axisPresets;
+    if (!presets) return;
+    this._axisPresets = null;
+    const pick = (id, value) => {
+      const picker = document.getElementById(id);
+      if (!picker || !value) return;
+      const match = Array.from(picker.options).find(o => o.value && App.Utils.sameText(o.value, value));
+      if (match) picker.value = match.value;
+    };
+    pick('processPrimaryColorAxis', presets.primary);
+    pick('processDispatchDifferentiator', presets.differentiator);
   },
 
   // Uniqueness = Item Name + Size + Color Group (Common counts as its own
@@ -1974,6 +2025,8 @@ App.Process = {
     }
     card.remove();
     this.refreshColorAxisOptions();
+    // Its rows may have been the recipe's only pull on a pool axis.
+    this.refreshFormColorAxes();
   },
 
   initColorGroupSelect2(card) {
@@ -2020,6 +2073,9 @@ App.Process = {
     const tbody = card?.querySelector('.proc-colorgroup-body');
     const colorSelect = card?.querySelector('.proc-colorgroup-select');
     if (!tbody || !colorSelect || !colorSelect.value) return;
+    // A card without a Color isn't sent on save (serializeComponents), so
+    // giving it one can bring its pool rows -- and their axes -- in.
+    this.refreshFormColorAxes();
 
     const newColor = colorSelect.value;
     const oldColor = (colorSelect.dataset.prevColor || '').trim();
@@ -2473,8 +2529,22 @@ document.addEventListener('DOMContentLoaded', function () {
 
       const primaryAxisWrapper = document.getElementById('processPrimaryColorAxisWrapper');
       const primaryAxisPicker = document.getElementById('processPrimaryColorAxis');
+      const submitBtn = document.getElementById('processSubmitBtn');
+      if (!(primaryAxisPicker?.value || '').trim()) {
+        // Ask once more with the recipe exactly as it is about to be sent:
+        // whatever edit last changed it, the picker must be showing if
+        // save_process is going to refuse a blank Primary Axis.
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+          await App.Process.refreshFormColorAxes();
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      }
       if (primaryAxisWrapper && primaryAxisWrapper.style.display !== 'none' && !(primaryAxisPicker?.value || '').trim()) {
         App.Utils.showToast('This process has more than one independent color choice — pick which one is Primary Axis before saving.', true);
+        primaryAxisWrapper.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        primaryAxisPicker?.focus({ preventScroll: true });
         return;
       }
 
@@ -2493,7 +2563,6 @@ document.addEventListener('DOMContentLoaded', function () {
       formData.colorLinks = JSON.stringify(App.Process.serializeColorLinks());
       const isEdit = !!formData.processId;
 
-      const submitBtn = document.getElementById('processSubmitBtn');
       if (submitBtn) submitBtn.disabled = true;
 
       try {

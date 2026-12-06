@@ -14035,8 +14035,9 @@ MApp.Reorder = {
 // ================================================================
 // PROCESSES (Phase 5, More tab) — header fields + Common Components only.
 // Color Sub-Groups/Primary Axis/Dispatch Differentiator/Linked Processes
-// stay a desktop task (see mobile_views.html's sheet-process-form comment
-// for why that's safe: they're all optional/derived server-side). Not
+// stay a desktop task (see mobile_views.html's sheet-process-form comment:
+// an edit here preserves them, and save() says when only the desktop can
+// supply a missing Primary Axis). Not
 // admin-gated -- saveProcess/deleteProcess carry no roles= restriction
 // server-side, matching desktop's own open access.
 // ================================================================
@@ -14455,6 +14456,28 @@ MApp.Process = {
     const isEdit = !!this.editingProcess;
     if (isEdit) {
       formData.processId = this.editingProcess.processId;
+      // Resent as saved: the Color Axes these name come only from the pool
+      // rows and colour sub-groups this screen preserves untouched, so the
+      // desktop's choices still hold. Left out, saveProcess read them as
+      // blank -- wiping the Dispatch Differentiator, and refusing any
+      // process with 2+ axes for want of a Primary Axis this screen has no
+      // picker for (reported 2026-12-06).
+      formData.primaryColorAxis = this.editingProcess.primaryColorAxis || '';
+      formData.dispatchDifferentiator = this.editingProcess.dispatchDifferentiator || '';
+      if (!formData.primaryColorAxis && this.preservedComponents.length) {
+        // A process saved before 2+ axes required a choice can still have
+        // none. Only the desktop form can make it, so say so instead of
+        // passing on saveProcess's "pick a Primary Axis", which points at
+        // a picker that isn't here.
+        let preview = null;
+        try {
+          preview = await MApp.Api.call('previewProcessColorAxes', formData.processId, components);
+        } catch { /* saveProcess below gives its own answer */ }
+        if (preview && preview.success && preview.data && preview.data.primaryRequired) {
+          MApp.Toast.error('This process has two or more colour choices and no Primary Axis yet. Choose it on the computer (Products & Processes → edit this process), then save here.');
+          return;
+        }
+      }
       // Preserved verbatim -- mobile never edits Linked Processes, but
       // omitting this field entirely would wipe them (saveProcess treats
       // a missing colorLinks key the same as an explicit empty array).

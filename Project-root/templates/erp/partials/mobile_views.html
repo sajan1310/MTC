@@ -1827,11 +1827,13 @@
 <!-- ═══════════════════════════════════════════════════════════════════
      SHEET — PROCESSES (Phase 5 mobile-parity) — header fields + Common
      Components only. Color Sub-Groups/Primary Axis/Dispatch Differentiator/
-     Linked Processes stay a desktop task (all optional/derived server-side,
-     never block a save) -- but an edit here still reads and silently
-     preserves any existing rows in those categories so saving from mobile
-     can never wipe them (saveProcess replaces the whole components/
-     colorLinks array on every save, not a diff -- see MApp.Process.openForm).
+     Linked Processes stay a desktop task -- but an edit here still reads and
+     silently preserves any existing rows in those categories so saving from
+     mobile can never wipe them (saveProcess replaces the whole components/
+     colorLinks array on every save, not a diff -- see MApp.Process.openForm),
+     and resends the saved Primary Axis / Dispatch Differentiator. A process
+     with 2+ Color Axes and no Primary Axis yet can't be saved until the
+     desktop form sets one; MApp.Process.save says so.
      ═══════════════════════════════════════════════════════════════════ -->
 <div class="mb-sheet" id="sheet-process-list" role="dialog" aria-modal="true">
   <div class="mb-sheet-header">
