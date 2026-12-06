@@ -608,7 +608,11 @@
 // v128: an item's photo opens filling the window on the desktop too, from
 // the Items list's thumbnail and from the item dialog's preview, as on the
 // phone. items.js and styles.css are precached.
-const CACHE_NAME = 'erp-shell-v128';
+// v129: the Process form's Primary Axis picker follows the recipe on the
+// form (previewProcessColorAxes), so it appears on a new process and after
+// an edit adds a Pool row, whenever a save would ask for it. process.js is
+// precached.
+const CACHE_NAME = 'erp-shell-v129';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

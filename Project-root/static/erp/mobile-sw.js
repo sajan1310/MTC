@@ -280,7 +280,10 @@
 // card instead of running off its edge and scrolling the whole screen
 // sideways, on the phone and in the tablet's card grid. mobile_styles.css
 // carries it.
-const CACHE_NAME = 'erp-mobile-shell-v114';
+// v115: editing a process resends its saved Primary Axis and Dispatch
+// Differentiator instead of blanking them, and says when only the desktop
+// can set a missing Primary Axis. mobile.js carries it.
+const CACHE_NAME = 'erp-mobile-shell-v115';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

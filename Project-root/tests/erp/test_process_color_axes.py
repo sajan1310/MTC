@@ -7,6 +7,7 @@ Phase 3a's plan.
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import psycopg2.extras
@@ -900,6 +901,126 @@ def test_save_process_requires_explicit_primary_axis_when_two_or_more_axes_exist
     body = resp.get_json()
     assert body["success"] is False
     assert "Primary Axis" in body["message"]
+
+
+def _pool_component(item_name):
+    return {
+        "itemName": item_name,
+        "qtyPerUnit": 1,
+        "sourceType": "POOL",
+        "colorGroup": "COMMON",
+    }
+
+
+def test_preview_axes_answer_for_a_new_process_as_save_process_will(erp_client):
+    """previewProcessColorAxes is what the Process form's Primary Axis
+    picker is built from. Reported 2026-12-06: the picker came from the
+    SAVED recipe (getProcessColorAxes), so a new process -- which has none
+    -- never showed it, while save_process refused the same recipe for
+    want of a Primary Axis. The preview reads the unsaved recipe and must
+    say "required" exactly when save_process will.
+    """
+    frame_payload, frame_id = _save_process(erp_client)
+    _seed_pool(erp_client, frame_id, 10, color="Black")
+    _seed_pool(erp_client, frame_id, 10, color="Blue")
+    rim_payload, rim_id = _save_process(erp_client)
+    _seed_pool(erp_client, rim_id, 10, color="Red")
+    _seed_pool(erp_client, rim_id, 10, color="Green")
+    frame_output = frame_payload["outputItemName"]
+    rim_output = rim_payload["outputItemName"]
+    both = [_pool_component(frame_output), _pool_component(rim_output)]
+
+    body = _rpc(erp_client, "previewProcessColorAxes", ["", both]).get_json()
+    assert body["success"] is True, body.get("message")
+    assert [a["label"] for a in body["data"]["axes"]] == [frame_output, rim_output]
+    assert body["data"]["primaryRequired"] is True
+
+    # The form sends components as a JSON string; that reads the same.
+    as_json = _rpc(
+        erp_client, "previewProcessColorAxes", ["", json.dumps(both)]
+    ).get_json()
+    assert as_json["data"] == body["data"]
+
+    refused = _rpc(
+        erp_client,
+        "saveProcess",
+        [
+            {
+                "processName": _unique_name("Process"),
+                "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                "outputItemName": _unique_name("Output"),
+                "sequence": 1,
+                "primaryColorAxis": "",
+                "components": json.dumps(both),
+                "colorLinks": [],
+            }
+        ],
+        mutation=True,
+    ).get_json()
+    assert refused["success"] is False
+    assert "Primary Axis" in refused["message"]
+
+    one = _rpc(
+        erp_client, "previewProcessColorAxes", ["", [_pool_component(frame_output)]]
+    ).get_json()
+    assert [a["label"] for a in one["data"]["axes"]] == [frame_output]
+    assert one["data"]["primaryRequired"] is False
+    _save_process(erp_client, components=[_pool_component(frame_output)])
+
+
+def test_preview_axes_see_a_pool_row_an_edit_adds_before_it_is_saved(erp_client):
+    """The other half of the 2026-12-06 report ("existing processes as
+    well"): a process saved with one pool axis gains a second Pool row on
+    the form. getProcessColorAxes still answers from the saved recipe (one
+    axis, no choice owed); the preview sees both, as save_process will.
+    """
+    frame_payload, frame_id = _save_process(erp_client)
+    _seed_pool(erp_client, frame_id, 10, color="Black")
+    _seed_pool(erp_client, frame_id, 10, color="Blue")
+    rim_payload, rim_id = _save_process(erp_client)
+    _seed_pool(erp_client, rim_id, 10, color="Red")
+    _seed_pool(erp_client, rim_id, 10, color="Green")
+    frame_output = frame_payload["outputItemName"]
+    rim_output = rim_payload["outputItemName"]
+
+    payload, process_id = _save_process(
+        erp_client, components=[_pool_component(frame_output)]
+    )
+    saved = _rpc(erp_client, "getProcessColorAxes", [process_id]).get_json()["data"]
+    assert len(saved["axes"]) == 1
+
+    edited = [_pool_component(frame_output), _pool_component(rim_output)]
+    preview = _rpc(
+        erp_client, "previewProcessColorAxes", [process_id, edited]
+    ).get_json()["data"]
+    assert [a["label"] for a in preview["axes"]] == [frame_output, rim_output]
+    assert preview["primaryRequired"] is True
+
+    # Choosing one from those labels is what lets the edit through.
+    _edit_process(
+        erp_client,
+        payload,
+        process_id,
+        components=edited,
+        primaryColorAxis=rim_output,
+    )
+    listed = _rpc(erp_client, "getProcessData").get_json()["data"]
+    assert (
+        next(p for p in listed if p["processId"] == process_id)["primaryColorAxis"]
+        == rim_output
+    )
+
+
+def test_preview_axes_ignore_rows_that_are_not_components(erp_client):
+    """A malformed entry (not an object, or no item yet) is skipped, as
+    the save's own normalization skips it, rather than failing the form."""
+    body = _rpc(
+        erp_client,
+        "previewProcessColorAxes",
+        ["", ["oops", None, {"itemName": "  "}, {"sourceType": "POOL"}]],
+    ).get_json()
+    assert body["success"] is True
+    assert body["data"] == {"axes": [], "primaryRequired": False}
 
 
 def test_save_process_leaves_primary_axis_blank_when_no_axes_exist(erp_client):
