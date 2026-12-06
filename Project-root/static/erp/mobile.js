@@ -12888,6 +12888,265 @@ MApp.PhotoViewer = {
 };
 
 // ================================================================
+// RATES — what each vendor charges for an item (asked 2026-12-06, for
+// Admin and Super Admin). Search finds an item by its name, size,
+// narration or a vendor's name; a tap compares its vendors.
+//
+// rates_service.getItemRates does the joining: every goods bill line, PO
+// line and Items Master vendor rate, per the unit the item is bought in,
+// before GST. A vendor's place is set by its latest purchase, its newest
+// bill or PO, and the cheapest of those is the item's lowest rate (the
+// owner's choice); its Items Master rate is shown beside it and never
+// decides. Each purchase shows the date on the document and, when it was
+// entered on a later day, that day as well (asked 2026-12-06).
+// ================================================================
+MApp.Rates = {
+  SEARCH: {
+    fields: [
+      { key: 'name', weight: 10, label: 'Item' },
+      { key: 'size', weight: 6, label: 'Size' },
+      { key: 'vendorNames', weight: 5, label: 'Vendor' },
+      { key: 'narration', weight: 4, label: 'Narration' },
+      { key: 'unit', weight: 1, label: 'Unit' }
+    ]
+  },
+  items: [],
+  filtered: [],
+  searchTerm: '',
+  current: null,
+  _index: null,
+
+  // Opened again while it is open, this refreshes in place: the search,
+  // the pages shown and the scroll all stay.
+  async open() {
+    const keep = MApp.Sheet.isOpen('sheet-rates');
+    const stale = MApp.Util.openGuard(this);
+    const listEl = document.getElementById('rates-list');
+    if (!keep) {
+      const input = document.getElementById('rates-search');
+      if (input) input.value = '';
+      this.searchTerm = '';
+      MApp.Paging.reset('rates');
+      MApp.SearchBox.attach('rates-search', term => this.onSearch(term));
+      MApp.Util.renderSkeleton(listEl, 5);
+      MApp.Sheet.open('sheet-rates');
+    }
+    try {
+      const res = await MApp.Api.call('getItemRates');
+      if (stale()) return;
+      if (!res || !res.success) {
+        MApp.Util.loadFailed(listEl, res && res.message, () => this.open(), keep);
+        return;
+      }
+      this.items = (res.data && res.data.items) || [];
+      this._index = MApp.Search.index(this.items, this.SEARCH);
+      this.filtered = this._filter();
+      const restoreScroll = MApp.Util.keepScroll(listEl);
+      this.render();
+      restoreScroll();
+    } catch (err) {
+      if (stale()) return;
+      MApp.Util.loadFailed(listEl, err && err.message, () => this.open(), keep);
+    }
+  },
+
+  close() {
+    MApp.Sheet.close('sheet-rates');
+  },
+
+  _filter() {
+    return this.searchTerm ? MApp.Search.run(this._index, this.searchTerm) : this.items;
+  },
+
+  onSearch(term) {
+    MApp.Paging.reset('rates');
+    this.searchTerm = term || '';
+    if (!this._index) return; // still loading: the load filters by it
+    this.filtered = this._filter();
+    this.render();
+  },
+
+  render() {
+    const listEl = document.getElementById('rates-list');
+    if (!listEl) return;
+    const page = MApp.Paging.take('rates', this.filtered, () => this.render());
+    if (this.filtered.length === 0) {
+      MApp.SearchBox.setCount('rates-search', null);
+      MApp.Util.renderEmpty(listEl, this.items.length
+        ? { title: 'No rates found', body: 'Try a different item, size or vendor.' }
+        : { title: 'No rates yet', body: 'Rates come from bills, POs and the vendor rates in Items Master.' });
+      return;
+    }
+    MApp.SearchBox.setCount('rates-search', page.shown, page.total, page.meta);
+    const e = MApp.Util.escapeHtml;
+    listEl.innerHTML = page.rows.map((it, i) => {
+      return this._cardHtml(it, i, e);
+    }).join('') + MApp.Paging.moreHtml(page);
+    listEl.querySelectorAll('[data-rate-item]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const item = page.rows[Number(btn.dataset.rateItem)];
+        if (item) this.openItem(item);
+      });
+    });
+  },
+
+  _plural(n, word) {
+    return `${n} ${word}${n === 1 ? '' : 's'}`;
+  },
+
+  // One item: its lowest latest purchase and who charged it, or -- for one
+  // never bought -- its lowest Items Master rate, said to be a quote.
+  _cardHtml(it, i, e) {
+    const ident = [it.size, it.narration].filter(Boolean).map(e).join(' · ');
+    const bought = it.lowestRate !== null && it.lowestRate !== undefined;
+    const last = it.purchases[0];
+    const lines = bought
+      ? [
+        `Lowest: ${e(it.lowestVendor)} · ${this._plural(it.vendors.length, 'vendor')}`,
+        `Last bought ${e(last.date)} from ${e(last.vendor)}${this._sincePreviousHtml(it.lastChangePct)}`
+      ]
+      : [`Not bought yet · ${this._plural(it.vendors.length, 'vendor')} in Items Master`];
+    return `
+      <button type="button" class="mb-card mb-card-tappable mb-rate-card" data-rate-item="${i}">
+        <span class="mb-card-row">
+          <span class="mb-rate-ident">
+            <span class="mb-card-title">${e(it.name)}</span>
+            ${ident ? `<span class="mb-card-sub">${ident}</span>` : ''}
+          </span>
+          <span class="mb-rate-figure">
+            <span class="mb-card-number">${MApp.Util.formatCurrency(bought ? it.lowestRate : it.lowestQuoteRate)}</span>
+            <span class="mb-card-sub">per ${e(it.unit)}${bought ? '' : ', quoted'}</span>
+          </span>
+        </span>
+        ${lines.map(line => `<span class="mb-card-sub mb-rate-line">${line}</span>`).join('')}
+      </button>`;
+  },
+
+  // A vendor's latest purchase against its one before: "▲ 4.0% dearer".
+  // Dearer is red and cheaper green; the arrow is for the eye, the words
+  // for everyone. '' for no change, or nothing to compare with.
+  _changeHtml(pct) {
+    if (!pct) return '';
+    const up = pct > 0;
+    return `<span class="${up ? 'mb-rate-up' : 'mb-rate-down'}"><span aria-hidden="true">${up ? '▲' : '▼'}</span> ${Math.abs(pct).toFixed(1)}% ${up ? 'dearer' : 'cheaper'}</span>`;
+  },
+
+  // After "Last bought ... from <vendor>" on a card.
+  _sincePreviousHtml(pct) {
+    if (pct === null || pct === undefined) return '';
+    return pct === 0 ? ', the same as their previous' : `, ${this._changeHtml(pct)} than their previous`;
+  },
+
+  // ── One item ────────────────────────────────────────────────────────
+  openItem(item) {
+    this.current = item;
+    MApp.Paging.reset('rateHistory');
+    const title = document.getElementById('rate-item-title');
+    if (title) title.textContent = item.name;
+    this.renderItem();
+    MApp.Sheet.open('sheet-rate-item');
+    const body = document.getElementById('rate-item-body');
+    if (body) body.scrollTop = 0;
+  },
+
+  closeItem() {
+    MApp.Sheet.close('sheet-rate-item');
+  },
+
+  renderItem() {
+    const it = this.current;
+    const body = document.getElementById('rate-item-body');
+    if (!it || !body) return;
+    const e = MApp.Util.escapeHtml;
+    const ident = [it.size, it.narration].filter(Boolean).map(e).join(' · ');
+    const cheapest = it.vendors.length && it.vendors[0].latest !== null ? it.purchases[it.vendors[0].latest] : null;
+    const lowest = cheapest ? cheapest.ratePerBaseUnit : null;
+    const perBase = it.basePerUnit !== 1 ? ` (${MApp.Util.formatQty(it.basePerUnit)} ${e(it.baseUnit)})` : '';
+    const page = MApp.Paging.take('rateHistory', it.purchases, () => this.renderItem());
+    // "Show more" closes the history card, inside it.
+    const history = page.rows.map(p => {
+      return this._purchaseHtml(it, p, e);
+    }).join('') + MApp.Paging.moreHtml(page);
+    body.innerHTML = `
+      ${ident ? `<div class="mb-card-sub">${ident}</div>` : ''}
+      <p class="mb-rate-note">Rates per ${e(it.unit)}${perBase}, before GST. Vendors are ranked by their latest bill or PO.</p>
+      <h3 class="mb-rate-heading">Vendors</h3>
+      <div class="mb-rate-vendors" role="list">${it.vendors.map(v => this._vendorHtml(it, v, lowest, e)).join('')}</div>
+      <h3 class="mb-rate-heading">Purchases${it.purchases.length ? ` (${it.purchases.length})` : ''}</h3>
+      ${it.purchases.length
+    ? `<div class="mb-rate-history">${history}</div>`
+    : '<p class="mb-field-hint">No bill or PO for this item yet. The rates above are the vendors\' rates in Items Master.</p>'}`;
+  },
+
+  _docLabel(p, e) {
+    return `${p.source === 'bill' ? 'Bill' : 'PO'} ${e(p.number)}`;
+  },
+
+  // "dated 12/11/2026", and the day it went into the ERP when that was later.
+  _datesHtml(p, e) {
+    const entered = p.enteredIso && p.enteredIso !== p.dateIso ? ` · entered ${e(p.enteredOn)}` : '';
+    return `${e(p.date)}${entered}`;
+  },
+
+  _vendorHtml(it, v, lowest, e) {
+    const money = value => MApp.Util.formatCurrency(value);
+    const latest = v.latest !== null ? it.purchases[v.latest] : null;
+    const master = v.masterRate !== null && v.masterRate !== undefined;
+    if (!latest) {
+      const saved = it.masterSavedOn ? ` · item saved ${e(it.masterSavedOn)}` : '';
+      return `
+        <div class="mb-rate-vendor" role="listitem">
+          <div class="mb-card-row">
+            <span class="mb-rate-vendor-name">${e(v.vendor)}</span>
+            <span class="mb-rate-amount">${money(v.masterRate)}</span>
+          </div>
+          <div class="mb-card-sub">Items Master rate${saved}</div>
+          <div class="mb-card-sub">No bill or PO from this vendor yet</div>
+        </div>`;
+    }
+    const isLowest = lowest !== null && latest.ratePerBaseUnit <= lowest;
+    const diff = lowest ? ((latest.ratePerBaseUnit - lowest) / lowest) * 100 : 0;
+    const badge = isLowest
+      ? '<span class="mb-chip mb-chip-completed">Lowest</span>'
+      : `<span class="mb-rate-diff">+${diff.toFixed(1)}%</span>`;
+    const previous = v.previous !== null ? it.purchases[v.previous] : null;
+    const now = v.changePct === 0 ? ' · the same now' : v.changePct ? ` · now ${this._changeHtml(v.changePct)}` : '';
+    const change = previous
+      ? `<div class="mb-card-sub">Previous ${money(previous.rate)} on ${e(previous.date)}${now}</div>`
+      : '';
+    return `
+      <div class="mb-rate-vendor${isLowest ? ' is-lowest' : ''}" role="listitem">
+        <div class="mb-card-row">
+          <span class="mb-rate-vendor-name">${e(v.vendor)}</span>
+          <span class="mb-rate-figure">
+            <span class="mb-rate-amount">${money(latest.rate)}</span>
+            ${badge}
+          </span>
+        </div>
+        <div class="mb-card-sub">Latest: ${this._docLabel(latest, e)} · ${this._datesHtml(latest, e)} · ${this._plural(v.purchaseCount, 'purchase')}</div>
+        ${change}
+        ${master ? `<div class="mb-card-sub">Items Master rate ${money(v.masterRate)}</div>` : ''}
+      </div>`;
+  },
+
+  // One bill or PO line: what was entered on it (quantity, unit, price as
+  // typed) and the rate that makes, per the unit the item is shown in.
+  _purchaseHtml(it, p, e) {
+    const asEntered = `${MApp.Util.formatQty(p.qty)} ${e(p.unit)} at ${MApp.Util.formatCurrency(p.price)}`;
+    const narration = p.narration ? ` · ${e(p.narration)}` : '';
+    return `
+      <div class="mb-rate-row">
+        <div class="mb-rate-row-main">
+          <div><strong>${this._docLabel(p, e)}</strong> · ${e(p.vendor)}</div>
+          <div class="mb-card-sub">${this._datesHtml(p, e)}</div>
+          <div class="mb-card-sub">${asEntered}${narration}</div>
+        </div>
+        <span class="mb-rate-amount">${MApp.Util.formatCurrency(p.rate)}</span>
+      </div>`;
+  }
+};
+
+// ================================================================
 // DIRECTORY (read-only) — shared by Vendors/Clients/Contractors, one
 // sheet instance reused across all 3 (see sheet-directory in
 // mobile_views.html): the 3 desktop list APIs are structurally identical
@@ -15348,6 +15607,7 @@ MApp.GlobalSearch = {
     { label: 'PO Ledger', needs: 'poLedger', keywords: 'purchase orders pending', run: () => MApp.PO.openLedgerSheet() },
     { label: 'Bill Ledger', needs: 'billLedger', keywords: 'bills invoices vendor', run: () => MApp.Bill.openLedgerSheet() },
     { label: 'Items lookup', needs: 'itemMaster', keywords: 'item master search parts', run: () => MApp.Items.openLookupSheet() },
+    { label: 'Rates', needs: 'admin', keywords: 'rate price compare vendor cheapest lowest cost purchase quote', run: () => MApp.Rates.open() },
     { label: 'Vendors', needs: 'vendorMaster', keywords: 'suppliers directory contact', run: () => MApp.Directory.open('vendor') },
     { label: 'Clients', needs: 'clientsTab', keywords: 'customers directory contact', run: () => MApp.Directory.open('client') },
     { label: 'Contractors', needs: 'contractorsTab', keywords: 'directory contact rates labour', run: () => MApp.Directory.open('contractor') },
@@ -21584,6 +21844,8 @@ MApp.Shortcuts = {
     { key: 'billLedger', label: 'Bills', needs: 'billLedger', open: () => MApp.Bill.openLedgerSheet() },
     { key: 'poLedger', label: 'POs', needs: 'poLedger', open: () => MApp.PO.openLedgerSheet() },
     { key: 'itemsLookup', label: 'Items', needs: 'itemMaster', open: () => MApp.Items.openLookupSheet() },
+    // Admin and Super Admin only, as getItemRates is on the server.
+    { key: 'rates', label: 'Rates', needs: 'admin', open: () => MApp.Rates.open() },
     { key: 'pool', label: 'Pool', needs: 'stockTab', open: () => MApp.Pool.open() },
     { key: 'inspection', label: 'Inspection', needs: 'inspectionTab', open: () => MApp.Inspection.open() },
     { key: 'vendors', label: 'Vendors', needs: 'vendorMaster', open: () => MApp.Directory.open('vendor') },
@@ -21698,7 +21960,7 @@ MApp.Drawer = {
       { dest: 'pool' }, { dest: 'itemsLookup' }, { dest: 'stockGroups' }
     ] },
     { key: 'purchase', label: 'Purchase', items: [
-      { dest: 'poLedger' }, { dest: 'billLedger' },
+      { dest: 'poLedger' }, { dest: 'billLedger' }, { dest: 'rates' },
       // The returns LIST lives inline on the More tab rather than in a
       // sheet of its own, so this navigates there and opens that section
       // instead of pretending a sheet exists.

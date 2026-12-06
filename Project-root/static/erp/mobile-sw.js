@@ -287,7 +287,11 @@
 // moment it is shrunk, with a turning ring while it is sent, instead of
 // after the upload and the server's copy. mobile.js and mobile_styles.css
 // carry it.
-const CACHE_NAME = 'erp-mobile-shell-v116';
+// v117: a Rates screen for Admin and Super Admin under More > Lookup --
+// search an item, size or vendor, and compare an item's vendors by their
+// latest bill or PO, with every purchase's date. mobile.js,
+// mobile_styles.css and mobile_views.html carry it.
+const CACHE_NAME = 'erp-mobile-shell-v117';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

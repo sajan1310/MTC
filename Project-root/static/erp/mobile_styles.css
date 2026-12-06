@@ -754,6 +754,142 @@ textarea:focus-visible,
   line-height: 1;
 }
 
+/* ── Rates (MApp.Rates) ──────────────────────────────────────────────
+   An item's lowest rate on a card -- a button, so its parts are spans,
+   set to block here -- and one item's vendors and purchases on a sheet
+   of its own. */
+.mb-rate-card .mb-card-title,
+.mb-rate-card .mb-card-sub,
+.mb-rate-card .mb-card-number {
+  display: block;
+}
+
+.mb-rate-card .mb-card-row,
+.mb-rate-vendor .mb-card-row {
+  align-items: flex-start;
+}
+
+.mb-rate-card .mb-card-number {
+  font-size: 1.375rem;
+}
+
+.mb-rate-ident,
+.mb-rate-vendor-name,
+.mb-rate-row-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mb-rate-figure {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--mb-sp-1);
+  text-align: right;
+}
+
+.mb-rate-line {
+  margin-top: var(--mb-sp-1);
+}
+
+/* A vendor's latest purchase against its one before: dearer is red. */
+.mb-rate-up,
+.mb-rate-diff {
+  color: var(--mb-enamel-red-ink);
+  font-weight: 700;
+}
+
+.mb-rate-down {
+  color: var(--mb-enamel-green-ink);
+  font-weight: 700;
+}
+
+.mb-rate-diff {
+  font-size: 0.75rem;
+}
+
+.mb-rate-note {
+  font-size: 0.8125rem;
+  color: var(--mb-steel);
+  margin: var(--mb-sp-2) 0 0;
+}
+
+.mb-rate-heading {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mb-steel);
+  margin: var(--mb-sp-4) 0 var(--mb-sp-2);
+}
+
+.mb-rate-vendors {
+  display: grid;
+  gap: var(--mb-sp-2);
+}
+
+.mb-rate-vendor,
+.mb-rate-history {
+  background: var(--mb-surface);
+  border-radius: var(--mb-radius-md);
+  box-shadow: var(--mb-shadow-card);
+}
+
+.mb-rate-vendor {
+  padding: var(--mb-sp-3) var(--mb-sp-4);
+  border-left: 4px solid transparent;
+}
+
+/* The lowest latest purchase: its edge as well as its chip says so. */
+.mb-rate-vendor.is-lowest {
+  border-left-color: var(--mb-enamel-green);
+}
+
+.mb-rate-vendor-name,
+.mb-rate-row-main {
+  color: var(--mb-ink);
+}
+
+.mb-rate-vendor-name {
+  font-weight: 700;
+}
+
+.mb-rate-amount {
+  font-family: var(--mb-font-display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: var(--mb-ink);
+  white-space: nowrap;
+}
+
+.mb-rate-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--mb-sp-3);
+  padding: var(--mb-sp-3) var(--mb-sp-4);
+  border-top: 1px solid var(--mb-steel-faint);
+}
+
+.mb-rate-row:first-child {
+  border-top: none;
+}
+
+/* "Show more" closes the history card, so it sits inside the card's edge. */
+.mb-rate-history .mb-load-more {
+  display: block;
+  width: calc(100% - 2 * var(--mb-sp-4));
+  margin: var(--mb-sp-2) auto var(--mb-sp-3);
+}
+
+/* A tablet: the vendors side by side. */
+@media (min-width: 46rem) {
+  .mb-rate-vendors {
+    grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  }
+}
+
 /* ── Item photos (MApp.Items) ────────────────────────────────────────
    The photo beside an item's name in the Items list, and in its form; a
    tap on either opens it full screen (MApp.PhotoViewer). A thumb is a

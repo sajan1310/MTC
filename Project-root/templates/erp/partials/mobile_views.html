@@ -1023,6 +1023,15 @@
       </div>
       <div class="mb-card-sub">Search the full item master</div>
     </button>
+    <!-- Admin and Super Admin only: MApp.Access removes it for anyone else
+         (Shortcuts destination 'rates', needs 'admin'). -->
+    <button type="button" class="mb-card mb-card-tappable" style="border:none;" data-dest="rates" onclick="MApp.Shortcuts.go('rates')">
+      <div class="mb-card-row">
+        <span class="mb-card-title">Rates</span>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+      </div>
+      <div class="mb-card-sub">Find an item's rate and compare its vendors</div>
+    </button>
   </details>
 
   <details class="mapp-group" data-group="directory">
@@ -1698,6 +1707,42 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
     Add Item
   </button>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════
+     SHEET — RATES (More tab, Admin and Super Admin) — every item with a
+     rate on record, searchable by item, size, narration or vendor
+     (MApp.Rates, rates_service.getItemRates).
+     ═══════════════════════════════════════════════════════════════════ -->
+<div class="mb-sheet" id="sheet-rates" role="dialog" aria-modal="true" aria-labelledby="rates-title">
+  <div class="mb-sheet-header">
+    <h2 id="rates-title">Rates</h2>
+    <button type="button" class="mapp-topbar-btn" aria-label="Close" onclick="MApp.Rates.close()">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="mb-sheet-body">
+    <div class="mb-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+      <input type="search" id="rates-search" placeholder="Search item, size or vendor..." aria-label="Search rates by item, size or vendor" autocomplete="off">
+    </div>
+    <div class="mb-list" id="rates-list"></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════
+     SHEET — ONE ITEM'S RATES (over the Rates sheet, so after it here):
+     its vendors side by side and every purchase, rendered by
+     MApp.Rates.renderItem().
+     ═══════════════════════════════════════════════════════════════════ -->
+<div class="mb-sheet" id="sheet-rate-item" role="dialog" aria-modal="true" aria-labelledby="rate-item-title">
+  <div class="mb-sheet-header">
+    <h2 id="rate-item-title">Rates</h2>
+    <button type="button" class="mapp-topbar-btn" aria-label="Close" onclick="MApp.Rates.closeItem()">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="mb-sheet-body" id="rate-item-body"></div>
 </div>
 
 <!-- ═══════════════════════════════════════════════════════════════════
