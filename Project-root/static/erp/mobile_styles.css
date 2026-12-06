@@ -3032,6 +3032,31 @@ fieldset.mb-field {
   opacity: 0.45;
   cursor: progress;
 }
+/* Shrunk and on its way: the photo just taken, shown whole, with a small
+   turning ring in its corner until the save answers. */
+.mb-insp-photo.is-saving {
+  position: relative;
+  opacity: 1;
+}
+
+.mb-insp-photo.is-saving::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 2px solid #fff;
+  border-top-color: transparent;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 40%);
+  animation: mb-ptr-spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mb-insp-photo.is-saving::after { animation: none; }
+}
 
 .mb-insp-name {
   display: flex;

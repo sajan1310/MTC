@@ -75,10 +75,14 @@ const LOOSE = item('loose', 'Loose Part', { size: '', photoSource: '' });
 
 const body = () => document.getElementById('inspection-body');
 const rowOf = key => [...body().querySelectorAll('[data-insp-row]')].find(r => r.dataset.inspRow === key);
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 async function open(items) {
   MApp.Api.call = jest.fn(async () => checklist(items));
   MApp.Api.mutate = jest.fn();
+  // jsdom loads no images: the server's small copy of a saved photo is
+  // taken as loaded unless a test says otherwise.
+  MApp.Inspection._loadThumb = jest.fn(async () => true);
   await MApp.Inspection.openChecklist(7);
 }
 
@@ -156,6 +160,7 @@ describe('adding or changing a photo', () => {
       data: { key: 'seat', itemName: 'Maharaja-SEAT', size: '20 inch', photoUrl: '/erp/item-photo/12?v=41' }
     }));
     await MApp.Inspection.savePhoto('seat', 'data:image/jpeg;base64,NEW');
+    await tick();
     ['seat', 'seat#2'].forEach(key => {
       expect(rowOf(key).querySelector('.mb-insp-photo img').getAttribute('src')).toBe('/erp/item-photo/12?v=41&size=thumb');
     });
@@ -172,6 +177,7 @@ describe('adding or changing a photo', () => {
       data: { key: 'frame#red', itemName: 'Fitted Frame 14 inch Crysta', size: '', photoSource: 'pool', photoColor: 'Red', photoUrl: '/erp/pool-photo/3?v=9' }
     }));
     await MApp.Inspection.savePhoto('frame#red', 'data:image/jpeg;base64,NEW');
+    await tick();
     ['frame#red', 'frame#red14'].forEach(key => {
       expect(rowOf(key).querySelector('.mb-insp-photo img').getAttribute('src')).toBe('/erp/pool-photo/3?v=9&size=thumb');
     });
@@ -201,6 +207,139 @@ describe('adding or changing a photo', () => {
   });
 });
 
+// Asked 2026-12-06: the photo just taken shows in the row's thumbnail as
+// soon as it is confirmed, not after the upload and the download of the
+// server's copy.
+describe('a new photo shows at once', () => {
+  beforeEach(mount);
+
+  const NEW = 'data:image/jpeg;base64,NEW';
+  const BAG_RED = item('bag#red', 'BAG-KIT---WHITE', { color: 'Red', canSetPhoto: true });
+  const BAG_SAVED = {
+    success: true, message: 'Photo saved.',
+    data: { key: 'bag', itemName: 'BAG-KIT---WHITE', size: '20 inch', photoUrl: '/erp/item-photo/13?v=2' }
+  };
+
+  // Opens the checklist and starts a photo of `key`; the save waits for
+  // answer(), the server's small copy for thumbLoaded().
+  async function takePhoto(items, key) {
+    await open(items);
+    MApp.Picker.open = jest.fn(async () => ({ value: 'camera' }));
+    MApp.Inspection._pickFile = jest.fn(async () => new File(['x'], 'p.jpg', { type: 'image/jpeg' }));
+    MApp.Util.resizeImageToBase64 = jest.fn(async () => NEW);
+    const waits = {};
+    MApp.Api.mutate = jest.fn(() => new Promise(resolve => { waits.answer = resolve; }));
+    MApp.Inspection._loadThumb = jest.fn(() => new Promise(resolve => { waits.thumbLoaded = resolve; }));
+    waits.choosing = MApp.Inspection.choosePhoto(key);
+    await tick();
+    return waits;
+  }
+
+  const photoOf = key => rowOf(key).querySelector('[data-insp-photo]');
+
+  test('the photo shows on every row of it the moment it is shrunk, held busy until the save answers', async () => {
+    await takePhoto([SEAT, BAG, BAG_RED], 'bag');
+    expect(MApp.Api.mutate).toHaveBeenCalledWith('setInspectionItemPhoto', 7, 'bag', NEW);
+    ['bag', 'bag#red'].forEach(key => {
+      expect(photoOf(key).querySelector('img').getAttribute('src')).toBe(NEW);
+      expect(photoOf(key).classList.contains('is-saving')).toBe(true);
+      expect(photoOf(key).disabled).toBe(true);
+      expect(photoOf(key).getAttribute('aria-label')).toBe('Saving the photo of BAG-KIT---WHITE · 20 inch');
+    });
+    // Another item's photo is untouched.
+    expect(photoOf('seat').disabled).toBe(false);
+    expect(photoOf('seat').querySelector('img').getAttribute('src')).toBe('/erp/item-photo/12?v=40&size=thumb');
+  });
+
+  test('once saved, this device\'s copy stays until the server\'s has loaded, then the server\'s shows', async () => {
+    const waits = await takePhoto([BAG, BAG_RED], 'bag');
+    waits.answer(BAG_SAVED);
+    await waits.choosing;
+    ['bag', 'bag#red'].forEach(key => {
+      expect(photoOf(key).disabled).toBe(false);
+      expect(photoOf(key).classList.contains('is-saving')).toBe(false);
+      expect(photoOf(key).getAttribute('aria-label')).toMatch(/^View photo of /);
+      expect(photoOf(key).querySelector('img').getAttribute('src')).toBe(NEW);
+    });
+    expect(MApp.Inspection._loadThumb).toHaveBeenCalledWith('/erp/item-photo/13?v=2');
+
+    waits.thumbLoaded(true);
+    await tick();
+    ['bag', 'bag#red'].forEach(key => {
+      expect(photoOf(key).querySelector('img').getAttribute('src')).toBe('/erp/item-photo/13?v=2&size=thumb');
+    });
+    expect(MApp.Inspection._photoLocal.size).toBe(0);
+  });
+
+  test('a server copy that will not load leaves this device\'s copy showing', async () => {
+    const waits = await takePhoto([BAG], 'bag');
+    waits.answer(BAG_SAVED);
+    await waits.choosing;
+    waits.thumbLoaded(false);
+    await tick();
+    expect(photoOf('bag').querySelector('img').getAttribute('src')).toBe(NEW);
+    // A redraw still shows it, not an empty slot.
+    MApp.Inspection.renderChecklist();
+    expect(photoOf('bag').querySelector('img').getAttribute('src')).toBe(NEW);
+  });
+
+  test('a refused photo goes, and the row shows what it had', async () => {
+    const seatBefore = '/erp/item-photo/12?v=40&size=thumb';
+    const waits = await takePhoto([SEAT, BAG], 'seat');
+    expect(photoOf('seat').querySelector('img').getAttribute('src')).toBe(NEW);
+    MApp.Toast.error = jest.fn();
+    waits.answer({ success: false, message: 'Item photo is not a valid image.' });
+    await waits.choosing;
+    expect(MApp.Toast.error).toHaveBeenCalledWith('Item photo is not a valid image.');
+    expect(photoOf('seat').querySelector('img').getAttribute('src')).toBe(seatBefore);
+    expect(photoOf('seat').disabled).toBe(false);
+    expect(MApp.Inspection._loadThumb).not.toHaveBeenCalled();
+  });
+
+  test('with no connection the camera comes back on a row that had no photo', async () => {
+    await open([BAG]);
+    MApp.Picker.open = jest.fn(async () => ({ value: 'camera' }));
+    MApp.Inspection._pickFile = jest.fn(async () => new File(['x'], 'p.jpg', { type: 'image/jpeg' }));
+    MApp.Util.resizeImageToBase64 = jest.fn(async () => NEW);
+    MApp.Api.mutate = jest.fn(async () => { throw new Error('No connection. The photo was not saved.'); });
+    MApp.Toast.error = jest.fn();
+    await MApp.Inspection.choosePhoto('bag');
+    expect(MApp.Toast.error).toHaveBeenCalledWith('No connection. The photo was not saved.');
+    expect(photoOf('bag').classList.contains('mb-insp-photo-add')).toBe(true);
+    expect(photoOf('bag').querySelector('img')).toBeNull();
+  });
+
+  test('a row redrawn while its photo is on its way -- a tick, a reload -- still shows it, busy', async () => {
+    const waits = await takePhoto([BAG, SEAT], 'bag');
+    MApp.Inspection.renderChecklist();
+    expect(photoOf('bag').querySelector('img').getAttribute('src')).toBe(NEW);
+    expect(photoOf('bag').disabled).toBe(true);
+
+    // The checklist reloaded from the server meanwhile: the answer still
+    // lands on its rows.
+    await MApp.Inspection._loadChecklist();
+    expect(photoOf('bag').querySelector('img').getAttribute('src')).toBe(NEW);
+    waits.answer(BAG_SAVED);
+    await waits.choosing;
+    waits.thumbLoaded(true);
+    await tick();
+    expect(photoOf('bag').querySelector('img').getAttribute('src')).toBe('/erp/item-photo/13?v=2&size=thumb');
+    expect(MApp.Inspection.data.items.find(i => i.key === 'bag').photoUrl).toBe('/erp/item-photo/13?v=2');
+  });
+
+  test('a photo still on its way does not show on another lot\'s checklist', async () => {
+    const waits = await takePhoto([BAG], 'bag');
+    MApp.Inspection.rowIdx = 8;
+    await MApp.Inspection._loadChecklist();
+    expect(photoOf('bag').querySelector('img')).toBeNull();
+    expect(photoOf('bag').disabled).toBe(false);
+    waits.answer(BAG_SAVED);
+    await waits.choosing;
+    // Saved on lot 7's row; this lot's row is left as it was.
+    expect(photoOf('bag').querySelector('img')).toBeNull();
+  });
+});
+
 // The tablet's camera (2026-11-24: "overloads or is slow and sometimes it
 // crashes"): one photo at a time, and a way back when Android closes the
 // app to give the camera its memory.
@@ -209,8 +348,6 @@ describe('the camera on a busy tablet', () => {
     mount();
     sessionStorage.clear();
   });
-
-  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
   test('a second photo is not started while one is still being shrunk and saved', async () => {
     await open([SEAT, BAG]);

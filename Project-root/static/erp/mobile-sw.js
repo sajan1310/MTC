@@ -283,7 +283,11 @@
 // v115: editing a process resends its saved Primary Axis and Dispatch
 // Differentiator instead of blanking them, and says when only the desktop
 // can set a missing Primary Axis. mobile.js carries it.
-const CACHE_NAME = 'erp-mobile-shell-v115';
+// v116: a photo taken on an inspection checklist shows on its row the
+// moment it is shrunk, with a turning ring while it is sent, instead of
+// after the upload and the server's copy. mobile.js and mobile_styles.css
+// carry it.
+const CACHE_NAME = 'erp-mobile-shell-v116';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so
