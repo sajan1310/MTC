@@ -17480,6 +17480,14 @@ MApp.Inspection = {
   _reconcile: null,
   // The row whose remark is open in sheet-inspection-remark.
   _remarkKey: null,
+  // A photo on its way (choosePhoto): its lot, the keys of the rows that
+  // will show it, and -- from the moment it is shrunk -- the photo itself as
+  // a data: URL, which those rows show at once, held busy until the save
+  // answers (_photoHtml).
+  _photoPending: null,
+  // Saved photos the rows still show from this device's own copy, by their
+  // photoUrl, until the server's small copy has loaded (_settlePhoto).
+  _photoLocal: new Map(),
 
   // ── The lot list ───────────────────────────────────────────────────
   async open() {
@@ -17847,20 +17855,53 @@ MApp.Inspection = {
   // Warehouse Pool shows on that bucket); any other row's is its Items
   // Master item's. A row neither knows keeps an empty slot so the names
   // stay in line.
+  //
+  // A photo just taken shows on its rows the moment it is shrunk, before
+  // it is sent (asked 2026-12-06): until then the row kept its camera
+  // through the upload and the download of the server's copy. Busy until
+  // the save answers; then this device's copy stays until the server's has
+  // loaded (_settlePhoto), so the slot never stands empty.
   _photoHtml(item, e) {
     if (!this._withPhotos) return '';
     const title = e(this._photoTitle(item));
+    const pending = this._pendingFor(item);
+    const busy = pending ? ' is-busy' : '';
+    const held = pending ? ' disabled aria-busy="true"' : '';
+    if (pending && pending.src) {
+      return `<button type="button" class="mb-insp-photo is-busy is-saving" data-insp-photo aria-label="Saving the photo of ${title}"${held}>
+          <img src="${e(pending.src)}" alt="">
+        </button>`;
+    }
     if (item.photoUrl) {
-      return `<button type="button" class="mb-insp-photo" data-insp-photo aria-label="View photo of ${title}">
-          <img src="${e(MApp.Util.photoThumbUrl(item.photoUrl))}" alt="" loading="lazy" decoding="async">
+      const src = this._photoLocal.get(item.photoUrl) || MApp.Util.photoThumbUrl(item.photoUrl);
+      return `<button type="button" class="mb-insp-photo${busy}" data-insp-photo aria-label="View photo of ${title}"${held}>
+          <img src="${e(src)}" alt="" loading="lazy" decoding="async">
         </button>`;
     }
     if (item.canSetPhoto) {
-      return `<button type="button" class="mb-insp-photo mb-insp-photo-add" data-insp-photo aria-label="Add a photo of ${title}">
+      return `<button type="button" class="mb-insp-photo mb-insp-photo-add${busy}" data-insp-photo aria-label="Add a photo of ${title}"${held}>
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l2-3h8l2 3h3v12H3z"/><circle cx="12" cy="13" r="3.5"/></svg>
         </button>`;
     }
     return '<span class="mb-insp-photo mb-insp-photo-none" aria-hidden="true"></span>';
+  },
+
+  _pendingFor(item) {
+    const p = this._photoPending;
+    return p && p.rowIdx === this.rowIdx && p.keys.has(item.key) ? p : null;
+  },
+
+  // The rows showing the same photo as `photo` (a row, or what
+  // setInspectionItemPhoto answers): for an Items Master item, its rows of
+  // the same size; for a pool item, its pool rows in the same colour, any
+  // size.
+  _rowsOfPhoto(photo) {
+    const lower = s => String(s || '').trim().toLowerCase();
+    const pool = photo.photoSource === 'pool';
+    return (this.data ? this.data.items : []).filter(i => lower(i.itemName) === lower(photo.itemName)
+      && (pool
+        ? i.photoSource === 'pool' && lower(i.photoColor) === lower(photo.photoColor)
+        : i.photoSource !== 'pool' && lower(i.size) === lower(photo.size)));
   },
 
   // Take a photo or pick one, shrink it, and put it on the row's item
@@ -17893,7 +17934,7 @@ MApp.Inspection = {
     }
     if (!file) return;
     this._photoBusy = true;
-    this._markPhotoBusy(key, true);
+    this._setPhotoPending(item, '');
     try {
       let dataUrl;
       try {
@@ -17903,10 +17944,12 @@ MApp.Inspection = {
         return;
       }
       file = null;
+      // The photo just taken shows on its rows now, while it is sent.
+      this._setPhotoPending(item, dataUrl);
       await this.savePhoto(key, dataUrl);
     } finally {
       this._photoBusy = false;
-      this._markPhotoBusy(key, false);
+      this._setPhotoPending(null);
     }
   },
 
@@ -17914,14 +17957,24 @@ MApp.Inspection = {
     return MApp.Util.pickImageFile(camera);
   },
 
-  _markPhotoBusy(key, busy) {
-    const row = [...document.querySelectorAll('[data-insp-row]')].find(r => r.dataset.inspRow === key);
-    const btn = row && row.querySelector('[data-insp-photo]');
-    if (!btn) return;
-    btn.classList.toggle('is-busy', busy);
-    btn.disabled = busy;
-    if (busy) btn.setAttribute('aria-busy', 'true');
-    else btn.removeAttribute('aria-busy');
+  // Marks `item`'s photo as on its way -- `src` the shrunk photo, '' while
+  // it is still being shrunk -- or, with null, as no longer, and redraws
+  // the rows concerned. Every row of the same photo shows it and is held
+  // busy; one photo at a time (_photoBusy), so there is only ever one. Kept
+  // as state for _photoHtml, not set on the buttons, so a row redrawn
+  // meanwhile (a tick, a reload of the checklist) still shows it.
+  _setPhotoPending(item, src) {
+    const before = this._photoPending;
+    this._photoPending = item ? {
+      rowIdx: this.rowIdx,
+      keys: new Set([item.key, ...this._rowsOfPhoto(item).map(i => i.key)]),
+      src: src || ''
+    } : null;
+    const keys = new Set([
+      ...(before && before.rowIdx === this.rowIdx ? before.keys : []),
+      ...(this._photoPending ? this._photoPending.keys : [])
+    ]);
+    (this.data ? this.data.items : []).filter(i => keys.has(i.key)).forEach(i => this._repaintRow(i));
   },
 
   // ── When the camera closes the app ─────────────────────────────────
@@ -17964,31 +18017,60 @@ MApp.Inspection = {
   },
 
   async savePhoto(key, dataUrl) {
-    const d = this.data;
-    if (!d) return;
+    if (!this.data) return;
+    const rowIdx = this.rowIdx;
     try {
-      const res = await MApp.Api.mutate('setInspectionItemPhoto', this.rowIdx, key, dataUrl);
+      const res = await MApp.Api.mutate('setInspectionItemPhoto', rowIdx, key, dataUrl);
       if (!res || !res.success) {
         MApp.Toast.error((res && res.message) || 'The photo was not saved.');
         return;
       }
-      // The photo is the item's: every row of the same item shows it -- of
-      // the same size for an Items Master item, of the same pool colour (any
-      // size) for a pool item.
-      const pool = res.data.photoSource === 'pool';
-      const lower = s => String(s || '').trim().toLowerCase();
-      const same = i => lower(i.itemName) === lower(res.data.itemName)
-        && (pool
-          ? i.photoSource === 'pool' && lower(i.photoColor) === lower(res.data.photoColor)
-          : i.photoSource !== 'pool' && lower(i.size) === lower(res.data.size));
-      d.items.filter(same).forEach(i => {
-        i.photoUrl = res.data.photoUrl;
-        if (this.data === d) this._repaintRow(i);
-      });
+      const url = res.data.photoUrl;
+      // Shown from this device's copy until the server's has loaded.
+      if (url) this._photoLocal.set(url, dataUrl);
+      // The photo is the item's: every row of the same item shows it
+      // (_rowsOfPhoto) -- on this lot's checklist, even if it was reloaded
+      // while the photo was on its way.
+      if (this.rowIdx === rowIdx && this.data) {
+        this._rowsOfPhoto(res.data).forEach(i => {
+          i.photoUrl = url;
+          this._repaintRow(i);
+        });
+      }
+      if (url) this._settlePhoto(url, dataUrl);
       MApp.Toast.success(res.message || 'Photo saved.');
     } catch (err) {
       MApp.Toast.error((err && err.message) || 'No connection. The photo was not saved.');
     }
+  },
+
+  // Once the server's small copy of a saved photo has loaded and been
+  // decoded, the rows showing this device's copy of it switch to it --
+  // 192 px in place of 800, kinder to a tablet short of memory -- with
+  // nothing to wait for on screen. One that will not load leaves this
+  // device's copy showing: the photo is saved either way.
+  async _settlePhoto(url, src) {
+    if (!(await this._loadThumb(url))) return;
+    if (this._photoLocal.get(url) !== src) return; // a newer photo since
+    this._photoLocal.delete(url);
+    const thumb = MApp.Util.photoThumbUrl(url);
+    document.querySelectorAll('#inspection-body [data-insp-photo] img').forEach(img => {
+      if (img.getAttribute('src') === src) img.setAttribute('src', thumb);
+    });
+  },
+
+  // True once the server's small copy of `url` is loaded and decoded, so
+  // drawing it costs nothing; false when it will not load.
+  async _loadThumb(url) {
+    const img = new Image();
+    const loaded = new Promise(resolve => {
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+    });
+    img.src = MApp.Util.photoThumbUrl(url);
+    if (!(await loaded)) return false;
+    if (typeof img.decode === 'function') await img.decode().catch(() => {});
+    return true;
   },
 
   _bannerHtml(d, e) {
