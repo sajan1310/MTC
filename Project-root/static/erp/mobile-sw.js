@@ -291,7 +291,14 @@
 // search an item, size or vendor, and compare an item's vendors by their
 // latest bill or PO, with every purchase's date. mobile.js,
 // mobile_styles.css and mobile_views.html carry it.
-const CACHE_NAME = 'erp-mobile-shell-v117';
+// v118: an inspection photo that never reaches the server is said, and
+// stays said -- the camera coming back with none, a failed upload (with
+// Try again, sending the same photo), the app closed by the camera -- and
+// noted on the server; the other cameras wait while one photo is saved; a
+// thumbnail that will not load is tried again, then shows a reload sign,
+// not a grey square; a tick no longer puts back a row's old photo.
+// mobile.js and mobile_styles.css carry it.
+const CACHE_NAME = 'erp-mobile-shell-v118';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

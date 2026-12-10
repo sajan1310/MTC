@@ -313,6 +313,50 @@ MApp.Toast = {
     el.appendChild(btn);
     stack.appendChild(el);
     return dismiss;
+  },
+
+  // A message that stays until it is closed (×) or answered, or until
+  // `opts.timeout` ms: for what went wrong while the operator was looking
+  // at the material in their hands rather than at the screen -- a 4.2 s
+  // toast was gone before they looked back (inspection photos, reported
+  // 2026-12-10). `opts.type` 'error' shows it red; `opts.actionLabel` with
+  // `opts.onAction` adds a button ("Try again"). Returns a function that
+  // takes it down.
+  sticky(message, opts = {}) {
+    const stack = document.getElementById('mapp-toast-stack');
+    if (!stack) return () => {};
+    const error = opts.type === 'error';
+    const el = document.createElement('div');
+    el.className = `mb-toast mb-toast-action mb-toast-sticky${error ? ' mb-toast-error' : ''}`;
+    el.style.pointerEvents = 'auto';
+    el.setAttribute('role', error ? 'alert' : 'status');
+    const text = document.createElement('span');
+    text.className = 'mb-toast-text';
+    text.textContent = message;
+    el.appendChild(text);
+    let timer = null;
+    const dismiss = () => {
+      if (timer) clearTimeout(timer);
+      el.remove();
+    };
+    if (opts.actionLabel) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mb-toast-action-btn';
+      btn.textContent = opts.actionLabel;
+      btn.addEventListener('click', () => { dismiss(); if (opts.onAction) opts.onAction(); });
+      el.appendChild(btn);
+    }
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'mb-toast-close';
+    close.setAttribute('aria-label', 'Close this message');
+    close.innerHTML = '<span aria-hidden="true">&times;</span>';
+    close.addEventListener('click', dismiss);
+    el.appendChild(close);
+    stack.appendChild(el);
+    if (opts.timeout) timer = setTimeout(dismiss, opts.timeout);
+    return dismiss;
   }
 };
 
@@ -17748,6 +17792,12 @@ MApp.Inspection = {
   // Saved photos the rows still show from this device's own copy, by their
   // photoUrl, until the server's small copy has loaded (_settlePhoto).
   _photoLocal: new Map(),
+  // "Photo of … not saved" messages still on screen, by lot and row
+  // (_photoNotSaved), so a new photo of that row takes its old one down.
+  _photoNotes: new Map(),
+  // How long a thumbnail that failed to load waits before its one retry
+  // (_watchThumb).
+  THUMB_RETRY_MS: 3000,
 
   // ── The lot list ───────────────────────────────────────────────────
   async open() {
@@ -18052,7 +18102,7 @@ MApp.Inspection = {
         <div class="mb-insp-main">
           ${this._bannerHtml(d, e)}
           <div class="mb-insp-progress" id="inspection-progress" role="status" aria-live="polite"></div>
-          <div class="mb-insp-list${this._withPhotos ? ' mb-insp-with-photos' : ''}${this._withStock ? ' mb-insp-with-stock' : ''}" role="list">
+          <div class="mb-insp-list${this._withPhotos ? ' mb-insp-with-photos' : ''}${this._withStock ? ' mb-insp-with-stock' : ''}${this._photoBusy ? ' is-photo-busy' : ''}" role="list">
             ${d.items.length
               ? this._itemHeadHtml() + d.items.map(item => this._itemHtml(item, e, closed)).join('')
               : '<div class="mb-field-hint">This lot has nothing on its Production Sheet to inspect.</div>'}
@@ -18082,6 +18132,11 @@ MApp.Inspection = {
         const key = row.dataset.inspRow;
         const item = this.data && this.data.items.find(i => i.key === key);
         if (!item) return;
+        // Its thumbnail would not load: a tap loads it again.
+        if (photo.classList.contains('is-failed')) {
+          this._repaintRow(item);
+          return;
+        }
         if (item.photoUrl) {
           MApp.PhotoViewer.open(item.photoUrl, this._photoTitle(item),
             item.canSetPhoto ? { onChange: () => this.choosePhoto(key) } : null);
@@ -18089,9 +18144,8 @@ MApp.Inspection = {
           this.choosePhoto(key);
         }
       });
-      // Offline, or the photo was removed since: no broken-image icon.
       const img = photo.querySelector('img');
-      if (img) img.addEventListener('error', () => img.remove());
+      if (img) this._watchThumb(photo, img);
     }
     const remark = row.querySelector('[data-insp-remark]');
     if (remark) {
@@ -18106,6 +18160,38 @@ MApp.Inspection = {
 
   _photoTitle(item) {
     return [item.itemName, item.size, item.photoColor].filter(Boolean).join(' · ');
+  },
+
+  // A row's thumbnail that will not load -- the store room's Wi-Fi dropped,
+  // the server stalled -- is tried once more after THUMB_RETRY_MS. If that
+  // fails too, the slot shows a reload sign that loads it again on a tap.
+  // It used to delete the picture and leave a plain grey square, with
+  // nothing to say a photo was there or a way to fetch it (reported
+  // 2026-12-10: "a few remained blank").
+  _watchThumb(button, img) {
+    img.addEventListener('error', () => {
+      if (!img.isConnected) return;
+      if (img.dataset.retried) {
+        this._markThumbFailed(button);
+        return;
+      }
+      setTimeout(() => {
+        if (!img.isConnected) return;
+        const again = img.cloneNode(false);
+        again.dataset.retried = '1';
+        this._watchThumb(button, again);
+        img.replaceWith(again);
+      }, this.THUMB_RETRY_MS);
+    });
+  },
+
+  _markThumbFailed(button) {
+    const row = button.closest('[data-insp-row]');
+    const item = row && this.data && this.data.items.find(i => i.key === row.dataset.inspRow);
+    button.classList.add('is-failed');
+    button.setAttribute('aria-label',
+      `The photo${item ? ` of ${this._photoTitle(item)}` : ''} did not load. Tap to load it again.`);
+    button.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 4v5h-5"/></svg>';
   },
 
   // The item's photo, small, beside its box: a tap shows it full screen,
@@ -18168,14 +18254,24 @@ MApp.Inspection = {
   // (setInspectionItemPhoto). Two routes, as on the item form: Chrome on
   // Android 14+ offers only the gallery to a plain image input.
   //
-  // One photo at a time: while one is being shrunk or saved, another tap
-  // does nothing and the row's camera says it is busy -- a second photo
-  // started on top of the first doubled the work on a tablet already short
-  // of memory.
+  // One photo at a time: while one is being shrunk or saved, the other
+  // cameras on the list are dimmed and a tap on one says to wait -- a
+  // second photo started on top of the first doubled the work on a tablet
+  // already short of memory. That tap used to do nothing at all.
+  //
+  // Whatever stops a photo short of the server is said, and stays said
+  // (asked 2026-12-10, after "photos were clicked but not all of them
+  // showed up": every photo that reached the server had been saved, the
+  // rest never left the tablet, and the screen had said nothing or flashed
+  // a message for 4 seconds). The tablet also notes each such photo on the
+  // server (_notePhoto), so the activity log shows what happened to it.
   async choosePhoto(key) {
-    if (this._photoBusy) return;
     const item = this.data && this.data.items.find(i => i.key === key);
     if (!item || !item.canSetPhoto) return;
+    if (this._photoBusy) {
+      this._sayWait();
+      return;
+    }
     const picked = await MApp.Picker.open({
       title: item.photoUrl ? 'Change photo' : 'Add photo',
       searchable: false,
@@ -18184,33 +18280,78 @@ MApp.Inspection = {
         { value: 'gallery', label: 'Choose from gallery' }
       ]
     });
-    if (!picked || this._photoBusy) return;
+    if (!picked) return;
+    if (this._photoBusy) {
+      this._sayWait();
+      return;
+    }
+    const camera = picked.value === 'camera';
+    // The lot the photo is for, whatever is open by the time it is sent.
+    const rowIdx = this.rowIdx;
+    this._dropPhotoNote(rowIdx, key);
     this._rememberCamera(item);
     let file;
     try {
-      file = await this._pickFile(picked.value === 'camera');
+      file = await this._pickFile(camera);
     } finally {
       this._forgetCamera();
     }
-    if (!file) return;
-    this._photoBusy = true;
-    this._setPhotoPending(item, '');
+    if (!file) {
+      this._noPhotoCameBack(rowIdx, item, camera);
+      return;
+    }
+    this._setPhotoBusy(true);
+    this._setPhotoPending(item, '', rowIdx);
     try {
       let dataUrl;
       try {
         dataUrl = await MApp.Util.resizeImageToBase64(file, 800);
-      } catch (err) {
-        MApp.Toast.error(err.message || 'Could not read that photo.');
+      } catch {
+        MApp.Toast.sticky(`The photo of ${this._photoTitle(item)} could not be read, so it was not saved. Take it again.`, { type: 'error' });
+        this._notePhoto(rowIdx, key, 'unreadable');
         return;
       }
       file = null;
       // The photo just taken shows on its rows now, while it is sent.
-      this._setPhotoPending(item, dataUrl);
-      await this.savePhoto(key, dataUrl);
+      this._setPhotoPending(item, dataUrl, rowIdx);
+      await this._sendPhoto(rowIdx, item, dataUrl);
     } finally {
-      this._photoBusy = false;
+      this._setPhotoBusy(false);
       this._setPhotoPending(null);
     }
+  },
+
+  // Holds every other camera while a photo is on its way (mobile_styles.css
+  // .mb-insp-list.is-photo-busy); renderChecklist keeps it across redraws.
+  _setPhotoBusy(busy) {
+    this._photoBusy = busy;
+    const list = document.querySelector('#inspection-body .mb-insp-list');
+    if (list) list.classList.toggle('is-photo-busy', busy);
+  },
+
+  _sayWait() {
+    MApp.Toast.show('Wait a moment: the last photo is still being saved.');
+  },
+
+  // The camera or the gallery came back with no photo. From the camera
+  // that is most often its own preview, backed out of instead of accepted:
+  // the picture was taken but never handed over. Said for a while (not
+  // until closed: it is also what backing out on purpose looks like).
+  _noPhotoCameBack(rowIdx, item, camera) {
+    if (camera) {
+      MApp.Toast.sticky(`No photo came back from the camera for ${this._photoTitle(item)}. After taking the picture, tap ✓ (OK) in the camera to keep it.`, { timeout: 12000 });
+    } else {
+      MApp.Toast.show('No photo was chosen.');
+    }
+    this._notePhoto(rowIdx, item.key, camera ? 'camera_no_photo' : 'gallery_no_photo');
+  },
+
+  // What became of a photo that never reached the server, for the activity
+  // log (noteInspectionPhoto): best effort, and silent if it fails too.
+  _notePhoto(rowIdx, key, event) {
+    try {
+      Promise.resolve(MApp.Api.mutate('noteInspectionPhoto', rowIdx, key, event)).catch(() => {});
+    } catch { /* nothing to note it with */ }
   },
 
   _pickFile(camera) {
@@ -18222,12 +18363,15 @@ MApp.Inspection = {
   // the rows concerned. Every row of the same photo shows it and is held
   // busy; one photo at a time (_photoBusy), so there is only ever one. Kept
   // as state for _photoHtml, not set on the buttons, so a row redrawn
-  // meanwhile (a tick, a reload of the checklist) still shows it.
-  _setPhotoPending(item, src) {
+  // meanwhile (a tick, a reload of the checklist) still shows it. `rowIdx`
+  // is the photo's lot, which another lot opened meanwhile does not show.
+  _setPhotoPending(item, src, rowIdx = this.rowIdx) {
     const before = this._photoPending;
+    // Its other rows are read off the open lot only if that is its lot.
+    const same = item && rowIdx === this.rowIdx ? this._rowsOfPhoto(item).map(i => i.key) : [];
     this._photoPending = item ? {
-      rowIdx: this.rowIdx,
-      keys: new Set([item.key, ...this._rowsOfPhoto(item).map(i => i.key)]),
+      rowIdx,
+      keys: new Set([item.key, ...same]),
       src: src || ''
     } : null;
     const keys = new Set([
@@ -18250,7 +18394,7 @@ MApp.Inspection = {
   _rememberCamera(item) {
     try {
       sessionStorage.setItem(this.CAMERA_KEY, JSON.stringify({
-        rowIdx: this.rowIdx, item: item.itemName || '', at: Date.now()
+        rowIdx: this.rowIdx, key: item.key, item: item.itemName || '', at: Date.now()
       }));
     } catch { /* private mode: nothing to resume from */ }
   },
@@ -18272,35 +18416,126 @@ MApp.Inspection = {
       await this.open();
       await this.openChecklist(pending.rowIdx);
     } finally {
-      MApp.Toast.error(`The app was closed while the camera was open, so the photo${pending.item ? ` of ${pending.item}` : ''} was not saved. Take it again.`);
+      MApp.Toast.sticky(`The app was closed while the camera was open, so the photo${pending.item ? ` of ${pending.item}` : ''} was not saved. Take it again.`, { type: 'error' });
+      this._notePhoto(pending.rowIdx, pending.key || pending.item || '', 'app_closed');
     }
   },
 
+  // Saves `dataUrl` on the open lot's row `key` (tests and older callers;
+  // choosePhoto goes through _sendPhoto).
   async savePhoto(key, dataUrl) {
-    if (!this.data) return;
-    const rowIdx = this.rowIdx;
+    const item = this.data && this.data.items.find(i => i.key === key);
+    if (!item) return false;
+    return this._sendPhoto(this.rowIdx, item, dataUrl);
+  },
+
+  // Sends a shrunk photo for lot `rowIdx`'s row `row`, and says how it
+  // went. True once it is saved.
+  //
+  // A photo that does not get there is not lost with the message: "Try
+  // again" sends the same photo once more, no need to take it again. A save
+  // that timed out may have landed all the same, so the lot is read back
+  // first and the photo counted saved if it is there. Only a refusal (the
+  // server has said why; sending it again would not help) and a lapsed
+  // session go without "Try again".
+  async _sendPhoto(rowIdx, row, dataUrl) {
+    const before = row.photoUrl || '';
+    let res;
     try {
-      const res = await MApp.Api.mutate('setInspectionItemPhoto', rowIdx, key, dataUrl);
-      if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'The photo was not saved.');
-        return;
-      }
-      const url = res.data.photoUrl;
-      // Shown from this device's copy until the server's has loaded.
-      if (url) this._photoLocal.set(url, dataUrl);
-      // The photo is the item's: every row of the same item shows it
-      // (_rowsOfPhoto) -- on this lot's checklist, even if it was reloaded
-      // while the photo was on its way.
-      if (this.rowIdx === rowIdx && this.data) {
-        this._rowsOfPhoto(res.data).forEach(i => {
-          i.photoUrl = url;
-          this._repaintRow(i);
-        });
-      }
-      if (url) this._settlePhoto(url, dataUrl);
-      MApp.Toast.success(res.message || 'Photo saved.');
+      res = await MApp.Api.mutate('setInspectionItemPhoto', rowIdx, row.key, dataUrl);
     } catch (err) {
-      MApp.Toast.error((err && err.message) || 'No connection. The photo was not saved.');
+      const landed = err && err.isTimeout ? await this._photoLanded(rowIdx, row, before) : null;
+      if (landed) {
+        this._photoSaved(rowIdx, landed, dataUrl, `Photo saved for ${this._photoTitle(row)}.`);
+        return true;
+      }
+      if (err && err.isAuthError) {
+        MApp.Toast.sticky(err.message || 'Your session has expired. Please sign in again.', { type: 'error' });
+        return false;
+      }
+      const why = err && err.isTimeout ? 'the server did not answer'
+        : err && err.isHttpError ? 'the server had a problem'
+          : 'no connection';
+      this._photoNotSaved(rowIdx, row, dataUrl, why);
+      return false;
+    }
+    if (!res || !res.success) {
+      MApp.Toast.sticky((res && res.message) || `The photo of ${this._photoTitle(row)} was not saved.`, { type: 'error' });
+      return false;
+    }
+    this._photoSaved(rowIdx, res.data, dataUrl, res.message);
+    return true;
+  },
+
+  // A saved photo: every row of it on the open lot shows it (_rowsOfPhoto),
+  // even if the checklist was reloaded while it was on its way, from this
+  // device's copy until the server's has loaded.
+  _photoSaved(rowIdx, photo, dataUrl, message) {
+    const url = photo.photoUrl;
+    if (url) this._photoLocal.set(url, dataUrl);
+    if (this.rowIdx === rowIdx && this.data) {
+      this._rowsOfPhoto(photo).forEach(i => {
+        i.photoUrl = url;
+        this._repaintRow(i);
+      });
+    }
+    if (url) this._settlePhoto(url, dataUrl);
+    MApp.Toast.success(message || 'Photo saved.');
+  },
+
+  // After a save that timed out: the row's photo as the server has it now,
+  // if it changed from `before` -- the save landed -- else null.
+  async _photoLanded(rowIdx, row, before) {
+    try {
+      const res = await MApp.Api.call('getInspection', rowIdx);
+      const now = res && res.success && res.data.items.find(i => i.key === row.key);
+      return now && now.photoUrl && now.photoUrl !== before ? now : null;
+    } catch {
+      return null;
+    }
+  },
+
+  // "Photo of … not saved", red, until it is closed or Try again sends the
+  // same photo once more.
+  _photoNotSaved(rowIdx, row, dataUrl, why, again) {
+    if (!again) this._notePhoto(rowIdx, row.key, 'not_saved');
+    this._dropPhotoNote(rowIdx, row.key);
+    const dismiss = MApp.Toast.sticky(`Photo of ${this._photoTitle(row)} not saved: ${why}.`, {
+      type: 'error',
+      actionLabel: 'Try again',
+      onAction: () => {
+        this._photoNotes.delete(`${rowIdx}|${row.key}`);
+        this._resendPhoto(rowIdx, row, dataUrl, why);
+      }
+    });
+    this._photoNotes.set(`${rowIdx}|${row.key}`, dismiss);
+  },
+
+  _dropPhotoNote(rowIdx, key) {
+    const id = `${rowIdx}|${key}`;
+    const dismiss = this._photoNotes.get(id);
+    if (dismiss) dismiss();
+    this._photoNotes.delete(id);
+  },
+
+  // Try again: the same photo, shown on its rows while it goes if its lot
+  // is the one open. Another photo still on its way: the message comes
+  // back, so this one is not dropped.
+  async _resendPhoto(rowIdx, row, dataUrl, why) {
+    if (this._photoBusy) {
+      this._sayWait();
+      this._photoNotSaved(rowIdx, row, dataUrl, why, true);
+      return;
+    }
+    const onScreen = this.rowIdx === rowIdx && this.data
+      ? this.data.items.find(i => i.key === row.key) : null;
+    this._setPhotoBusy(true);
+    if (onScreen) this._setPhotoPending(onScreen, dataUrl);
+    try {
+      await this._sendPhoto(rowIdx, onScreen || row, dataUrl);
+    } finally {
+      this._setPhotoBusy(false);
+      this._setPhotoPending(null);
     }
   },
 
@@ -18629,6 +18864,18 @@ MApp.Inspection = {
     if (fresh) this._bindRow(fresh);
   },
 
+  // A tick's answer about its row, less the row's photo. The server reads
+  // the photo when it runs the tick, so an answer read before a photo just
+  // taken was saved carried the row's old photo, or none, and put it back
+  // over the new one: the camera showed again although the photo was
+  // saved. A row's photo changes only by a photo saved here (_photoSaved)
+  // or a load of the checklist.
+  _withoutPhoto(fields) {
+    const rest = { ...fields };
+    ['photoUrl', 'photoSource', 'photoColor', 'canSetPhoto'].forEach(k => { delete rest[k]; });
+    return rest;
+  },
+
   // Tick or untick one item. The box shows the tap at once and is held
   // until the save answers; the row is then redrawn from what was saved.
   async toggle(key) {
@@ -18647,7 +18894,7 @@ MApp.Inspection = {
         await this._loadChecklist();
         return;
       }
-      if (res.data.item) Object.assign(item, res.data.item);
+      if (res.data.item) Object.assign(item, this._withoutPhoto(res.data.item));
       d.summary = res.data.summary;
       if (res.data.stage) d.inspection.stage = res.data.stage;
       if (res.data.lotStatus && res.data.lotStatus !== d.lot.status) {

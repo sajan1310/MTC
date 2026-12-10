@@ -2751,6 +2751,35 @@ fieldset.mb-field {
 .mb-toast.mb-toast-error { background: var(--mb-enamel-red); }
 .mb-toast.mb-toast-success { background: var(--mb-enamel-green); }
 
+/* A message that stays until closed (MApp.Toast.sticky): the text takes
+   the row, then its action, then ×. */
+.mb-toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mb-toast-close {
+  flex: 0 0 auto;
+  min-width: var(--mb-tap-min);
+  min-height: var(--mb-tap-min);
+  margin: calc(var(--mb-sp-2) * -1) calc(var(--mb-sp-3) * -1) calc(var(--mb-sp-2) * -1) 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--mb-on-chrome);
+  font-family: inherit;
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+/* The safety orange of an action is lost on the error red: white, and
+   underlined so it still reads as a button. */
+.mb-toast-error .mb-toast-action-btn {
+  color: var(--mb-on-chrome);
+  text-decoration: underline;
+}
+
 @keyframes mb-toast-in {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
@@ -3192,6 +3221,26 @@ fieldset.mb-field {
 
 @media (prefers-reduced-motion: reduce) {
   .mb-insp-photo.is-saving::after { animation: none; }
+}
+
+/* A thumbnail that would not load, twice (MApp.Inspection._watchThumb): a
+   reload sign where the photo should be; a tap loads it again. */
+.mb-insp-photo.is-failed {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  border-color: var(--mb-steel);
+  background: transparent;
+  color: var(--mb-steel);
+  cursor: pointer;
+}
+
+/* While a photo is on its way, the other cameras wait: one photo at a time
+   (MApp.Inspection._setPhotoBusy). A tap on one says so. */
+.mb-insp-list.is-photo-busy .mb-insp-photo-add:not(.is-busy) {
+  opacity: 0.45;
+  cursor: progress;
 }
 
 .mb-insp-name {
