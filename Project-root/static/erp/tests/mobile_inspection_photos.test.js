@@ -76,6 +76,13 @@ const LOOSE = item('loose', 'Loose Part', { size: '', photoSource: '' });
 const body = () => document.getElementById('inspection-body');
 const rowOf = key => [...body().querySelectorAll('[data-insp-row]')].find(r => r.dataset.inspRow === key);
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+// The messages on screen: { text, error, sticky, action } each.
+const toasts = () => [...document.querySelectorAll('#mapp-toast-stack .mb-toast')].map(el => ({
+  text: (el.querySelector('.mb-toast-text') || el).textContent,
+  error: el.classList.contains('mb-toast-error'),
+  sticky: el.classList.contains('mb-toast-sticky'),
+  action: (el.querySelector('.mb-toast-action-btn') || {}).textContent || ''
+}));
 
 async function open(items) {
   MApp.Api.call = jest.fn(async () => checklist(items));
@@ -197,12 +204,12 @@ describe('adding or changing a photo', () => {
     expect(MApp.Picker.open.mock.calls[0][0].title).toBe('Change photo');
   });
 
-  test('a refusal is said, and the row keeps its photo', async () => {
+  test('a refusal is said, and stays said, and the row keeps its photo', async () => {
     await open([SEAT]);
     MApp.Api.mutate = jest.fn(async () => ({ success: false, message: 'Item photo is not a valid image.' }));
-    MApp.Toast.error = jest.fn();
     await MApp.Inspection.savePhoto('seat', 'data:image/jpeg;base64,BAD');
-    expect(MApp.Toast.error).toHaveBeenCalledWith('Item photo is not a valid image.');
+    // The server said why; sending it again would not help, so no Try again.
+    expect(toasts()).toEqual([{ text: 'Item photo is not a valid image.', error: true, sticky: true, action: '' }]);
     expect(rowOf('seat').querySelector('.mb-insp-photo img').getAttribute('src')).toBe('/erp/item-photo/12?v=40&size=thumb');
   });
 });
@@ -287,10 +294,9 @@ describe('a new photo shows at once', () => {
     const seatBefore = '/erp/item-photo/12?v=40&size=thumb';
     const waits = await takePhoto([SEAT, BAG], 'seat');
     expect(photoOf('seat').querySelector('img').getAttribute('src')).toBe(NEW);
-    MApp.Toast.error = jest.fn();
     waits.answer({ success: false, message: 'Item photo is not a valid image.' });
     await waits.choosing;
-    expect(MApp.Toast.error).toHaveBeenCalledWith('Item photo is not a valid image.');
+    expect(toasts().map(t => t.text)).toEqual(['Item photo is not a valid image.']);
     expect(photoOf('seat').querySelector('img').getAttribute('src')).toBe(seatBefore);
     expect(photoOf('seat').disabled).toBe(false);
     expect(MApp.Inspection._loadThumb).not.toHaveBeenCalled();
@@ -301,10 +307,12 @@ describe('a new photo shows at once', () => {
     MApp.Picker.open = jest.fn(async () => ({ value: 'camera' }));
     MApp.Inspection._pickFile = jest.fn(async () => new File(['x'], 'p.jpg', { type: 'image/jpeg' }));
     MApp.Util.resizeImageToBase64 = jest.fn(async () => NEW);
-    MApp.Api.mutate = jest.fn(async () => { throw new Error('No connection. The photo was not saved.'); });
-    MApp.Toast.error = jest.fn();
+    // What the browser says when the connection drops.
+    MApp.Api.mutate = jest.fn(async () => { throw Object.assign(new Error('Failed to fetch'), { isNetworkError: true }); });
     await MApp.Inspection.choosePhoto('bag');
-    expect(MApp.Toast.error).toHaveBeenCalledWith('No connection. The photo was not saved.');
+    expect(toasts()).toEqual([{
+      text: 'Photo of BAG-KIT---WHITE · 20 inch not saved: no connection.', error: true, sticky: true, action: 'Try again'
+    }]);
     expect(photoOf('bag').classList.contains('mb-insp-photo-add')).toBe(true);
     expect(photoOf('bag').querySelector('img')).toBeNull();
   });
@@ -381,11 +389,15 @@ describe('the camera on a busy tablet', () => {
     MApp.Picker.open = jest.fn(async () => ({ value: 'gallery' }));
     MApp.Inspection._pickFile = jest.fn(async () => new File(['x'], 'p.jpg', { type: 'image/jpeg' }));
     MApp.Util.resizeImageToBase64 = jest.fn(async () => { throw new Error('That file is not a readable image.'); });
-    MApp.Toast.error = jest.fn();
+    MApp.Api.mutate = jest.fn(async () => ({ success: true }));
 
     await MApp.Inspection.choosePhoto('bag');
 
-    expect(MApp.Toast.error).toHaveBeenCalledWith('That file is not a readable image.');
+    expect(toasts()).toEqual([{
+      text: 'The photo of BAG-KIT---WHITE · 20 inch could not be read, so it was not saved. Take it again.',
+      error: true, sticky: true, action: ''
+    }]);
+    expect(MApp.Api.mutate).toHaveBeenCalledWith('noteInspectionPhoto', 7, 'bag', 'unreadable');
     expect(MApp.Inspection._photoBusy).toBe(false);
     expect(rowOf('bag').querySelector('[data-insp-photo]').disabled).toBe(false);
   });
@@ -408,17 +420,21 @@ describe('the camera on a busy tablet', () => {
   });
 
   test('when Android closed the app for the camera, it reopens on that lot and says to take the photo again', async () => {
-    sessionStorage.setItem('mapp.inspectionCamera', JSON.stringify({ rowIdx: 7, item: 'BAG-KIT---WHITE', at: Date.now() - 60000 }));
+    sessionStorage.setItem('mapp.inspectionCamera', JSON.stringify({ rowIdx: 7, key: 'bag', item: 'BAG-KIT---WHITE', at: Date.now() - 60000 }));
     MApp.Inspection.open = jest.fn(async () => {});
     MApp.Inspection.openChecklist = jest.fn(async () => {});
-    MApp.Toast.error = jest.fn();
+    MApp.Api.mutate = jest.fn(async () => ({ success: true }));
 
     await MApp.Inspection.resumeAfterCamera();
 
     expect(MApp.Inspection.openChecklist).toHaveBeenCalledWith(7);
-    expect(MApp.Toast.error).toHaveBeenCalledWith(
-      'The app was closed while the camera was open, so the photo of BAG-KIT---WHITE was not saved. Take it again.'
-    );
+    // Until closed: it is said while the lot is still loading, when a 4 s
+    // message was easily missed.
+    expect(toasts()).toEqual([{
+      text: 'The app was closed while the camera was open, so the photo of BAG-KIT---WHITE was not saved. Take it again.',
+      error: true, sticky: true, action: ''
+    }]);
+    expect(MApp.Api.mutate).toHaveBeenCalledWith('noteInspectionPhoto', 7, 'bag', 'app_closed');
     expect(sessionStorage.getItem('mapp.inspectionCamera')).toBeNull();
   });
 
@@ -438,5 +454,293 @@ describe('the camera on a busy tablet', () => {
     input.dispatchEvent(new Event('cancel'));
     await expect(picking).resolves.toBeNull();
     expect(document.querySelector('input[type="file"]')).toBeNull();
+  });
+});
+
+// Asked 2026-12-10, after "photos were clicked but not all of them showed
+// up, a few remained blank": every photo that had reached the server was
+// saved; the others had stopped on the tablet, and the screen said nothing
+// or flashed a message for 4 seconds.
+describe('a photo that does not get there is said, and stays said', () => {
+  beforeEach(() => {
+    mount();
+    sessionStorage.clear();
+  });
+
+  const NEW = 'data:image/jpeg;base64,NEW';
+  const SAVED = {
+    success: true, message: 'Photo saved for BAG-KIT---WHITE 20 inch.',
+    data: { key: 'bag', itemName: 'BAG-KIT---WHITE', size: '20 inch', photoSource: 'stock', photoUrl: '/erp/item-photo/13?v=2' }
+  };
+  const settle = async () => { for (let i = 0; i < 6; i += 1) await tick(); };
+  const photoOf = key => rowOf(key).querySelector('[data-insp-photo]');
+  const noteCalls = () => MApp.Api.mutate.mock.calls.filter(c => c[0] === 'noteInspectionPhoto');
+  const photoCalls = () => MApp.Api.mutate.mock.calls.filter(c => c[0] === 'setInspectionItemPhoto');
+
+  // A checklist open on lot 7, a photo route picked, a file (or none) back
+  // from it, and the shrink giving NEW.
+  async function ready(items, { route = 'camera', file = new File(['x'], 'p.jpg', { type: 'image/jpeg' }) } = {}) {
+    await open(items);
+    MApp.Picker.open = jest.fn(async () => ({ value: route }));
+    MApp.Inspection._pickFile = jest.fn(async () => file);
+    MApp.Util.resizeImageToBase64 = jest.fn(async () => NEW);
+  }
+
+  test('the camera coming back with no photo says to tap OK in the camera, for a while, and notes it', async () => {
+    await ready([BAG], { file: null });
+    MApp.Api.mutate = jest.fn(async () => ({ success: true }));
+    await MApp.Inspection.choosePhoto('bag');
+    expect(toasts()).toEqual([{
+      text: 'No photo came back from the camera for BAG-KIT---WHITE · 20 inch. After taking the picture, tap ✓ (OK) in the camera to keep it.',
+      error: false, sticky: true, action: ''
+    }]);
+    expect(noteCalls()).toEqual([['noteInspectionPhoto', 7, 'bag', 'camera_no_photo']]);
+    expect(photoCalls()).toEqual([]);
+    expect(MApp.Inspection._photoBusy).toBeFalsy();
+  });
+
+  test('the gallery closed with none chosen says so briefly', async () => {
+    await ready([BAG], { route: 'gallery', file: null });
+    MApp.Api.mutate = jest.fn(async () => ({ success: true }));
+    await MApp.Inspection.choosePhoto('bag');
+    expect(toasts()).toEqual([{ text: 'No photo was chosen.', error: false, sticky: false, action: '' }]);
+    expect(noteCalls()).toEqual([['noteInspectionPhoto', 7, 'bag', 'gallery_no_photo']]);
+  });
+
+  test('while a photo is on its way, the other cameras wait, and a tap on one says so', async () => {
+    await ready([BAG, FRAME]);
+    let answer;
+    MApp.Api.mutate = jest.fn(() => new Promise(resolve => { answer = resolve; }));
+    const first = MApp.Inspection.choosePhoto('bag');
+    await tick();
+    const list = body().querySelector('.mb-insp-list');
+    expect(list.classList.contains('is-photo-busy')).toBe(true);
+    // A redraw keeps it.
+    MApp.Inspection.renderChecklist();
+    expect(body().querySelector('.mb-insp-list').classList.contains('is-photo-busy')).toBe(true);
+
+    photoOf('frame').click();
+    await tick();
+    expect(MApp.Picker.open).toHaveBeenCalledTimes(1);
+    expect(toasts().map(t => t.text)).toEqual(['Wait a moment: the last photo is still being saved.']);
+
+    answer(SAVED);
+    await first;
+    expect(body().querySelector('.mb-insp-list').classList.contains('is-photo-busy')).toBe(false);
+  });
+
+  test('Try again sends the same photo once more, with no new picture to take', async () => {
+    await ready([BAG]);
+    MApp.Api.mutate = jest.fn(async method => {
+      if (method === 'setInspectionItemPhoto' && photoCalls().length === 1) {
+        throw Object.assign(new Error('Failed to fetch'), { isNetworkError: true });
+      }
+      return method === 'setInspectionItemPhoto' ? SAVED : { success: true };
+    });
+    await MApp.Inspection.choosePhoto('bag');
+    expect(photoOf('bag').classList.contains('mb-insp-photo-add')).toBe(true);
+    expect(noteCalls()).toEqual([['noteInspectionPhoto', 7, 'bag', 'not_saved']]);
+
+    document.querySelector('#mapp-toast-stack .mb-toast-action-btn').click();
+    await settle();
+
+    expect(photoCalls()).toEqual([
+      ['setInspectionItemPhoto', 7, 'bag', NEW],
+      ['setInspectionItemPhoto', 7, 'bag', NEW]
+    ]);
+    expect(MApp.Picker.open).toHaveBeenCalledTimes(1);
+    expect(MApp.Inspection._pickFile).toHaveBeenCalledTimes(1);
+    expect(MApp.Util.resizeImageToBase64).toHaveBeenCalledTimes(1);
+    expect(photoOf('bag').querySelector('img').getAttribute('src')).toBe('/erp/item-photo/13?v=2&size=thumb');
+    expect(toasts().filter(t => t.error)).toEqual([]);
+    expect(MApp.Inspection._photoBusy).toBe(false);
+  });
+
+  test('Try again works from another lot too: the photo goes to its own lot', async () => {
+    await ready([BAG]);
+    MApp.Api.mutate = jest.fn(async method => {
+      if (method === 'setInspectionItemPhoto' && photoCalls().length === 1) {
+        throw Object.assign(new Error('Failed to fetch'), { isNetworkError: true });
+      }
+      return method === 'setInspectionItemPhoto' ? SAVED : { success: true };
+    });
+    await MApp.Inspection.choosePhoto('bag');
+    MApp.Inspection.rowIdx = 8;
+    await MApp.Inspection._loadChecklist();
+    document.querySelector('#mapp-toast-stack .mb-toast-action-btn').click();
+    await settle();
+    expect(photoCalls()[1]).toEqual(['setInspectionItemPhoto', 7, 'bag', NEW]);
+    // Lot 8's row is left as it was.
+    expect(photoOf('bag').querySelector('img')).toBeNull();
+  });
+
+  test('a save that timed out but landed counts as saved', async () => {
+    await ready([BAG]);
+    MApp.Api.mutate = jest.fn(async method => {
+      if (method === 'setInspectionItemPhoto') {
+        throw Object.assign(new Error('The server did not respond within 45s.'), { isNetworkError: true, isTimeout: true });
+      }
+      return { success: true };
+    });
+    const landed = checklist([{ ...BAG, photoUrl: '/erp/item-photo/13?v=2' }]);
+    MApp.Api.call = jest.fn(async () => landed);
+    await MApp.Inspection.choosePhoto('bag');
+    expect(MApp.Api.call).toHaveBeenLastCalledWith('getInspection', 7);
+    expect(toasts()).toEqual([{ text: 'Photo saved for BAG-KIT---WHITE · 20 inch.', error: false, sticky: false, action: '' }]);
+    expect(photoOf('bag').querySelector('img').getAttribute('src')).toBe('/erp/item-photo/13?v=2&size=thumb');
+    expect(noteCalls()).toEqual([]);
+  });
+
+  test('a save that timed out and did not land is not saved, with Try again', async () => {
+    await ready([BAG]);
+    MApp.Api.mutate = jest.fn(async method => {
+      if (method === 'setInspectionItemPhoto') {
+        throw Object.assign(new Error('The server did not respond within 45s.'), { isNetworkError: true, isTimeout: true });
+      }
+      return { success: true };
+    });
+    await MApp.Inspection.choosePhoto('bag');
+    expect(toasts()).toEqual([{
+      text: 'Photo of BAG-KIT---WHITE · 20 inch not saved: the server did not answer.', error: true, sticky: true, action: 'Try again'
+    }]);
+  });
+
+  test('a lapsed session says to sign in, without Try again', async () => {
+    await ready([BAG]);
+    MApp.Api.mutate = jest.fn(async method => {
+      if (method === 'setInspectionItemPhoto') {
+        throw Object.assign(new Error('Your session has expired. Please sign in again.'), { isHttpError: true, isAuthError: true, status: 401 });
+      }
+      return { success: true };
+    });
+    await MApp.Inspection.choosePhoto('bag');
+    expect(toasts()).toEqual([{ text: 'Your session has expired. Please sign in again.', error: true, sticky: true, action: '' }]);
+  });
+
+  test('a new photo of the row takes its old "not saved" down', async () => {
+    await ready([BAG]);
+    let fail = true;
+    MApp.Api.mutate = jest.fn(async method => {
+      if (method === 'setInspectionItemPhoto' && fail) {
+        fail = false;
+        throw Object.assign(new Error('Failed to fetch'), { isNetworkError: true });
+      }
+      return method === 'setInspectionItemPhoto' ? SAVED : { success: true };
+    });
+    await MApp.Inspection.choosePhoto('bag');
+    expect(toasts().filter(t => t.error)).toHaveLength(1);
+    await MApp.Inspection.choosePhoto('bag');
+    expect(toasts().filter(t => t.error)).toEqual([]);
+  });
+
+  test('a message that stays: × takes it down, and a timed one goes by itself', () => {
+    jest.useFakeTimers();
+    try {
+      MApp.Toast.sticky('Stays.', { type: 'error' });
+      MApp.Toast.sticky('Goes.', { timeout: 12000 });
+      jest.advanceTimersByTime(11999);
+      expect(toasts().map(t => t.text)).toEqual(['Stays.', 'Goes.']);
+      jest.advanceTimersByTime(1);
+      expect(toasts().map(t => t.text)).toEqual(['Stays.']);
+      jest.advanceTimersByTime(60000);
+      expect(toasts().map(t => t.text)).toEqual(['Stays.']);
+      const close = document.querySelector('#mapp-toast-stack .mb-toast-close');
+      expect(close.getAttribute('aria-label')).toBe('Close this message');
+      close.click();
+      expect(toasts()).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a photo goes to the lot it was taken on, even if another lot was opened while it was shrunk', async () => {
+    await ready([BAG]);
+    let finish;
+    MApp.Util.resizeImageToBase64 = jest.fn(() => new Promise(resolve => { finish = resolve; }));
+    MApp.Api.mutate = jest.fn(async () => SAVED);
+    const choosing = MApp.Inspection.choosePhoto('bag');
+    await tick();
+    MApp.Inspection.rowIdx = 8;
+    await MApp.Inspection._loadChecklist();
+    finish(NEW);
+    await choosing;
+    expect(photoCalls()).toEqual([['setInspectionItemPhoto', 7, 'bag', NEW]]);
+    // Lot 8's row of the same key never showed it.
+    expect(photoOf('bag').querySelector('img')).toBeNull();
+  });
+});
+
+describe('a tick never puts back a row\'s old photo', () => {
+  beforeEach(mount);
+
+  test('a tick answered after a photo was saved, but read before it, leaves the new photo', async () => {
+    await open([BAG]);
+    let photoAnswer;
+    let tickAnswer;
+    MApp.Api.mutate = jest.fn(method => new Promise(resolve => {
+      if (method === 'setInspectionItemPhoto') photoAnswer = resolve;
+      else tickAnswer = resolve;
+    }));
+    MApp.Picker.open = jest.fn(async () => ({ value: 'camera' }));
+    MApp.Inspection._pickFile = jest.fn(async () => new File(['x'], 'p.jpg', { type: 'image/jpeg' }));
+    MApp.Util.resizeImageToBase64 = jest.fn(async () => 'data:image/jpeg;base64,NEW');
+
+    const choosing = MApp.Inspection.choosePhoto('bag');
+    await tick();
+    const ticking = MApp.Inspection.toggle('bag');
+    await tick();
+    photoAnswer({ success: true, message: 'Photo saved.',
+      data: { key: 'bag', itemName: 'BAG-KIT---WHITE', size: '20 inch', photoSource: 'stock', photoUrl: '/erp/item-photo/77?v=2' } });
+    await choosing;
+    tickAnswer({ success: true, message: '', data: {
+      item: { ...BAG, state: 'checked', photoUrl: '', photoSource: 'stock', canSetPhoto: true },
+      summary: { total: 1, checked: 1, complete: true }, stage: 'complete'
+    } });
+    await ticking;
+
+    const row = MApp.Inspection.data.items[0];
+    expect(row.state).toBe('checked');
+    expect(row.photoUrl).toBe('/erp/item-photo/77?v=2');
+    expect(rowOf('bag').querySelector('.mb-insp-photo img').getAttribute('src')).toBe('/erp/item-photo/77?v=2&size=thumb');
+    expect(rowOf('bag').querySelector('.mb-insp-check').checked).toBe(true);
+  });
+});
+
+describe('a thumbnail that will not load', () => {
+  beforeEach(mount);
+
+  test('is tried once more, then shows a reload sign, and a tap loads it again', async () => {
+    await open([SEAT]);
+    MApp.Inspection.THUMB_RETRY_MS = 0;
+    const src = '/erp/item-photo/12?v=40&size=thumb';
+    const button = () => rowOf('seat').querySelector('[data-insp-photo]');
+
+    button().querySelector('img').dispatchEvent(new Event('error'));
+    await tick();
+    const again = button().querySelector('img');
+    expect(again).not.toBeNull();
+    expect(again.getAttribute('src')).toBe(src);
+    expect(button().classList.contains('is-failed')).toBe(false);
+
+    again.dispatchEvent(new Event('error'));
+    expect(button().querySelector('img')).toBeNull();
+    expect(button().classList.contains('is-failed')).toBe(true);
+    expect(button().querySelector('svg')).not.toBeNull();
+    expect(button().getAttribute('aria-label')).toBe('The photo of Maharaja-SEAT · 20 inch did not load. Tap to load it again.');
+
+    // A tap loads it again rather than opening an empty viewer.
+    button().click();
+    expect(document.getElementById('sheet-photo-viewer').classList.contains('open')).toBe(false);
+    expect(button().classList.contains('is-failed')).toBe(false);
+    expect(button().querySelector('img').getAttribute('src')).toBe(src);
+  });
+
+  test('a row redrawn meanwhile is left alone by the old retry', async () => {
+    await open([SEAT]);
+    MApp.Inspection.THUMB_RETRY_MS = 0;
+    rowOf('seat').querySelector('[data-insp-photo] img').dispatchEvent(new Event('error'));
+    MApp.Inspection.renderChecklist();
+    await tick();
+    expect(rowOf('seat').querySelectorAll('[data-insp-photo] img')).toHaveLength(1);
   });
 });

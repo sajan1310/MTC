@@ -1116,6 +1116,37 @@ def set_inspection_item_photo(conn, cur, row_idx, item_key, image):
     )
 
 
+# What the tablet saw become of a photo that never reached the server
+# (noteInspectionPhoto). Asked 2026-12-10: the store room took photos that
+# "did not show up". Every photo that had reached the server was saved; the
+# rest had stopped on the tablet, and nothing on record said so.
+PHOTO_NOTES = frozenset(
+    {
+        "camera_no_photo",  # the camera came back with no photo
+        "gallery_no_photo",  # the gallery was closed with none chosen
+        "unreadable",  # the tablet could not read the photo it was given
+        "not_saved",  # the upload failed: no connection, no answer
+        "app_closed",  # Android closed the app while the camera was open
+    }
+)
+
+
+@rpc_method("noteInspectionPhoto", mutation=True)
+def note_inspection_photo(row_idx, item_key, event):
+    """Notes that a photo the inspector tried to put on lot `row_idx`'s row
+    `item_key` never reached the server, and why (`event`, one of
+    PHOTO_NOTES). Changes nothing: the call is the record, since rpc.py
+    writes every mutation to the activity log with its arguments, user and
+    device. Under the Inspection permission, as every call here."""
+    event = _text(event)
+    if event not in PHOTO_NOTES:
+        raise ValueError(f'"{event}" is not something a photo note can say.')
+    _coerce_row_id(row_idx, "Lot not found.")
+    if len(_text(item_key)) > 500:
+        raise ValueError("That item key is too long for a photo note.")
+    return build_response(True, {"event": event}, "")
+
+
 @rpc_method("setInspectionItemRemark", mutation=True)
 @database.transactional
 def set_inspection_item_remark(conn, cur, row_idx, item_key, remark=""):
