@@ -2185,20 +2185,27 @@ const PrintTemplates = {
   },
 
   // ── Materials List ───────────────────────────────────────────────────
-  // Everything one contractor's lots on one day need, added up: one line per
-  // Stock item and one per Warehouse Pool item (Production > Materials List,
-  // materials_list_service.getMaterialsList). Desktop prints it from its
-  // dialog and the tablet from its sheet, so it is built here, once.
+  // Everything one contractor's lots on one day need, added up
+  // (Production > Materials List, materials_list_service.getMaterialsList).
+  // Desktop prints it from its dialog and the tablet from its sheet, so it
+  // is built here, once.
   //
-  // One page, the way the Production Sheet is (asked 2026-12-12). The header
-  // is one band, as that sheet's is: brand, then MATERIALS LIST over the
-  // contractor's name, then the date and a LOTS box -- no address and no
-  // separate Date / Contractor / Lots row. The list goes from the office to
-  // the store and never leaves the factory, so where the factory is tells
-  // nobody anything. Below it the tables are tried at denser and denser
-  // settings, and the first that fits the page is kept. The later settings
-  // put each long table into two columns side by side, which is where most
-  // of the height comes back.
+  // Coloured items print as matrices, as the Production Sheet's Per-Color
+  // Components do (asked 2026-12-12: "users are more comfortable with color
+  // matrix for colored items"): a row per item, a column per lot colour,
+  // each cell the quantity with what it is under it -- the item's own colour
+  // or the pool bucket it draws on -- and the row's total at the end. The
+  // server names the rows and the tags (materials_list_service._fold), and
+  // materialsListParts below groups them. Items every colour shares
+  // (COMMON) stay a plain list above the matrices.
+  //
+  // One page, the way the Production Sheet is. The header is one band, as
+  // that sheet's: brand, then MATERIALS LIST over the contractor's name, then
+  // the date and a LOTS box. Below it the page is tried at denser and denser
+  // settings, and the first that fits is kept: smaller type first, then long
+  // lists split into two columns side by side and small matrices paired, then
+  // smaller type again. A matrix of more than MAX_COLS colours is split into
+  // tables of fewer rather than squeezed past reading.
   //
   // Returns the page as HTML. Measured in an off-screen box at the printable
   // page width (deps.pageWidthPx / pageHeightPx, both shells' A4 minus its
@@ -2207,6 +2214,80 @@ const PrintTemplates = {
   // deps: formatQty, formatNameCase, escapeHtml, palette (the Production
   // Sheet's), logo (a data URL, or nothing for the company name), and the
   // page size.
+
+  // One section's lines as the page lays them out; the tablet's on-screen
+  // list reads them too. `flat` is the lines every colour shares, in order.
+  // `matrices` is [{ columns: [{ key, label }], rows }], a row being
+  // { name, size, narration, cells, total }: `cells` maps a colour's key to
+  // its lines (more than one only when one colour holds the same item in
+  // two units or buckets), and `total` is { qty, unit } when every cell is
+  // in one unit, else null. Two colours share a matrix when some row uses
+  // both, directly or through another row -- the Production Sheet's
+  // clusterMatrixTables -- so lots in colours that never meet do not widen
+  // each other's table with dashes. Columns go lot by lot, in the order of
+  // `lots` (the list's own, each line naming its lots), then by name: when
+  // one item ties two lots into one matrix, each lot's colours still sit
+  // together rather than interleaved by spelling. Matrices go lot by lot
+  // too.
+  materialsListParts(lines, lots) {
+    const key = v => String(v == null ? '' : v).trim().toLowerCase();
+    const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+    const lotAt = new Map((lots || []).map((l, i) => [key(l.lotNumber), i]));
+    const flat = [];
+    const rows = [];
+    const rowByKey = new Map();
+    const labels = new Map();
+    const firstLot = new Map();
+    (lines || []).forEach(l => {
+      const colour = String(l.color || '').trim();
+      if (!colour) { flat.push(l); return; }
+      const ck = key(colour);
+      if (!labels.has(ck)) labels.set(ck, colour);
+      const at = Math.min(Infinity, ...(l.lots || []).map(n => lotAt.has(key(n)) ? lotAt.get(key(n)) : Infinity));
+      firstLot.set(ck, Math.min(firstLot.has(ck) ? firstLot.get(ck) : Infinity, at));
+      const name = String(l.row || l.itemName || '').trim();
+      const rk = [name, l.size, l.narration].map(key).join('|');
+      let row = rowByKey.get(rk);
+      if (!row) {
+        row = { name, size: l.size || '', narration: l.narration || '', cells: new Map(), total: null };
+        rowByKey.set(rk, row);
+        rows.push(row);
+      }
+      if (!row.cells.has(ck)) row.cells.set(ck, []);
+      row.cells.get(ck).push(l);
+    });
+
+    const parent = new Map([...labels.keys()].map(k => [k, k]));
+    const find = k => { while (parent.get(k) !== k) k = parent.get(k); return k; };
+    rows.forEach(row => {
+      const all = [...row.cells.values()].flat();
+      if (new Set(all.map(l => key(l.unit))).size === 1) {
+        const qty = all.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
+        row.total = { qty: Math.round(qty * 1e4) / 1e4, unit: all[0].unit || '' };
+      }
+      const keys = [...row.cells.keys()];
+      keys.forEach(k => { const a = find(keys[0]), b = find(k); if (a !== b) parent.set(b, a); });
+    });
+    const clusters = new Map();
+    rows.forEach(row => {
+      const root = find(row.cells.keys().next().value);
+      if (!clusters.has(root)) clusters.set(root, { keys: new Set(), rows: [] });
+      const cluster = clusters.get(root);
+      cluster.rows.push(row);
+      row.cells.forEach((_lines, k) => cluster.keys.add(k));
+    });
+    // Matrices go lot by lot too, then in the order of their first row.
+    const lotOf = c => Math.min(...[...c.keys].map(k => firstLot.get(k)));
+    const matrices = [...clusters.values()]
+      .sort((a, b) => (lotOf(a) - lotOf(b)) || 0)
+      .map(c => ({
+        columns: [...c.keys].map(k => ({ key: k, label: labels.get(k) }))
+          .sort((a, b) => (firstLot.get(a.key) - firstLot.get(b.key)) || natural(a.label, b.label)),
+        rows: c.rows
+      }));
+    return { flat, matrices };
+  },
+
   materialsList(data, deps) {
     const d = data || {};
     const dp = deps || {};
@@ -2228,24 +2309,38 @@ const PrintTemplates = {
     // only when there are some.
     const sections = [
       { title: 'Stock Items', lines: d.stock || [] },
-      { title: 'Warehouse Pool Items', lines: d.pool || [], colour: true },
+      { title: 'Warehouse Pool Items', lines: d.pool || [], bucket: true },
       { title: 'Other Items', lines: d.other || [],
         note: 'On the Production Sheet, but neither in Items Master nor in the Warehouse Pool.' }
-    ].filter(s => s.lines.length || !s.note);
+    ].filter(s => s.lines.length || !s.note).map(s => {
+      const parts = this.materialsListParts(s.lines, lots);
+      return { ...s, ...parts, count: parts.flat.length + parts.matrices.reduce((n, m) => n + m.rows.length, 0) };
+    });
 
-    // Most generous first. `cols: 2` lets a long table split into two side
-    // by side; `small` is the size of the details riding beside a name.
+    // Most generous first. `cols: 2` lets a long list split into two side
+    // by side and pairs small matrices; `small` is the size of the details
+    // riding beside a name, `qty` of the quantities, which are what the
+    // store reads off the page.
+    // Two columns come in while the type is still large: a list in two
+    // columns at 13px reads better than one column at 11px.
     const TIERS = [
-      { cols: 1, font: 12, small: 10.5, pad: '4px 7px', line: 16, gap: 10 },
-      { cols: 1, font: 11, small: 10, pad: '3px 6px', line: 15, gap: 8 },
-      { cols: 2, font: 11, small: 9.5, pad: '3px 5px', line: 14, gap: 8 },
-      { cols: 2, font: 10, small: 9, pad: '2px 4px', line: 13, gap: 6 },
-      { cols: 2, font: 9, small: 8, pad: '1px 3px', line: 11, gap: 5 },
-      { cols: 2, font: 8, small: 7, pad: '1px 3px', line: 10, gap: 4 }
+      { cols: 1, font: 13, small: 11, qty: 14, pad: '5px 8px', line: 18, gap: 12 },
+      { cols: 1, font: 12, small: 10.5, qty: 13, pad: '4px 7px', line: 16, gap: 10 },
+      { cols: 2, font: 13, small: 11, qty: 14, pad: '4px 7px', line: 17, gap: 10 },
+      { cols: 2, font: 12, small: 10.5, qty: 13, pad: '3px 6px', line: 16, gap: 9 },
+      { cols: 2, font: 11, small: 9.5, qty: 12, pad: '3px 5px', line: 14, gap: 8 },
+      { cols: 2, font: 10, small: 9, qty: 11, pad: '2px 4px', line: 13, gap: 6 },
+      { cols: 2, font: 9, small: 8, qty: 10, pad: '1px 3px', line: 11, gap: 5 },
+      { cols: 2, font: 8, small: 7, qty: 9, pad: '1px 3px', line: 10, gap: 4 }
     ];
-    // A table this short is not worth splitting: two stubs side by side
+    // A list this short is not worth splitting: two stubs side by side
     // read worse than one short table, and save a line or two.
     const SPLIT_MIN_ROWS = 5;
+    // Colours one table carries: past this a "10 Pcs" no longer fits its
+    // column on A4, so the matrix is split.
+    const MAX_COLS = 10;
+    // A matrix this narrow fits half the page, beside another.
+    const PAIR_MAX_COLS = 3;
 
     // The Production Sheet's rule for item names: a run of two or more
     // hyphens is the author's own separator and prints as a space; a single
@@ -2257,40 +2352,49 @@ const PrintTemplates = {
       .filter(seg => seg !== '')
       .map(seg => esc(seg).replace(/-/g, '$&\u200B'))
       .join(' ');
+    // A colour heads a narrow column: it may break after a hyphen or a
+    // slash too ("BLUE-SKY BLUE / BCP").
+    const colourHtml = text => esc(String(text == null ? '' : text).replace(/[-/]/g, '$&\u200B'));
 
-    const th = (label, t, o = {}) => `<th style="padding:${t.pad};border:1px solid ${GRID_STRONG};background:${HEAD_BG};color:${HEAD_INK};font-weight:700;font-size:${Math.max(t.font - 1, 7)}px;line-height:${t.line}px;text-transform:uppercase;letter-spacing:0.3px;vertical-align:top;text-align:${o.align || 'left'};${o.fit ? 'width:1px;white-space:nowrap;' : ''}${EXACT}">${label}</th>`;
-    const td = (html, t, o = {}) => `<td style="padding:${t.pad};border:1px solid ${RULE};vertical-align:top;overflow-wrap:break-word;text-align:${o.align || 'left'};color:${o.strong ? INK_PRIMARY : INK_MUTED};font-size:${t.font}px;line-height:${t.line}px;${o.bold ? 'font-weight:700;' : ''}${o.fit ? 'width:1px;white-space:nowrap;' : ''}${o.zebra ? `background:${ZEBRA};${EXACT}` : ''}">${html}</td>`;
+    const th = (label, t, o = {}) => `<th style="padding:${t.pad};border:1px solid ${GRID_STRONG};background:${HEAD_BG};color:${HEAD_INK};font-weight:700;font-size:${Math.max(t.font - 1, 7)}px;line-height:${t.line}px;text-transform:uppercase;letter-spacing:${o.tight ? 0 : 0.3}px;vertical-align:${o.bottom ? 'bottom' : 'top'};overflow-wrap:break-word;text-align:${o.align || 'left'};${o.fit ? 'width:1px;white-space:nowrap;' : ''}${o.width ? `width:${o.width}%;` : ''}${EXACT}">${label}</th>`;
+    const td = (html, t, o = {}) => `<td style="padding:${t.pad};border:1px solid ${RULE};vertical-align:top;overflow-wrap:break-word;text-align:${o.align || 'left'};color:${o.strong ? INK_PRIMARY : INK_MUTED};font-size:${o.qty ? t.qty : t.font}px;line-height:${t.line}px;${o.bold ? 'font-weight:700;' : ''}${o.fit ? 'width:1px;white-space:nowrap;' : ''}${o.zebra ? `background:${ZEBRA};${EXACT}` : ''}">${html}</td>`;
     const table = (head, body) => `<table style="width:100%;border-collapse:collapse;margin:0;">` +
       `<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
     // minmax(0,1fr), as the Production Sheet's Common grid: a bare 1fr grows
-    // past its half to fit a long name and pushes the right table off the page.
+    // past its half to fit a long name and pushes the right table off the
+    // page. align-items:start, so the shorter of the two is not stretched.
     const pair = (left, right, t) =>
-      `<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:${t.gap}px;">${left}${right}</div>`;
+      `<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:${t.gap}px;align-items:start;">${left}${right}</div>`;
     const small = (text, t) => text
       ? ` <span style="font-weight:400;color:${INK_MUTED};font-size:${t.small}px;">${text}</span>`
       : '';
-    const qtyText = line => esc(fmtQty(line.qty)) + (line.unit ? ' ' + esc(line.unit) : '');
+    const details = (...parts) => parts.map(v => String(v || '').trim()).filter(Boolean).map(esc).join(' · ');
+    // The quantity and its unit never part: a column too narrow for both
+    // widens the table, which the fit sees, instead of wrapping "Pcs" under
+    // the figure.
+    const qtyText = q => esc(fmtQty(q.qty)) + (q.unit ? '&nbsp;' + esc(q.unit) : '');
+    const dash = `<span style="color:${INK_MUTED};font-weight:400;">&#8211;</span>`;
 
-    const heading = (s, t) => `<div style="font-size:${t.font}px;line-height:${t.line}px;font-weight:800;color:${BRAND};text-transform:uppercase;letter-spacing:0.7px;margin:0 0 3px 0;">${esc(s.title)} <span style="color:${INK_MUTED};font-weight:700;">(${s.lines.length})</span>${s.lines.length ? '' : ` <span style="color:${INK_MUTED};font-weight:400;font-style:italic;text-transform:none;letter-spacing:0;">none</span>`}</div>`;
+    const heading = (s, t) => `<div style="font-size:${t.font}px;line-height:${t.line}px;font-weight:800;color:${BRAND};text-transform:uppercase;letter-spacing:0.7px;margin:0 0 3px 0;">${esc(s.title)} <span style="color:${INK_MUTED};font-weight:700;">(${s.count})</span>${s.count ? '' : ` <span style="color:${INK_MUTED};font-weight:400;font-style:italic;text-transform:none;letter-spacing:0;">none</span>`}</div>`;
 
     // One line per row, every detail in its own column -- a column only if
     // some line fills it.
-    const fullTable = (s, t) => {
+    const fullTable = (s, lines, t) => {
       const cols = [
         { label: 'Size', get: l => l.size },
-        ...(s.colour ? [{ label: 'Colour', get: l => l.color }] : []),
+        ...(s.bucket ? [{ label: 'Colour', get: l => l.bucket }] : []),
         { label: 'Specification', get: l => l.narration }
-      ].filter(c => s.lines.some(l => String(c.get(l) || '').trim()));
-      const showUnit = s.lines.some(l => String(l.unit || '').trim());
+      ].filter(c => lines.some(l => String(c.get(l) || '').trim()));
+      const showUnit = lines.some(l => String(l.unit || '').trim());
       const head = th('#', t, { align: 'right', fit: true }) + th('Item', t) +
         cols.map(c => th(c.label, t)).join('') +
         th('Qty', t, { align: 'right', fit: true }) + (showUnit ? th('Unit', t, { fit: true }) : '');
-      const body = s.lines.map((l, i) => {
+      const body = lines.map((l, i) => {
         const zebra = i % 2 === 1;
         return '<tr>' + td(String(i + 1), t, { align: 'right', fit: true, zebra }) +
           td(nameHtml(l.itemName), t, { strong: true, bold: true, zebra }) +
           cols.map(c => td(esc(c.get(l) || ''), t, { zebra })).join('') +
-          td(esc(fmtQty(l.qty)), t, { align: 'right', fit: true, strong: true, bold: true, zebra }) +
+          td(esc(fmtQty(l.qty)), t, { align: 'right', fit: true, strong: true, bold: true, qty: true, zebra }) +
           (showUnit ? td(esc(l.unit || ''), t, { fit: true, zebra }) : '') + '</tr>';
       }).join('');
       return table(head, body);
@@ -2302,28 +2406,102 @@ const PrintTemplates = {
       const head = th('#', t, { align: 'right', fit: true }) + th('Item', t) + th('Qty', t, { align: 'right', fit: true });
       const body = lines.map((l, i) => {
         const zebra = i % 2 === 1;
-        const details = [l.size, s.colour ? l.color : '', l.narration]
-          .map(v => String(v || '').trim()).filter(Boolean).map(esc).join(' · ');
         return '<tr>' + td(String(from + i + 1), t, { align: 'right', fit: true, zebra }) +
-          td(`<span style="font-weight:700;color:${INK_PRIMARY};">${nameHtml(l.itemName)}</span>${small(details, t)}`, t, { zebra }) +
-          td(qtyText(l), t, { align: 'right', fit: true, strong: true, bold: true, zebra }) + '</tr>';
+          td(`<span style="font-weight:700;color:${INK_PRIMARY};">${nameHtml(l.itemName)}</span>${small(details(l.size, s.bucket ? l.bucket : '', l.narration), t)}`, t, { zebra }) +
+          td(qtyText(l), t, { align: 'right', fit: true, strong: true, bold: true, qty: true, zebra }) + '</tr>';
       }).join('');
       return table(head, body);
     };
 
+
+    // A matrix as the tables it prints in: itself, or past MAX_COLS colours
+    // that many tables of fewer, each with the rows that use its colours. A
+    // split row's total is printed once, in the last table it is in; the
+    // tables before point down to it.
+    const tablesOf = m => {
+      const n = m.columns.length;
+      if (n <= MAX_COLS) return [{ ...m, total: n > 1, totalHere: () => true }];
+      const parts = Math.ceil(n / MAX_COLS);
+      const size = Math.ceil(n / parts);
+      const slices = Array.from({ length: parts }, (_, i) => m.columns.slice(i * size, (i + 1) * size));
+      const uses = (r, cols) => cols.some(c => r.cells.has(c.key));
+      const lastOf = new Map(m.rows.map(r => [r, slices.reduce((at, cols, i) => (uses(r, cols) ? i : at), -1)]));
+      return slices.map((columns, i) => ({
+        columns,
+        rows: m.rows.filter(r => uses(r, columns)),
+        total: true,
+        totalHere: r => lastOf.get(r) === i
+      }));
+    };
+
+    // One cell: each of its lines' quantity, with what it is -- the item's
+    // own colour or the pool bucket -- in small type under it, as the
+    // Production Sheet tags its cells.
+    const cellHtml = (cellLines, t) => cellLines.map((l, i) => {
+      const tag = String(l.tag || '').trim();
+      return `<div style="white-space:nowrap;font-weight:700;color:${INK_PRIMARY};font-size:${t.qty}px;line-height:${t.line}px;${i ? `margin-top:2px;padding-top:2px;border-top:1px dotted ${GRID_STRONG};` : ''}">${qtyText(l)}</div>` +
+        (tag ? `<div style="font-size:${t.small}px;line-height:1.15;font-weight:700;color:${INK_MUTED};">(${esc(tag)})</div>` : '');
+    }).join('');
+
+    const matrixTable = (m, t, half) => {
+      const n = m.columns.length;
+      // The name gets the room the colours do not need: most of the table
+      // beside one or two colours, a quarter of it beside ten.
+      const nameW = half ? 40 : n <= 2 ? 44 : n <= 4 ? 36 : n <= 6 ? 30 : 24;
+      const totalW = m.total ? (half ? 18 : 10) : 0;
+      const colW = +((100 - nameW - totalW) / n).toFixed(2);
+      const head = th('Item', t, { width: nameW, bottom: true }) +
+        m.columns.map(c => th(colourHtml(c.label), t, { align: 'center', width: colW, tight: true, bottom: true })).join('') +
+        (m.total ? th('Total', t, { align: 'right', width: totalW, bottom: true }) : '');
+      const body = m.rows.map((r, i) => {
+        const zebra = i % 2 === 1;
+        let cells = td(`<span style="font-weight:700;color:${INK_PRIMARY};">${nameHtml(r.name)}</span>${small(details(r.size, r.narration), t)}`, t, { zebra });
+        cells += m.columns.map(c => {
+          const cellLines = r.cells.get(c.key);
+          return td(cellLines ? cellHtml(cellLines, t) : dash, t, { align: 'center', zebra });
+        }).join('');
+        if (m.total) {
+          let total = `<span style="color:${INK_MUTED};font-weight:400;">&#8595;</span>`;
+          if (m.totalHere(r)) total = r.total ? qtyText(r.total) : dash;
+          cells += td(`<div style="white-space:nowrap;">${total}</div>`, t, { align: 'right', strong: true, bold: true, qty: true, zebra });
+        }
+        return `<tr>${cells}</tr>`;
+      }).join('');
+      return table(head, body);
+    };
+
+    // The list first, then the matrices. Each is a block drawn full width or,
+    // once the page needs the room, half: a long list splits into two halves
+    // side by side, and anything narrow -- a short list, a matrix of a few
+    // colours -- sits beside the next narrow thing in the section instead of
+    // leaving the right half of the page empty.
     const sectionHtml = (s, t) => {
       let html = heading(s, t);
-      if (s.note && s.lines.length) {
+      if (s.note && s.count) {
         html += `<div style="font-size:${t.small}px;line-height:${t.line}px;color:${INK_MUTED};font-style:italic;margin:0 0 3px 0;">${esc(s.note)}</div>`;
       }
-      if (s.lines.length) {
-        if (t.cols === 2 && s.lines.length >= SPLIT_MIN_ROWS) {
-          const mid = Math.ceil(s.lines.length / 2);
-          html += pair(halfTable(s, s.lines.slice(0, mid), 0, t), halfTable(s, s.lines.slice(mid), mid, t), t);
-        } else {
-          html += fullTable(s, t);
-        }
+      const two = t.cols === 2;
+      const blocks = [];
+      if (s.flat.length && two && s.flat.length >= SPLIT_MIN_ROWS) {
+        const mid = Math.ceil(s.flat.length / 2);
+        blocks.push({ draw: () => pair(halfTable(s, s.flat.slice(0, mid), 0, t), halfTable(s, s.flat.slice(mid), mid, t), t) });
+      } else if (s.flat.length) {
+        blocks.push({ narrow: two, draw: half => (half ? halfTable(s, s.flat, 0, t) : fullTable(s, s.flat, t)) });
       }
+      s.matrices.flatMap(tablesOf).forEach(m => blocks.push({
+        narrow: two && m.columns.length <= PAIR_MAX_COLS,
+        draw: half => matrixTable(m, t, half)
+      }));
+      const drawn = [];
+      const paired = new Set();
+      blocks.forEach((b, i) => {
+        if (paired.has(i)) return;
+        const j = b.narrow ? blocks.findIndex((o, k) => k > i && !paired.has(k) && o.narrow) : -1;
+        if (j === -1) { drawn.push(b.draw(false)); return; }
+        paired.add(j);
+        drawn.push(pair(b.draw(true), blocks[j].draw(true), t));
+      });
+      html += drawn.map((b, i) => `<div style="margin:${i ? t.gap : 0}px 0 0 0;">${b}</div>`).join('');
       return `<div style="margin:0 0 ${t.gap}px 0;">${html}</div>`;
     };
 
@@ -2334,9 +2512,8 @@ const PrintTemplates = {
           const head = th('Lot #', t, { fit: true }) + th('Output Item', t) + th('Lot Qty', t, { align: 'right', fit: true });
           return table(head, rows.map((l, i) => {
             const zebra = i % 2 === 1;
-            const details = [l.processName, l.status].map(v => String(v || '').trim()).filter(Boolean).map(esc).join(' · ');
             return '<tr>' + td(esc(l.lotNumber), t, { fit: true, strong: true, bold: true, zebra }) +
-              td(`<span style="color:${INK_PRIMARY};">${nameHtml(l.outputItemName)}</span>${small(details, t)}`, t, { zebra }) +
+              td(`<span style="color:${INK_PRIMARY};">${nameHtml(l.outputItemName)}</span>${small(details(l.processName, l.status), t)}`, t, { zebra }) +
               td(esc(fmtQty(l.qty)), t, { align: 'right', fit: true, strong: true, bold: true, zebra }) + '</tr>';
           }).join(''));
         };
@@ -2355,7 +2532,6 @@ const PrintTemplates = {
       }).join('');
       return `<div style="margin:0 0 ${t.gap}px 0;">${table(head, body)}</div>`;
     };
-
     // The Production Sheet's header band (partials/print.html), as a string.
     // display:table with shrink-to-fit end cells, so the title sits right
     // beside the brand and the date and LOTS box stay flush right -- in the

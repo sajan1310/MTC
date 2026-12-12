@@ -60,7 +60,7 @@ const LIST = {
     { rowIdx: 1, lotNumber: 'LOT-PNT-0041', processName: 'Powder Coating', outputItemName: '20 inch Frame', qty: 60, status: 'Pending' }
   ],
   stock: [{ itemName: 'Primer', size: '', color: '', narration: 'Grey', qty: 12.5, unit: 'Ltr', lots: ['LOT-PNT-0041'] }],
-  pool: [{ itemName: 'Mudguard', size: '20 inch', color: 'Red', narration: '', qty: 40, unit: '', lots: ['LOT-PNT-0041'] }],
+  pool: [{ itemName: 'Mudguard', size: '20 inch', color: '', bucket: 'Red', narration: '', qty: 40, unit: '', lots: ['LOT-PNT-0041'] }],
   other: []
 };
 
@@ -126,6 +126,30 @@ test('the picker offers everyone once, those with lots that day first, and picki
   expect(text).toMatch(/Warehouse Pool Items \(1\)[\s\S]*Mudguard[\s\S]*20 inch · Red[\s\S]*40/);
   expect(text).not.toContain('Other Items');
   expect(printBtn().disabled).toBe(false);
+});
+
+test('coloured items are listed as the page groups them: the item and its total, then a line per colour', async () => {
+  const at = (color, qty, extra = {}) => ({
+    itemName: 'Pocket Side Flap', row: 'Pocket Side Flap', size: '', color, bucket: '', tag: '',
+    narration: '', qty, unit: 'Pcs', lots: ['LOT-PNT-0041'], ...extra
+  });
+  stub({ reply: { success: true, data: { ...LIST,
+    stock: [LIST.stock[0], at('BLUE-SKY BLUE / BCP', 10, { tag: 'WHITE' }), at('RED-BLACK / BCP', 12, { tag: 'BLACK' })] } } });
+  await MApp.MaterialsList.open();
+  dateBox().value = '2031-03-14';
+  await MApp.MaterialsList.pickContractor();
+  await flush();
+
+  // Two rows: Primer, and the flap in both colours.
+  expect(body().textContent).toContain('Stock Items (2)');
+  const rows = [...body().querySelectorAll('.mb-matlist-row')]
+    .map(r => [r.classList.contains('mb-matlist-colour'), r.textContent.replace(/\s+/g, ' ').trim()]);
+  const flap = rows.findIndex(([, text]) => text.startsWith('Pocket Side Flap'));
+  expect(rows.slice(flap, flap + 3)).toEqual([
+    [false, 'Pocket Side Flap 22 Pcs'],
+    [true, 'BLUE-SKY BLUE / BCP (WHITE) 10 Pcs'],
+    [true, 'RED-BLACK / BCP (BLACK) 12 Pcs']
+  ]);
 });
 
 test('changing the date asks again', async () => {

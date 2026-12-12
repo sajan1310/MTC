@@ -625,7 +625,12 @@
 // as a tag under its status (Inspection Pending / partially complete /
 // Needs admin review / Inspected), kept current by Production >
 // Inspections. production.js and inspection.js are precached.
-const CACHE_NAME = 'erp-shell-v132';
+// v133: the Materials List prints coloured items as matrices, as the
+// Production Sheet's Per-Color Components: a column per lot colour, the
+// item's colour or pool bucket under each quantity, a total per row; small
+// matrices and short lists pair up when the page needs the room.
+// print-templates.js is precached.
+const CACHE_NAME = 'erp-shell-v133';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

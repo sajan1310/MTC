@@ -13126,19 +13126,37 @@ MApp.MaterialsList = {
       });
       return;
     }
-    const qty = l => e(MApp.Util.formatQty(l.qty)) + (l.unit ? ' ' + e(l.unit) : '');
-    const rows = (lines, details) => lines.map(l => `
+    const qty = q => e(MApp.Util.formatQty(q.qty)) + (q.unit ? ' ' + e(q.unit) : '');
+    const join = (...parts) => parts.map(p => String(p || '').trim()).filter(Boolean).join(' · ');
+    const sub = text => (text ? `<div class="mb-card-sub">${e(text)}</div>` : '');
+    const flatRows = (lines, bucket) => lines.map(l => `
       <div class="mb-matlist-row">
-        <div class="mb-matlist-name">${e(l.itemName)}${details(l) ? `<div class="mb-card-sub">${e(details(l))}</div>` : ''}</div>
+        <div class="mb-matlist-name">${e(l.itemName)}${sub(join(l.size, bucket ? l.bucket : '', l.narration))}</div>
         <div class="mb-matlist-qty">${qty(l)}</div>
       </div>`).join('');
-    const section = (title, lines, details, note) => `
-      <div class="mapp-section-label mb-mt-4">${e(title)} (${lines.length})</div>
+    // The printed page's matrix, as a list: each item with its total, then
+    // a line per colour with what it is in that colour (its tag).
+    const matrixRows = m => m.rows.map(r => `
+      <div class="mb-matlist-row">
+        <div class="mb-matlist-name">${e(r.name)}${sub(join(r.size, r.narration))}</div>
+        <div class="mb-matlist-qty">${r.total ? qty(r.total) : ''}</div>
+      </div>${m.columns.filter(c => r.cells.has(c.key)).map(c => r.cells.get(c.key).map(l => `
+      <div class="mb-matlist-row mb-matlist-colour">
+        <div class="mb-matlist-name">${e(c.label)}${l.tag ? ` <span class="mb-matlist-tag">(${e(l.tag)})</span>` : ''}</div>
+        <div class="mb-matlist-qty">${qty(l)}</div>
+      </div>`).join('')).join('')}`).join('');
+    // Grouped as the page groups them (PrintTemplates.materialsListParts),
+    // so the screen and the paper count the same rows.
+    const section = (title, lines, { bucket = false, note = '' } = {}) => {
+      const parts = PrintTemplates.materialsListParts(lines, d.lots);
+      const count = parts.flat.length + parts.matrices.reduce((n, m) => n + m.rows.length, 0);
+      return `
+      <div class="mapp-section-label mb-mt-4">${e(title)} (${count})</div>
       <div class="mb-card">
         ${note ? `<div class="mb-card-sub" style="margin:0 0 var(--mb-sp-2);">${e(note)}</div>` : ''}
-        ${lines.length ? rows(lines, details) : '<div class="mb-card-sub">None.</div>'}
+        ${count ? flatRows(parts.flat, bucket) + parts.matrices.map(matrixRows).join('') : '<div class="mb-card-sub">None.</div>'}
       </div>`;
-    const join = (...parts) => parts.map(p => String(p || '').trim()).filter(Boolean).join(' · ');
+    };
     const lotRows = (d.lots || []).map(l => `
       <div class="mb-matlist-row">
         <div class="mb-matlist-name">${e(l.lotNumber)}<div class="mb-card-sub">${e(join(l.outputItemName, l.processName, l.status))}</div></div>
@@ -13147,10 +13165,10 @@ MApp.MaterialsList = {
     body.innerHTML = `
       <div class="mapp-section-label mb-mt-4">Lots (${d.lots.length})</div>
       <div class="mb-card">${lotRows}</div>
-      ${section('Stock Items', d.stock || [], l => join(l.size, l.narration))}
-      ${section('Warehouse Pool Items', d.pool || [], l => join(l.size, l.color, l.narration))}
-      ${(d.other || []).length ? section('Other Items', d.other, l => join(l.size, l.narration),
-        'On the Production Sheet, but neither in Items Master nor in the Warehouse Pool.') : ''}`;
+      ${section('Stock Items', d.stock || [])}
+      ${section('Warehouse Pool Items', d.pool || [], { bucket: true })}
+      ${(d.other || []).length ? section('Other Items', d.other,
+        { note: 'On the Production Sheet, but neither in Items Master nor in the Warehouse Pool.' }) : ''}`;
   },
 
   // The page desktop prints, fitted to one A4 page in this device's fonts.

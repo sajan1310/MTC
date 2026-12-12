@@ -21,10 +21,14 @@ pool. A row neither knows is listed under "other", never dropped.
 
 Lines
 -----
-A Stock line is one item in one size with one specification (narration):
-Stock counts by item and size, and a different specification is a different
-thing to pick. A pool line is one pool item, size and specification in one
-bucket colour: the bucket its rows draw on (production_service
+A line is one item in one size with one specification (narration), for one
+of the lots' colours (`color`): Stock counts by item and size, a different
+specification is a different thing to pick, and the page prints coloured
+items as a matrix with a column per colour, as the Production Sheet's
+Per-Color Components do (asked 2026-12-12). The colour is the sheet row's
+own (inspection_service._color_key): its colour group, blank for COMMON,
+which every colour of the lot shares. A pool line is also one bucket
+(`bucket`): the bucket its rows draw on (production_service
 ._pool_bucket_color), blank for COMMON, which draws on any colour.
 
 Quantities are added in the item's Base Unit, the unit Stock and the
@@ -33,6 +37,17 @@ row in another unit (2 Dozen) is converted first, as the inspection's stock
 column and the pool's own debit do. A row that cannot be converted stays a
 line of its own, in its own unit, rather than being added to the wrong
 thing.
+
+Matrix rows
+-----------
+A coloured line also says which matrix row it prints in (`row`) and what is
+written under its quantity (`tag`), so both shells print the same page. The
+Production Sheet folds one item's colour variants into one row: "Seat
+White" in the Blue column and "Seat Black" in the Red one print as one
+"Seat" row, tagged "White" and "Black" (_mergeRowsByColorStrippedName, with
+Color Master's words). Here too, when no colour of the row would then hold
+two different items; otherwise each item keeps a row of its own. A pool
+line's tag is its bucket, as on that sheet.
 """
 
 from __future__ import annotations
@@ -45,6 +60,7 @@ import database
 
 from . import inspection_service
 from . import items_service
+from . import process_service
 from . import units_service
 from . import warehouse_service
 from .. import date_utils
@@ -64,6 +80,127 @@ def _natural(text) -> list:
     with text."""
     parts = re.split(r"(\d+)", _text(text).lower())
     return [int(p) if i % 2 else p for i, p in enumerate(parts)]
+
+
+# ── Matrix rows: an item's colour variants on one row ────────────────────
+# Python copies of production.js's (and mobile.js MApp.SheetGrouping's)
+# _colorMasterVocabulary, _stripAllColorTokens and _cellItemTag, so a row
+# reads as it does on the Production Sheet.
+
+_WORD_SPLIT = re.compile(r"([^a-z0-9]+)", re.IGNORECASE)
+_JOINER = re.compile(r"[-_]")
+
+
+def _vocabulary(color_names) -> tuple[set, list]:
+    """Color Master as words (one-word names) and phrases (longer names,
+    longest first, so "Sky Blue" goes before "Blue" could)."""
+    words: set = set()
+    phrases: list = []
+    for name in color_names:
+        tokens = [
+            t.lower() for t in re.split(r"[^a-z0-9]+", _text(name), flags=re.I) if t
+        ]
+        if len(tokens) == 1:
+            words.add(tokens[0])
+        elif tokens:
+            phrases.append(tokens)
+    phrases.sort(key=len, reverse=True)
+    return words, phrases
+
+
+def _tokens(text) -> list[tuple[str, str]]:
+    """Each word with the separator after it, as the sheet splits a name."""
+    parts = [p for p in _WORD_SPLIT.split(text) if p != ""]
+    return [
+        (parts[i], parts[i + 1] if i + 1 < len(parts) else "")
+        for i in range(0, len(parts), 2)
+    ]
+
+
+def _join(kept: list[tuple[str, str]]) -> str:
+    out = ""
+    for i, (word, _sep) in enumerate(kept):
+        if i == 0:
+            out = word
+        else:
+            out += ("-" if _JOINER.fullmatch(kept[i - 1][1]) else " ") + word
+    return out.strip()
+
+
+def _strip_colours(item_name, vocab) -> str:
+    """The name without its Color Master words; the name itself when that
+    would leave nothing."""
+    raw = _text(item_name)
+    words, phrases = vocab
+    if not raw or (not words and not phrases):
+        return raw
+    tokens = _tokens(raw)
+    lower = [word.lower() for word, _sep in tokens]
+    drop = [False] * len(tokens)
+    for phrase in phrases:
+        for i in range(len(tokens) - len(phrase) + 1):
+            if any(drop[i : i + len(phrase)]):
+                continue
+            if lower[i : i + len(phrase)] == phrase:
+                for k in range(len(phrase)):
+                    drop[i + k] = True
+    kept = [
+        tok
+        for tok, gone, low in zip(tokens, drop, lower)
+        if not gone and low not in words
+    ]
+    return _join(kept) or raw
+
+
+def _cell_tag(row_label, item_name) -> str:
+    """The words of `item_name` its row's label does not already say: what
+    tells this cell's item apart ("White" under a "Seat" row)."""
+    label = {
+        t.lower() for t in re.split(r"[^a-z0-9]+", _text(row_label), flags=re.I) if t
+    }
+    segments: list[str] = []
+    run: list[tuple[str, str]] = []
+    for word, sep in _tokens(_text(item_name)):
+        if word.lower() in label:
+            if run:
+                segments.append(_join(run))
+                run = []
+            continue
+        run.append((word, sep))
+    if run:
+        segments.append(_join(run))
+    return " ".join(segments)
+
+
+def _fold(lines, vocab) -> None:
+    """Gives every line its `row` and `tag` (see "Matrix rows" above). A
+    line every colour shares prints in a plain list: its row is its name
+    and it has no tag."""
+    groups: dict = {}
+    for line in lines:
+        line["row"], line["tag"] = line["itemName"], ""
+        if not line["color"]:
+            continue
+        residue = _strip_colours(line["itemName"], vocab)
+        key = (
+            re.sub(r"[\s\-_]+", " ", residue).strip().lower(),
+            line["size"].lower(),
+            line["narration"].lower(),
+        )
+        groups.setdefault(key, (residue, []))[1].append(line)
+
+    for residue, members in groups.values():
+        names = {m["itemName"].lower() for m in members}
+        held: dict = {}
+        for m in members:
+            held.setdefault(m["color"].lower(), set()).add(
+                (m["itemName"].lower(), m["bucket"].lower())
+            )
+        folds = len(names) > 1 and all(len(ids) == 1 for ids in held.values())
+        for m in members:
+            if folds:
+                m["row"] = residue
+            m["tag"] = m["bucket"] or _cell_tag(m["row"], m["itemName"])
 
 
 def _load_lots(cur, day, contractor) -> list[dict]:
@@ -86,7 +223,7 @@ def _load_lots(cur, day, contractor) -> list[dict]:
 
 def _classify(cur, lots_rows, unit_maps) -> list[tuple[str, str]]:
     """Each row's source ("stock", "pool" or "") and, for a pool row, the
-    bucket colour it draws on -- in the order of `lots_rows`, a list of
+    bucket it draws on -- in the order of `lots_rows`, a list of
     (lot, row) pairs."""
     recorded: dict = {}
     comps = []
@@ -112,10 +249,10 @@ def _classify(cur, lots_rows, unit_maps) -> list[tuple[str, str]]:
         source = inspection_service._row_source(
             comp, in_items(row), row["itemName"].lower() in in_pool
         )
-        color = (
+        bucket = (
             inspection_service._pool_row_color(comp, row) if source == "pool" else ""
         )
-        out.append((source, color))
+        out.append((source, bucket))
     return out
 
 
@@ -145,8 +282,9 @@ def _in_base_unit(row, source, unit_maps) -> tuple[float, str]:
 
 
 def build_list(cur, lots) -> dict:
-    """The lines of `lots` by section, each sorted by item, size, colour and
-    specification. Pure apart from the master reads."""
+    """The lines of `lots` by section, each sorted by matrix row, size,
+    specification, colour and bucket -- which for a line every colour shares
+    is its own item name. Pure apart from the master reads."""
     unit_maps = {
         "items": items_service.get_item_unit_info_map(cur),
         "units": units_service.get_units_map(cur),
@@ -159,7 +297,7 @@ def build_list(cur, lots) -> dict:
         )
     ]
     lines: dict = {}
-    for (lot, row), (source, color) in zip(
+    for (lot, row), (source, bucket) in zip(
         lots_rows, _classify(cur, lots_rows, unit_maps)
     ):
         section = source or "other"
@@ -168,7 +306,8 @@ def build_list(cur, lots) -> dict:
             section,
             row["itemName"].lower(),
             row["size"].lower(),
-            color.lower(),
+            row["color"].lower(),
+            bucket.lower(),
             row["narration"].lower(),
             unit.lower(),
         )
@@ -177,7 +316,8 @@ def build_list(cur, lots) -> dict:
             line = lines[key] = {
                 "itemName": row["itemName"],
                 "size": row["size"],
-                "color": color,
+                "color": row["color"],
+                "bucket": bucket,
                 "narration": row["narration"],
                 "qty": 0.0,
                 "unit": unit,
@@ -191,13 +331,21 @@ def build_list(cur, lots) -> dict:
     for (section, *_rest), line in lines.items():
         line["qty"] = round(line["qty"], 4)
         out[section].append(line)
+    vocab = (
+        _vocabulary(process_service._get_color_master_names(cur))
+        if any(line["color"] for line in lines.values())
+        else (set(), [])
+    )
     for section in SECTIONS:
+        _fold(out[section], vocab)
         out[section].sort(
             key=lambda x: (
-                _natural(x["itemName"]),
+                _natural(x["row"]),
                 _natural(x["size"]),
-                _natural(x["color"]),
                 _natural(x["narration"]),
+                _natural(x["color"]),
+                _natural(x["bucket"]),
+                _natural(x["itemName"]),
             )
         )
     return out
