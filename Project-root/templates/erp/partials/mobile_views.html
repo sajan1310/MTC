@@ -960,6 +960,13 @@
       </div>
       <div class="mb-card-sub">Check a lot's materials against its Production Sheet and clear it</div>
     </button>
+    <button type="button" class="mb-card mb-card-tappable" style="border:none;" data-dest="materialsList" onclick="MApp.Shortcuts.go('materialsList')">
+      <div class="mb-card-row">
+        <span class="mb-card-title">Materials List</span>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+      </div>
+      <div class="mb-card-sub">Everything a contractor's lots on one day need, added up, to print for the store</div>
+    </button>
     <button type="button" class="mb-card mb-card-tappable" style="border:none;" data-dest="issued" onclick="MApp.Shortcuts.go('issued')">
       <div class="mb-card-row">
         <span class="mb-card-title">Issued Stock</span>
@@ -1708,6 +1715,35 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
     Add Item
   </button>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════════════
+     SHEET — MATERIALS LIST (Production's Download / print, More tab) —
+     one contractor's lots on one day, every Stock and Warehouse Pool item
+     added up; prints desktop's one-page list (MApp.MaterialsList,
+     materials_list_service.getMaterialsList).
+     ═══════════════════════════════════════════════════════════════════ -->
+<div class="mb-sheet" id="sheet-materials-list" role="dialog" aria-modal="true" aria-labelledby="materials-list-title">
+  <div class="mb-sheet-header">
+    <h2 id="materials-list-title">Materials List</h2>
+    <button type="button" class="mapp-topbar-btn" aria-label="Close" onclick="MApp.MaterialsList.close()">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="mb-sheet-body">
+    <div class="mb-field">
+      <label for="materials-list-date">Date</label>
+      <input type="date" id="materials-list-date">
+    </div>
+    <div class="mb-field">
+      <label>Contractor</label>
+      <button type="button" class="mb-picker-field mb-placeholder" id="materials-list-contractor" onclick="MApp.MaterialsList.pickContractor()">Choose a contractor...</button>
+    </div>
+    <div id="materials-list-body"></div>
+  </div>
+  <div class="mb-sheet-footer">
+    <button type="button" class="mb-btn mb-btn-primary" id="materials-list-print-btn" disabled onclick="MApp.MaterialsList.print()">Print / PDF / Share</button>
+  </div>
 </div>
 
 <!-- ═══════════════════════════════════════════════════════════════════

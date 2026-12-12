@@ -617,7 +617,11 @@
 // need, added up per Stock and per Warehouse Pool item, to print, save or
 // share. materials-list.js is new and precached; inspection.js, core.js and
 // print.js are precached.
-const CACHE_NAME = 'erp-shell-v130';
+// v131: the Materials List prints on one page, as the Production Sheet does:
+// one header band (no address, no separate Date / Contractor row) and
+// tables fitted to the page, two columns side by side when it is long.
+// print-templates.js and materials-list.js are precached.
+const CACHE_NAME = 'erp-shell-v131';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

@@ -8,8 +8,11 @@
  * out -- the day's lots, then one table of Stock items and one of Warehouse
  * Pool items -- and prints it, saves it as a PDF or shares it.
  *
- * Mounted from the real production.html partial, with api.js, core.js and
- * print.js loaded the way issue_documents.test.js loads them.
+ * Mounted from the real production.html partial, with api.js, core.js,
+ * print-templates.js and print.js loaded the way issue_documents.test.js
+ * loads them. The page itself is PrintTemplates.materialsList, which the
+ * tablet prints too; its one-page fit is tested in
+ * print_templates_materials_list.test.js.
  */
 
 'use strict';
@@ -30,6 +33,7 @@ function loadDesktop() {
     'global.escapeHtml = escapeHtml;',
     'global.toNumber = toNumber;',
     'global.formatQty = formatQty;',
+    'global.formatCurrency = formatCurrency;',
     'global.todayIso = todayIso;'
   ].join('\n'));
   // eslint-disable-next-line no-eval
@@ -38,6 +42,8 @@ function loadDesktop() {
     'global.safeModalShow = safeModalShow;',
     'global.safeModalHide = safeModalHide;'
   ].join('\n'));
+  // eslint-disable-next-line no-eval
+  eval(read('print-templates.js').replace(/^const PrintTemplates = /m, 'global.PrintTemplates = '));
   // eslint-disable-next-line no-eval
   eval(read('print.js'));
   // eslint-disable-next-line no-eval
@@ -77,9 +83,14 @@ function stub(reply) {
 
 const preview = () => document.getElementById('materialsListPreview');
 const button = id => document.getElementById(id);
+// A section is a block whose first child is its heading line.
 const tableAfter = heading => {
-  const head = [...preview().querySelectorAll('div')].find(d => d.textContent.trim().startsWith(heading) && d.children.length <= 1);
-  return head && head.parentElement.querySelector('table');
+  const section = [...preview().querySelectorAll('div')].find(d => {
+    const head = d.firstElementChild;
+    return head && head.tagName === 'DIV' && !head.querySelector('table') &&
+      head.textContent.trim().startsWith(heading);
+  });
+  return section ? section.querySelector('table') : null;
 };
 const headers = table => [...table.querySelectorAll('th')].map(th => th.textContent.trim());
 const cells = table => [...table.querySelectorAll('tbody tr')].map(tr => [...tr.children].map(td => td.textContent.trim()));
@@ -140,6 +151,11 @@ test('Show List asks the server for that day and contractor, and lays out the lo
   expect(text).toContain('Materials List');
   expect(text).toContain('14/03/2031');
   expect(text).toContain('Ramesh kumar');
+  // One header band, as the Production Sheet's: no address, and no
+  // separate Date / Contractor / Lots row under it.
+  expect(text).not.toContain('LUDHIANA');
+  expect(text).not.toContain('Contractor');
+  expect(text).toMatch(/Lots\s*2/);
 
   const lots = preview().querySelector('table');
   expect(cells(lots).map(r => r[0])).toEqual(['LOT-PNT-0041', 'LOT-PNT-0042']);
@@ -167,7 +183,7 @@ test('rows nobody knows are listed under Other Items, and an empty kind says Non
   await show();
 
   expect(tableAfter('Warehouse Pool Items')).toBeNull();
-  expect(preview().textContent).toMatch(/Warehouse Pool Items\s*\(0\)\s*None\./);
+  expect(preview().textContent).toMatch(/Warehouse Pool Items\s*\(0\)\s*none/);
   // No line has a unit, so there is no Unit column.
   expect(cells(tableAfter('Other Items'))).toEqual([['1', 'Sticker', '2']]);
   expect(preview().textContent).toContain('neither in Items Master nor in the Warehouse Pool');
@@ -204,6 +220,8 @@ test('Download PDF sends the page shown, named for the contractor and the day', 
   expect(requests[0].url).toBe('/erp/render-pdf');
   expect(requests[0].body.filename).toBe('MAT_RameshKumar_310314.pdf');
   expect(requests[0].body.html).toContain('Warehouse Pool Items');
+  // Fitted to one page, so the server may shrink it to stay there.
+  expect(requests[0].body.onePage).toBe(true);
   expect(App.Print.saveBlob).toHaveBeenCalledWith(expect.anything(), 'MAT_RameshKumar_310314.pdf');
 });
 
@@ -213,6 +231,7 @@ test('Print lays the same page into the print container', async () => {
   const trigger = jest.spyOn(App.Print, 'trigger').mockImplementation(() => {});
   App.MaterialsList.print();
 
-  expect(trigger).toHaveBeenCalledWith('print-bulk-container', 'MAT_RameshKumar_310314', {});
+  // cellsOwn: the page keeps the cell sizes it was fitted with.
+  expect(trigger).toHaveBeenCalledWith('print-bulk-container', 'MAT_RameshKumar_310314', { cellsOwn: true });
   expect(document.getElementById('print-bulk-body').innerHTML).toContain('Stock Items');
 });

@@ -2182,5 +2182,239 @@ const PrintTemplates = {
       ${section('Pending Dispatch', ['Order #', 'Date', 'Product', 'Ordered', 'Dispatched', 'Pending', 'Status'], pendingHtml)}
       ${section('Dispatch History', ['Challan #', 'Date', 'Order #', 'Product', 'Qty', 'Transport', 'Invoice / GR'], dispatchHtml)}
     </div>`;
+  },
+
+  // ── Materials List ───────────────────────────────────────────────────
+  // Everything one contractor's lots on one day need, added up: one line per
+  // Stock item and one per Warehouse Pool item (Production > Materials List,
+  // materials_list_service.getMaterialsList). Desktop prints it from its
+  // dialog and the tablet from its sheet, so it is built here, once.
+  //
+  // One page, the way the Production Sheet is (asked 2026-12-12). The header
+  // is one band, as that sheet's is: brand, then MATERIALS LIST over the
+  // contractor's name, then the date and a LOTS box -- no address and no
+  // separate Date / Contractor / Lots row. The list goes from the office to
+  // the store and never leaves the factory, so where the factory is tells
+  // nobody anything. Below it the tables are tried at denser and denser
+  // settings, and the first that fits the page is kept. The later settings
+  // put each long table into two columns side by side, which is where most
+  // of the height comes back.
+  //
+  // Returns the page as HTML. Measured in an off-screen box at the printable
+  // page width (deps.pageWidthPx / pageHeightPx, both shells' A4 minus its
+  // margin); with no document to measure in, it is the first setting.
+  //
+  // deps: formatQty, formatNameCase, escapeHtml, palette (the Production
+  // Sheet's), logo (a data URL, or nothing for the company name), and the
+  // page size.
+  materialsList(data, deps) {
+    const d = data || {};
+    const dp = deps || {};
+    const { esc, nameCase } = this._deps(dp);
+    const fmtQty = dp.formatQty || (v => String(v == null ? '' : v));
+    // Green, as the Production Sheet is. Not deps.brandColor: on desktop
+    // that is the Purchase Order's red.
+    const BRAND = this.BRAND;
+    const { HEAD_BG, HEAD_INK, ZEBRA, RULE, GRID_STRONG, INK_PRIMARY, INK_MUTED } =
+      dp.palette || {
+        HEAD_BG: '#cfe8d5', HEAD_INK: '#0b5132', ZEBRA: '#eef4ef', RULE: '#c8d3ca',
+        GRID_STRONG: '#8fae99', INK_PRIMARY: '#111', INK_MUTED: '#5b6b60'
+      };
+    const EXACT = '-webkit-print-color-adjust:exact;print-color-adjust:exact;';
+    const lots = d.lots || [];
+
+    // Stock and Pool always show, saying so when they have nothing, because
+    // "no stock items" is something the store wants to know. Other Items
+    // only when there are some.
+    const sections = [
+      { title: 'Stock Items', lines: d.stock || [] },
+      { title: 'Warehouse Pool Items', lines: d.pool || [], colour: true },
+      { title: 'Other Items', lines: d.other || [],
+        note: 'On the Production Sheet, but neither in Items Master nor in the Warehouse Pool.' }
+    ].filter(s => s.lines.length || !s.note);
+
+    // Most generous first. `cols: 2` lets a long table split into two side
+    // by side; `small` is the size of the details riding beside a name.
+    const TIERS = [
+      { cols: 1, font: 12, small: 10.5, pad: '4px 7px', line: 16, gap: 10 },
+      { cols: 1, font: 11, small: 10, pad: '3px 6px', line: 15, gap: 8 },
+      { cols: 2, font: 11, small: 9.5, pad: '3px 5px', line: 14, gap: 8 },
+      { cols: 2, font: 10, small: 9, pad: '2px 4px', line: 13, gap: 6 },
+      { cols: 2, font: 9, small: 8, pad: '1px 3px', line: 11, gap: 5 },
+      { cols: 2, font: 8, small: 7, pad: '1px 3px', line: 10, gap: 4 }
+    ];
+    // A table this short is not worth splitting: two stubs side by side
+    // read worse than one short table, and save a line or two.
+    const SPLIT_MIN_ROWS = 5;
+
+    // The Production Sheet's rule for item names: a run of two or more
+    // hyphens is the author's own separator and prints as a space; a single
+    // hyphen is part of the word, with a break point after it (\u200B) so a
+    // long name can still wrap.
+    const nameHtml = text => String(text == null ? '' : text)
+      .split(/-{2,}/)
+      .map(seg => seg.trim())
+      .filter(seg => seg !== '')
+      .map(seg => esc(seg).replace(/-/g, '$&\u200B'))
+      .join(' ');
+
+    const th = (label, t, o = {}) => `<th style="padding:${t.pad};border:1px solid ${GRID_STRONG};background:${HEAD_BG};color:${HEAD_INK};font-weight:700;font-size:${Math.max(t.font - 1, 7)}px;line-height:${t.line}px;text-transform:uppercase;letter-spacing:0.3px;vertical-align:top;text-align:${o.align || 'left'};${o.fit ? 'width:1px;white-space:nowrap;' : ''}${EXACT}">${label}</th>`;
+    const td = (html, t, o = {}) => `<td style="padding:${t.pad};border:1px solid ${RULE};vertical-align:top;overflow-wrap:break-word;text-align:${o.align || 'left'};color:${o.strong ? INK_PRIMARY : INK_MUTED};font-size:${t.font}px;line-height:${t.line}px;${o.bold ? 'font-weight:700;' : ''}${o.fit ? 'width:1px;white-space:nowrap;' : ''}${o.zebra ? `background:${ZEBRA};${EXACT}` : ''}">${html}</td>`;
+    const table = (head, body) => `<table style="width:100%;border-collapse:collapse;margin:0;">` +
+      `<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+    // minmax(0,1fr), as the Production Sheet's Common grid: a bare 1fr grows
+    // past its half to fit a long name and pushes the right table off the page.
+    const pair = (left, right, t) =>
+      `<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:${t.gap}px;">${left}${right}</div>`;
+    const small = (text, t) => text
+      ? ` <span style="font-weight:400;color:${INK_MUTED};font-size:${t.small}px;">${text}</span>`
+      : '';
+    const qtyText = line => esc(fmtQty(line.qty)) + (line.unit ? ' ' + esc(line.unit) : '');
+
+    const heading = (s, t) => `<div style="font-size:${t.font}px;line-height:${t.line}px;font-weight:800;color:${BRAND};text-transform:uppercase;letter-spacing:0.7px;margin:0 0 3px 0;">${esc(s.title)} <span style="color:${INK_MUTED};font-weight:700;">(${s.lines.length})</span>${s.lines.length ? '' : ` <span style="color:${INK_MUTED};font-weight:400;font-style:italic;text-transform:none;letter-spacing:0;">none</span>`}</div>`;
+
+    // One line per row, every detail in its own column -- a column only if
+    // some line fills it.
+    const fullTable = (s, t) => {
+      const cols = [
+        { label: 'Size', get: l => l.size },
+        ...(s.colour ? [{ label: 'Colour', get: l => l.color }] : []),
+        { label: 'Specification', get: l => l.narration }
+      ].filter(c => s.lines.some(l => String(c.get(l) || '').trim()));
+      const showUnit = s.lines.some(l => String(l.unit || '').trim());
+      const head = th('#', t, { align: 'right', fit: true }) + th('Item', t) +
+        cols.map(c => th(c.label, t)).join('') +
+        th('Qty', t, { align: 'right', fit: true }) + (showUnit ? th('Unit', t, { fit: true }) : '');
+      const body = s.lines.map((l, i) => {
+        const zebra = i % 2 === 1;
+        return '<tr>' + td(String(i + 1), t, { align: 'right', fit: true, zebra }) +
+          td(nameHtml(l.itemName), t, { strong: true, bold: true, zebra }) +
+          cols.map(c => td(esc(c.get(l) || ''), t, { zebra })).join('') +
+          td(esc(fmtQty(l.qty)), t, { align: 'right', fit: true, strong: true, bold: true, zebra }) +
+          (showUnit ? td(esc(l.unit || ''), t, { fit: true, zebra }) : '') + '</tr>';
+      }).join('');
+      return table(head, body);
+    };
+
+    // Half a page wide: the details ride beside the name, the unit beside
+    // the quantity. Numbered straight on from the left half.
+    const halfTable = (s, lines, from, t) => {
+      const head = th('#', t, { align: 'right', fit: true }) + th('Item', t) + th('Qty', t, { align: 'right', fit: true });
+      const body = lines.map((l, i) => {
+        const zebra = i % 2 === 1;
+        const details = [l.size, s.colour ? l.color : '', l.narration]
+          .map(v => String(v || '').trim()).filter(Boolean).map(esc).join(' · ');
+        return '<tr>' + td(String(from + i + 1), t, { align: 'right', fit: true, zebra }) +
+          td(`<span style="font-weight:700;color:${INK_PRIMARY};">${nameHtml(l.itemName)}</span>${small(details, t)}`, t, { zebra }) +
+          td(qtyText(l), t, { align: 'right', fit: true, strong: true, bold: true, zebra }) + '</tr>';
+      }).join('');
+      return table(head, body);
+    };
+
+    const sectionHtml = (s, t) => {
+      let html = heading(s, t);
+      if (s.note && s.lines.length) {
+        html += `<div style="font-size:${t.small}px;line-height:${t.line}px;color:${INK_MUTED};font-style:italic;margin:0 0 3px 0;">${esc(s.note)}</div>`;
+      }
+      if (s.lines.length) {
+        if (t.cols === 2 && s.lines.length >= SPLIT_MIN_ROWS) {
+          const mid = Math.ceil(s.lines.length / 2);
+          html += pair(halfTable(s, s.lines.slice(0, mid), 0, t), halfTable(s, s.lines.slice(mid), mid, t), t);
+        } else {
+          html += fullTable(s, t);
+        }
+      }
+      return `<div style="margin:0 0 ${t.gap}px 0;">${html}</div>`;
+    };
+
+    const lotsHtml = t => {
+      if (!lots.length) return '';
+      if (t.cols === 2 && lots.length >= SPLIT_MIN_ROWS) {
+        const half = rows => {
+          const head = th('Lot #', t, { fit: true }) + th('Output Item', t) + th('Lot Qty', t, { align: 'right', fit: true });
+          return table(head, rows.map((l, i) => {
+            const zebra = i % 2 === 1;
+            const details = [l.processName, l.status].map(v => String(v || '').trim()).filter(Boolean).map(esc).join(' · ');
+            return '<tr>' + td(esc(l.lotNumber), t, { fit: true, strong: true, bold: true, zebra }) +
+              td(`<span style="color:${INK_PRIMARY};">${nameHtml(l.outputItemName)}</span>${small(details, t)}`, t, { zebra }) +
+              td(esc(fmtQty(l.qty)), t, { align: 'right', fit: true, strong: true, bold: true, zebra }) + '</tr>';
+          }).join(''));
+        };
+        const mid = Math.ceil(lots.length / 2);
+        return `<div style="margin:0 0 ${t.gap}px 0;">${pair(half(lots.slice(0, mid)), half(lots.slice(mid)), t)}</div>`;
+      }
+      const head = th('Lot #', t, { fit: true }) + th('Output Item', t) + th('Process', t) +
+        th('Lot Qty', t, { align: 'right', fit: true }) + th('Status', t, { fit: true });
+      const body = lots.map((l, i) => {
+        const zebra = i % 2 === 1;
+        return '<tr>' + td(esc(l.lotNumber), t, { fit: true, strong: true, bold: true, zebra }) +
+          td(nameHtml(l.outputItemName), t, { strong: true, zebra }) +
+          td(esc(l.processName || ''), t, { zebra }) +
+          td(esc(fmtQty(l.qty)), t, { align: 'right', fit: true, strong: true, bold: true, zebra }) +
+          td(esc(l.status || ''), t, { fit: true, zebra }) + '</tr>';
+      }).join('');
+      return `<div style="margin:0 0 ${t.gap}px 0;">${table(head, body)}</div>`;
+    };
+
+    // The Production Sheet's header band (partials/print.html), as a string.
+    // display:table with shrink-to-fit end cells, so the title sits right
+    // beside the brand and the date and LOTS box stay flush right -- in the
+    // browser's print engine and in WeasyPrint alike. A logo is given a
+    // height, not just a maximum, so the page measures the same before the
+    // picture has loaded as after.
+    const brand = dp.logo
+      ? `<img src="${esc(dp.logo)}" alt="" style="display:block;height:40px;width:auto;max-width:160px;object-fit:contain;${EXACT}">`
+      : `<span style="font-size:22px;font-weight:800;color:${BRAND};letter-spacing:2px;text-transform:uppercase;line-height:1.1;">Maharaja Bikes</span>`;
+    const header = `<div style="display:table;width:100%;padding:0 0 2px 0;">
+    <div style="display:table-cell;vertical-align:middle;width:1px;white-space:nowrap;">${brand}</div>
+    <div style="display:table-cell;vertical-align:middle;text-align:left;padding-left:12px;">
+      <div style="font-size:20px;color:${BRAND};font-weight:800;letter-spacing:1.2px;text-transform:uppercase;line-height:1.15;">Materials List</div>
+      <div style="font-size:20px;color:#1a1a1a;font-weight:800;line-height:1.15;margin-top:2px;">${esc(nameCase(d.contractor || ''))}</div>
+    </div>
+    <div style="display:table-cell;vertical-align:middle;width:1px;white-space:nowrap;text-align:right;padding-left:16px;font-size:0;">
+      <div style="display:inline-block;vertical-align:middle;font-size:12px;font-weight:700;color:#1a1a1a;line-height:1.3;">${esc(d.dateDisplay || d.date || '')}</div>
+      <div style="display:inline-block;vertical-align:middle;margin-left:10px;background:#e8f5e9;border:1px solid ${BRAND};border-radius:7px;padding:1px 11px 2px;text-align:center;${EXACT}">
+        <span style="font-size:8px;color:#146c43;text-transform:uppercase;letter-spacing:0.5px;">Lots</span>
+        <div style="font-size:17px;font-weight:800;color:#146c43;line-height:1.05;">${lots.length}</div>
+      </div>
+    </div>
+  </div>
+  <div style="height:2px;background:${BRAND};margin:0 0 8px 0;${EXACT}"></div>`;
+
+    // Every text-bearing element sets its own colour: the desktop preview
+    // sits in the page's own DOM, and in the dark theme it would otherwise
+    // inherit near-white text onto this white paper.
+    const page = t => `<div class="materials-list-page" style="background:#fff;color:#1a1a1a;font-family:'Segoe UI',Arial,sans-serif;font-size:${t.font}px;line-height:1.35;padding:8px 16px 10px 16px;margin:0;box-sizing:border-box;width:100%;border-top:4px solid ${BRAND};${EXACT}">
+  ${header}
+  ${lotsHtml(t)}
+  ${sections.map(s => sectionHtml(s, t)).join('')}
+</div>`;
+
+    const host = typeof document !== 'undefined' ? document.body : null;
+    if (!host) return page(TIERS[0]);
+
+    const widthPx = dp.pageWidthPx || 748;
+    // A few px short of the page: the screen and the print engine round
+    // line boxes differently, and a list measured exactly on the edge
+    // printed its last row on a second page.
+    const heightPx = (dp.pageHeightPx || 1077) - 6;
+    const probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = `position:fixed;left:-10000px;top:0;visibility:hidden;width:${widthPx}px;`;
+    host.appendChild(probe);
+    let html = '';
+    try {
+      // Both ways, as the Production Sheet's fit: the height alone let a
+      // page that was too WIDE pass, and it printed with its right-hand
+      // column cut off. Two px of slack on the width for rounding.
+      for (const tier of TIERS) {
+        html = page(tier);
+        probe.innerHTML = html;
+        if (probe.offsetHeight <= heightPx && probe.scrollWidth <= probe.clientWidth + 2) break;
+      }
+    } finally {
+      probe.remove();
+    }
+    return html;
   }
 };

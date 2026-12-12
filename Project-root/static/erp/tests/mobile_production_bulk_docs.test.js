@@ -229,11 +229,11 @@ describe('the Production tab\'s Download / print', () => {
     expect(production.slice(0, production.indexOf('</template>'))).toContain('mapp-title-row');
   });
 
-  test('two documents: the lots as a log, and the lots\' sheets', async () => {
+  test('three documents: the lots as a log, the lots\' sheets, and a contractor\'s materials list', async () => {
     MApp.Picker.open = jest.fn(async () => null);
     await MApp.Production.printMenu();
     const items = MApp.Picker.open.mock.calls[0][0].items;
-    expect(items.map(i => i.label)).toEqual(['Production log', 'Production sheets']);
+    expect(items.map(i => i.label)).toEqual(['Production log', 'Production sheets', 'Materials list']);
     expect(items[0].sublabel).toBe('2 lots, one row each');
     expect(items[1].sublabel).toBe('2 sheets, one page each');
   });
@@ -261,12 +261,13 @@ describe('the Production tab\'s Download / print', () => {
       .toBe('2 lots · matching "kalpi"');
   });
 
-  test('an empty list prints nothing, and says so', async () => {
+  // The Materials List picks its own lots (a date and a contractor), so an
+  // empty list still offers it -- and only it (2026-12-12).
+  test('an empty list offers only the Materials List', async () => {
     MApp.Production.filtered = [];
-    MApp.Picker.open = jest.fn();
+    MApp.Picker.open = jest.fn(async () => null);
     await MApp.Production.printMenu();
-    expect(MApp.Picker.open).not.toHaveBeenCalled();
-    expect(document.getElementById('mapp-toast-stack').textContent).toContain('No lots to print');
+    expect(MApp.Picker.open.mock.calls[0][0].items.map(i => i.label)).toEqual(['Materials list']);
   });
 });
 
