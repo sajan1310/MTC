@@ -308,7 +308,11 @@
 // v121: every Production card shows where the lot's inspection stands,
 // as a tag under its status, kept current by the Inspections sheet.
 // mobile.js and mobile_styles.css carry it.
-const CACHE_NAME = 'erp-mobile-shell-v121';
+// v122: the Materials List prints coloured items as matrices (a column per
+// lot colour, a total per row), and the sheet lists each such item with its
+// total and a line per colour. print-templates.js, mobile.js and
+// mobile_styles.css carry it.
+const CACHE_NAME = 'erp-mobile-shell-v122';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

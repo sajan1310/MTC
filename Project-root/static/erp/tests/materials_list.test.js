@@ -64,7 +64,7 @@ const LIST = {
   ],
   pool: [
     { itemName: 'Raw Frame', size: '20 inch', color: '', narration: '', qty: 60, unit: '', lots: ['LOT-PNT-0041'] },
-    { itemName: 'Mudguard', size: '', color: 'Red', narration: '', qty: 40, unit: '', lots: ['LOT-PNT-0042'] }
+    { itemName: 'Mudguard', size: '', color: '', bucket: 'Red', narration: '', qty: 40, unit: '', lots: ['LOT-PNT-0042'] }
   ],
   other: []
 };

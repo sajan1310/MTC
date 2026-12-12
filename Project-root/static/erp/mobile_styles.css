@@ -785,6 +785,19 @@ textarea:focus-visible,
   font-variant-numeric: tabular-nums;
 }
 
+/* A coloured item's line per colour, under the item and its total: set in
+   from the item, smaller, with no hairline of its own, so each item reads
+   as one block. The tag says what it is in that colour (White, a pool
+   bucket). */
+.mb-matlist-row.mb-matlist-colour {
+  border-top: none;
+  padding: 2px 0 2px var(--mb-sp-4);
+  font-size: 0.8125rem;
+}
+.mb-matlist-colour .mb-matlist-name { font-weight: 500; color: var(--mb-steel); }
+.mb-matlist-colour .mb-matlist-qty { font-weight: 600; }
+.mb-matlist-tag { font-weight: 700; color: var(--mb-ink); }
+
 /* ── Rates (MApp.Rates) ──────────────────────────────────────────────
    An item's lowest rate on a card -- a button, so its parts are spans,
    set to block here -- and one item's vendors and purchases on a sheet

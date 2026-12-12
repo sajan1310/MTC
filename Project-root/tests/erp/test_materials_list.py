@@ -2,6 +2,10 @@
 one day need, added up into one line per distinct Stock item and one per
 distinct Warehouse Pool item, for the store to print. getMaterialsList reads
 each lot's live Production Sheet and moves nothing.
+
+A coloured row is a line in its colour, which the page prints as a matrix
+column; each line also names its matrix row and the tag under its quantity
+(folded by Color Master, as the Production Sheet folds them).
 """
 
 from __future__ import annotations
@@ -29,6 +33,10 @@ def _ok(resp) -> dict:
     body = resp.get_json()
     assert body["success"] is True, body["message"]
     return body
+
+
+def _colour(client, name):
+    _ok(_rpc(client, "saveColor", [{"name": name}], mutation=True))
 
 
 def _item(client, name, size="", base_unit="Pcs"):
@@ -154,6 +162,12 @@ def test_the_days_lots_for_the_contractor_are_added_up(erp_app, erp_client, name
     assert data["other"] == []
     seat_line = data["stock"][0]
     assert seat_line["lots"] == [first, second]
+    # A pool line draws on its own colour's bucket; COMMON on any.
+    assert [(x["color"], x["bucket"]) for x in data["pool"]] == [
+        ("", ""),
+        ("Blue", "Blue"),
+        ("Red", "Red"),
+    ]
 
 
 def test_a_pool_row_lists_under_the_bucket_it_draws_on(erp_app, erp_client, names):
@@ -168,9 +182,14 @@ def test_a_pool_row_lists_under_the_bucket_it_draws_on(erp_app, erp_client, name
             )
         ],
     )
-    assert _lines(_list(erp_client, n["contractor"])["pool"]) == {
-        (n["frame"], "", "Blue", ""): (5, "")
-    }
+    [line] = _list(erp_client, n["contractor"])["pool"]
+    # In the lot's Purple column, drawn on (and tagged) Blue.
+    assert (line["color"], line["bucket"], line["tag"], line["qty"]) == (
+        "Purple",
+        "Blue",
+        "Blue",
+        5,
+    )
 
 
 def test_a_saved_sheet_is_what_the_lot_needs(erp_app, erp_client, names):
@@ -292,6 +311,96 @@ def test_lines_sort_by_item_then_size_as_numbers(erp_app, erp_client, names):
     ]
 
 
+def test_a_coloured_row_is_a_line_in_its_colour(erp_app, erp_client, names):
+    """Not added into the item's other colours -- the page prints each
+    colour in its own column -- while the same colour on two lots, in any
+    case, adds up. A COMMON row stays a line of its own, for the list."""
+    n = names
+    _item(erp_client, n["seat"])
+    first = _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(n["seat"], 10, unit="Pcs", color_group="Blue-White"),
+            _component(n["seat"], 8, unit="Pcs", color_group="Red-Black"),
+            _component(n["seat"], 5, unit="Pcs"),
+        ],
+    )
+    second = _lot(
+        erp_app,
+        n["contractor"],
+        [_component(n["seat"], 2, unit="Pcs", color_group="BLUE-WHITE")],
+    )
+    stock = _list(erp_client, n["contractor"])["stock"]
+    assert [
+        (x["color"], x["qty"], x["row"], x["tag"], x["bucket"], x["lots"])
+        for x in stock
+    ] == [
+        ("", 5, n["seat"], "", "", [first]),
+        ("Blue-White", 12, n["seat"], "", "", [first, second]),
+        ("Red-Black", 8, n["seat"], "", "", [first]),
+    ]
+
+
+def test_an_items_colour_variants_share_a_matrix_row(erp_app, erp_client, names):
+    """As on the Production Sheet: a Flap in Ivory in the Blue column and in
+    Ebony in the Red one print as one "Flap" row, tagged Ivory and Ebony --
+    the words Color Master knows. A pool row is tagged with its bucket."""
+    n = names
+    tag = uuid.uuid4().hex[:6]
+    ivory, ebony, flap = f"Ivory{tag}", f"Ebony{tag}", f"Flap{tag}"
+    for colour in (ivory, ebony):
+        _colour(erp_client, colour)
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(f"{flap} {ivory}", 10, color_group="Blue"),
+            _component(f"{flap} {ebony}", 10, color_group="Red"),
+            _component(n["frame"], 10, source="POOL", color_group="Blue"),
+            _component(
+                n["frame"], 10, source="POOL", color_group="Red", poolColor="Purple"
+            ),
+        ],
+    )
+    data = _list(erp_client, n["contractor"])
+    assert [(x["itemName"], x["color"], x["row"], x["tag"]) for x in data["stock"]] == [
+        (f"{flap} {ivory}", "Blue", flap, ivory),
+        (f"{flap} {ebony}", "Red", flap, ebony),
+    ]
+    assert [(x["color"], x["row"], x["tag"]) for x in data["pool"]] == [
+        ("Blue", n["frame"], "Blue"),
+        ("Red", n["frame"], "Purple"),
+    ]
+
+
+def test_variants_keep_their_own_rows_when_one_colour_holds_both(
+    erp_app, erp_client, names
+):
+    """Folded, the Blue column would hold two different flaps in one cell:
+    each item keeps its own row instead, under its full name, untagged."""
+    n = names
+    tag = uuid.uuid4().hex[:6]
+    ivory, ebony, flap = f"Ivory{tag}", f"Ebony{tag}", f"Flap{tag}"
+    for colour in (ivory, ebony):
+        _colour(erp_client, colour)
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(f"{flap} {ivory}", 10, color_group="Blue"),
+            _component(f"{flap} {ebony}", 4, color_group="Blue"),
+            _component(f"{flap} {ebony}", 10, color_group="Red"),
+        ],
+    )
+    stock = _list(erp_client, n["contractor"])["stock"]
+    assert [(x["row"], x["color"], x["tag"]) for x in stock] == [
+        (f"{flap} {ebony}", "Blue", ""),
+        (f"{flap} {ebony}", "Red", ""),
+        (f"{flap} {ivory}", "Blue", ""),
+    ]
+
+
 def test_no_lots_is_an_empty_list_not_an_error(erp_client, names):
     data = _list(erp_client, names["contractor"])
     assert data["lots"] == [] and data["stock"] == [] and data["pool"] == []
@@ -316,3 +425,33 @@ def test_it_belongs_to_the_production_page():
     assert (
         roles_service.TAB_BY_SERVICE_MODULE["materials_list_service"] == "productionTab"
     )
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("Maharaja SEAT WHITE", "Maharaja SEAT"),
+        ("Seat-Black", "Seat"),
+        # A longer Color Master name goes first, and words between stay joined.
+        ("Grip Sky Blue Long", "Grip Long"),
+        ("Grip-Sky-Blue-Long", "Grip-Long"),
+        # Nothing left is the name itself.
+        ("White", "White"),
+    ],
+)
+def test_colour_words_come_off_as_the_production_sheet_takes_them(name, expected):
+    """materials_list_service._strip_colours is production.js's
+    _stripAllColorTokens, in Python."""
+    from app.erp.services import materials_list_service as service
+
+    vocab = service._vocabulary(["White", "Black", "Sky Blue", "Blue"])
+    assert service._strip_colours(name, vocab) == expected
+
+
+def test_a_tag_is_what_the_row_label_does_not_say():
+    """production.js's _cellItemTag."""
+    from app.erp.services import materials_list_service as service
+
+    assert service._cell_tag("Maharaja SEAT", "Maharaja SEAT WHITE") == "WHITE"
+    assert service._cell_tag("Seat", "Seat-Sky-Blue") == "Sky-Blue"
+    assert service._cell_tag("Seat", "Seat") == ""
