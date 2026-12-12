@@ -89,6 +89,10 @@
           onclick="App.Production.openWorkOrderModal()" style="white-space: nowrap;">
           <i class="bi bi-file-earmark-text"></i> Download Work Order
         </button>
+        <button class="btn btn-outline-dark fw-bold shadow-sm" type="button"
+          onclick="App.MaterialsList.open()" style="white-space: nowrap;">
+          <i class="bi bi-list-check"></i> Materials List
+        </button>
         <!-- One-off/repeatable repair: rewrites each already-logged lot's stored
              component narration, unit, and item name (casing only) to the
              CURRENT Items Master values. New and re-saved lots already write
@@ -330,6 +334,9 @@
       <h5 class="fw-bold text-dark">Nothing to show</h5>
       <p id="inspectionsEmptyText" class="text-muted mb-0">No lot is Pending or In Progress, and none has been inspected yet.</p>
     </div>
+
+    <!-- Pagination -->
+    <div id="inspectionsPagination" class="d-flex justify-content-between align-items-center mt-3 pt-3 border-top"></div>
   </div>
 
 </div>
@@ -521,6 +528,54 @@
         <button type="button" id="workOrderDownloadBtn" class="btn btn-primary fw-bold"
           onclick="App.Production.downloadWorkOrderPdf()">
           <i class="bi bi-file-earmark-pdf"></i> Download PDF
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Materials List: pick a Date + Contractor, and everything that
+     contractor's lots on that day need comes back added up, one line per
+     distinct Stock item and per distinct Warehouse Pool item, to print, save
+     as a PDF or share. App.MaterialsList (materials-list.js); the server
+     builds it (materials_list_service.getMaterialsList). -->
+<div class="modal fade" id="materialsListModal" tabindex="-1" aria-hidden="true" aria-labelledby="materialsListTitle">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable modal-fullscreen-sm-down">
+    <div class="modal-content shadow-lg">
+      <div class="modal-header bg-dark text-white">
+        <h5 class="modal-title fw-bold" id="materialsListTitle" style="font-family: 'Outfit', sans-serif;">Materials List</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body bg-light">
+        <form id="materialsListForm" class="row g-3 align-items-end mb-3" autocomplete="off"
+          onsubmit="App.MaterialsList.generate(event)">
+          <div class="col-md-3">
+            <label class="form-label fw-bold" for="materialsListDate">Date *</label>
+            <input type="date" id="materialsListDate" class="form-control" required>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label fw-bold" for="materialsListContractor">Contractor (Assigned To) *</label>
+            <select id="materialsListContractor" class="form-control" style="width:100%;" required></select>
+          </div>
+          <div class="col-md-3">
+            <button type="submit" id="materialsListShowBtn" class="btn btn-primary fw-bold w-100">Show List</button>
+          </div>
+        </form>
+        <div id="materialsListPreview" class="bg-secondary-subtle rounded p-2" aria-live="polite"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary me-auto" data-bs-dismiss="modal">Close</button>
+        <button type="button" id="materialsListShareBtn" class="btn btn-outline-primary fw-bold"
+          onclick="App.MaterialsList.sharePdf()" disabled>
+          <i class="bi bi-share"></i> Share
+        </button>
+        <button type="button" id="materialsListDownloadBtn" class="btn btn-outline-primary fw-bold"
+          onclick="App.MaterialsList.downloadPdf()" disabled>
+          <i class="bi bi-file-earmark-pdf"></i> Download PDF
+        </button>
+        <button type="button" id="materialsListPrintBtn" class="btn btn-primary fw-bold"
+          onclick="App.MaterialsList.print()" disabled>
+          <i class="bi bi-printer"></i> Print
         </button>
       </div>
     </div>

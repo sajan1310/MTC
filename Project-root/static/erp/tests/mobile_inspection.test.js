@@ -386,7 +386,46 @@ describe('the lot list', () => {
     expect(titles()).toEqual(['LOT-D']);
     MApp.Inspection.filterBy('cleared');
     expect(titles()).toEqual(['LOT-C']);
-    expect(document.querySelectorAll('#inspections-filter-bar [data-insp-filter]')).toHaveLength(6);
+    expect(document.querySelectorAll('#inspections-filter-bar [data-insp-filter]')).toHaveLength(7);
+  });
+
+  // Asked 2026-12-12: one chip with every inspection together. The screen
+  // still opens on "To inspect", the work list.
+  test('"All" shows every lot together, inspected or not, in the server\'s order', async () => {
+    MApp.Api.call = jest.fn(async () => ({
+      success: true,
+      data: [
+        lot(1, 'LOT-A', 'Pending', 'not_started'),
+        lot(2, 'LOT-B', 'Completed', 'cleared', { total: 3, checked: 3 }),
+        lot(3, 'LOT-C', 'In Progress', 'partial', { total: 3, checked: 1 }),
+        lot(4, 'LOT-D', 'Completed', 'not_started')
+      ]
+    }));
+    await MApp.Inspection.open();
+    const titles = () => [...document.querySelectorAll('#inspections-list .mb-card-title')].map(t => t.textContent);
+    const active = () => [...document.querySelectorAll('#inspections-filter-bar .mb-filter-chip.active')].map(c => c.textContent);
+    expect(active()).toEqual(['To inspect']);
+    expect(titles()).toEqual(['LOT-A', 'LOT-C']);
+
+    document.querySelector('#inspections-filter-bar [data-insp-filter="all"]').click();
+    expect(active()).toEqual(['All']);
+    expect(titles()).toEqual(['LOT-A', 'LOT-B', 'LOT-C', 'LOT-D']);
+
+    // A search narrows "All" like any other chip.
+    MApp.Inspection.onSearch('LOT-B');
+    expect(titles()).toEqual(['LOT-B']);
+  });
+
+  test('"All" pages its lots fifty at a time, like every phone list', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => lot(i + 1, `LOT-${String(i + 1).padStart(2, '0')}`, 'Completed', 'cleared',
+      { total: 3, checked: 3 }));
+    MApp.Api.call = jest.fn(async () => ({ success: true, data: many }));
+    await MApp.Inspection.open();
+    MApp.Inspection.filterBy('all');
+    expect(document.querySelectorAll('#inspections-list .mb-card-title')).toHaveLength(50);
+    // (Not clicked here: every earlier test's copy of mobile.js still
+    // listens for that click on the same document.)
+    expect(document.querySelector('#inspections-list .mb-load-more').textContent).toMatch(/Show 10 more\s*\(10 not shown\)/);
   });
 
   // Reported 2026-11-03: lots seemed to disappear and reappear between

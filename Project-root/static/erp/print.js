@@ -297,6 +297,7 @@ App.Print = {
     PRC: 'Process Sheet',
     PRD: 'Production Sheet',
     WO: 'Work Order',
+    MAT: 'Materials List',
     STK: 'Stock Report',
     WHP: 'Warehouse Pool Report',
     LOW: 'Low Stock Report'

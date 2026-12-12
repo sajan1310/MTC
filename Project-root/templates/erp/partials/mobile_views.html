@@ -1237,7 +1237,8 @@
       <input type="search" id="inspections-search" placeholder="Lot, date, process…" aria-label="Search lots to inspect" autocomplete="off">
     </div>
     <div class="mb-filter-chip-row" id="inspections-filter-bar">
-      <button type="button" class="mb-filter-chip active" data-insp-filter="all" onclick="MApp.Inspection.filterBy('all')">To inspect</button>
+      <button type="button" class="mb-filter-chip active" data-insp-filter="todo" onclick="MApp.Inspection.filterBy('todo')">To inspect</button>
+      <button type="button" class="mb-filter-chip" data-insp-filter="all" onclick="MApp.Inspection.filterBy('all')">All</button>
       <button type="button" class="mb-filter-chip" data-insp-filter="needs_review" onclick="MApp.Inspection.filterBy('needs_review')">Needs review</button>
       <button type="button" class="mb-filter-chip" data-insp-filter="partial" onclick="MApp.Inspection.filterBy('partial')">Partially checked</button>
       <button type="button" class="mb-filter-chip" data-insp-filter="complete" onclick="MApp.Inspection.filterBy('complete')">All checked</button>

@@ -17776,7 +17776,9 @@ MApp.Inspection = {
 
   lots: [],
   filtered: [],
-  filter: 'all',
+  // 'todo' is "To inspect", the work list the screen opens on; 'all' is
+  // every lot the server sends, inspected or not; any other is one stage.
+  filter: 'todo',
   searchTerm: '',
   data: null,
   rowIdx: null,
@@ -17805,7 +17807,7 @@ MApp.Inspection = {
     if (searchInput) searchInput.value = '';
     this.searchTerm = '';
     MApp.SearchBox.attach('inspections-search', term => this.onSearch(term));
-    this.filter = 'all';
+    this.filter = 'todo';
     this._paintFilterChips();
     this._watchWidth();
     MApp.Paging.reset('inspection');
@@ -17879,11 +17881,13 @@ MApp.Inspection = {
   // one stays until it is cleared even if Production completes the lot
   // meanwhile -- it used to drop out half-checked, and showed again only
   // under its stage chip. A cancelled lot cannot be inspected (the server
-  // refuses), so it never shows here. Every other chip is one stage;
+  // refuses), so it never shows here. "All" is every lot together, whatever
+  // its stage (asked 2026-12-12). Every other chip is one stage;
   // "Inspected" includes lots completed since.
   _matches(lot) {
     const stage = this._stage(lot.inspection);
-    if (this.filter === 'all') {
+    if (this.filter === 'all') return true;
+    if (this.filter === 'todo') {
       const status = String(lot.status || '').toLowerCase();
       const started = ['in_progress', 'flagged'].includes((lot.inspection || {}).status);
       return stage !== 'cleared' && status !== 'cancelled'
@@ -22675,6 +22679,14 @@ MApp.Handoff = {
       tab: 'vendorMaster',
       why: 'A bulk backfill over the whole PO history.',
       methods: ['syncVendorsFromPOHistory']
+    },
+    {
+      title: 'Materials list',
+      body: 'Everything one contractor\'s lots on one day need, added up per Stock item and per Warehouse Pool item, to print for the store.',
+      where: 'Production → Materials List',
+      tab: 'productionTab',
+      why: 'A page printed on the office printer, beside the day\'s Work Order.',
+      methods: ['getMaterialsList']
     },
     {
       title: 'Company logo',

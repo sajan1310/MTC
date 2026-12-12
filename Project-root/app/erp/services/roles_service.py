@@ -105,6 +105,7 @@ TAB_BY_SERVICE_MODULE = {
     "production_service": "productionTab",
     "lot_reference_service": "productionTab",
     "issue_service": "productionTab",
+    "materials_list_service": "productionTab",
     "inspection_service": "inspectionTab",
     "clients_service": "clientsTab",
     "dispatch_service": "dispatchTab",
