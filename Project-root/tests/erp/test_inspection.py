@@ -656,3 +656,78 @@ def test_inspection_is_its_own_permission(erp_app, role_client):
             mutation=True,
         )
     )
+
+
+# ── The tag on the Production list (2026-12-12) ───────────────────────────
+# Every lot shows where its inspection stands under its status: getProductionData
+# sends each lot's stage() as inspectionStage, '' for a Cancelled lot nobody
+# inspected.
+
+
+def _production_stages(client) -> dict:
+    rows = _ok(_rpc(client, "getProductionData"))["data"]
+    return {r["rowIdx"]: r.get("inspectionStage") for r in rows}
+
+
+def _set_status(app, lot_id, status):
+    with app.app_context():
+        with database.get_conn() as (_conn, cur):
+            cur.execute(
+                "UPDATE erp.production SET status = %s WHERE id = %s", (status, lot_id)
+            )
+
+
+def test_every_lot_in_production_carries_its_inspection_stage(erp_app, erp_client):
+    untouched = _insert_lot(erp_app)
+    completed_untouched = _insert_lot(erp_app, status="Completed")
+    cancelled = _insert_lot(erp_app, status="Cancelled")
+    partly = _insert_lot(erp_app)
+    _tick_first(erp_client, partly)
+    every = _insert_lot(erp_app)
+    _check_all(erp_client, every)
+    flagged = _insert_lot(erp_app)
+    _review(erp_client, flagged, True, "Spokes are 13G, not 12G")
+    cleared = _insert_lot(erp_app)
+    _check_all(erp_client, cleared)
+    assert _ok(_rpc(erp_client, "clearInspection", [cleared], mutation=True))["data"][
+        "cleared"
+    ]
+    cancelled_after = _insert_lot(erp_app)
+    _tick_first(erp_client, cancelled_after)
+    _set_status(erp_app, cancelled_after, "Cancelled")
+
+    stages = _production_stages(erp_client)
+    assert stages[untouched] == "not_started"
+    assert stages[completed_untouched] == "not_started"
+    assert stages[partly] == "partial"
+    assert stages[every] == "complete"
+    assert stages[flagged] == "needs_review"
+    assert stages[cleared] == "cleared"
+    # Nothing to inspect on a cancelled lot, so no tag -- unless it was
+    # inspected before it was cancelled.
+    assert stages[cancelled] == ""
+    assert stages[cancelled_after] == "partial"
+
+
+def test_a_lot_patched_in_place_after_a_save_keeps_its_stage(erp_app, erp_client):
+    from app.erp.services import production_service
+
+    lot_id = _insert_lot(erp_app)
+    _tick_first(erp_client, lot_id)
+    with erp_app.app_context():
+        with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+            _conn,
+            cur,
+        ):
+            row = production_service._fetch_production_record(cur, lot_id)
+    assert row["inspectionStage"] == "partial"
+
+
+def test_the_stage_shows_to_whoever_sees_production_without_inspection(
+    erp_app, erp_client, role_client
+):
+    lot_id = _insert_lot(erp_app)
+    _check_all(erp_client, lot_id)
+
+    production_only, _ = role_client({"productionTab": "viewer"})
+    assert _production_stages(production_only)[lot_id] == "complete"

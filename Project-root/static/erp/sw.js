@@ -621,7 +621,11 @@
 // one header band (no address, no separate Date / Contractor row) and
 // tables fitted to the page, two columns side by side when it is long.
 // print-templates.js and materials-list.js are precached.
-const CACHE_NAME = 'erp-shell-v131';
+// v132: every lot on the Production Log shows where its inspection stands,
+// as a tag under its status (Inspection Pending / partially complete /
+// Needs admin review / Inspected), kept current by Production >
+// Inspections. production.js and inspection.js are precached.
+const CACHE_NAME = 'erp-shell-v132';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

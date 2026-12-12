@@ -1308,6 +1308,42 @@ App.Production = {
     this.updateBulkButtons();
   },
 
+  // Where each lot's inspection stands, as a tag under its status (asked
+  // 2026-12-12). The stage is inspection_service.stage()'s word, which
+  // getProductionData sends as inspectionStage. "All checked" -- every item
+  // ticked, not yet cleared -- reads as partially complete: the inspection
+  // is not done until the lot is cleared. A Cancelled lot that was never
+  // inspected has no stage and no tag. Colours are the Inspections list's.
+  INSPECTION_TAGS: {
+    not_started: { label: 'Inspection Pending', cls: 'bg-secondary-subtle text-secondary-emphasis' },
+    partial: { label: 'Inspection partially complete', cls: 'bg-primary-subtle text-primary-emphasis' },
+    complete: { label: 'Inspection partially complete', cls: 'bg-primary-subtle text-primary-emphasis' },
+    needs_review: { label: 'Needs admin review', cls: 'bg-warning text-dark' },
+    cleared: { label: 'Inspected', cls: 'bg-success' }
+  },
+
+  inspectionTagHtml(p) {
+    const tag = this.INSPECTION_TAGS[p && p.inspectionStage];
+    if (!tag) return '';
+    return `<div class="mt-1"><span class="badge text-wrap ${tag.cls}" data-inspection-stage="${escapeHtml(p.inspectionStage)}">${escapeHtml(tag.label)}</span></div>`;
+  },
+
+  // Production > Inspections hands its freshly loaded lots here (on opening,
+  // Refresh, and closing a lot that changed), so a tick, a review or a
+  // clearance shows on the Production Log without reloading it. Only rows
+  // whose stage moved are redrawn.
+  syncInspectionStages(lots) {
+    (lots || []).forEach(lot => {
+      const stage = lot && lot.inspection && lot.inspection.stage;
+      if (!stage) return;
+      const p = (App.State.globalProduction || []).find(r => String(r.rowIdx) === String(lot.rowIdx));
+      if (!p || p.inspectionStage === stage) return;
+      p.inspectionStage = stage;
+      const tr = document.querySelector(`#productionTableBody tr[data-row-key="${String(p.rowIdx)}"]`);
+      if (tr) tr.outerHTML = this.rowHtml(p, App.State.globalProduction.indexOf(p));
+    });
+  },
+
   // Renders one <tr> for a Production Log record. Shared by renderTable's
   // full rebuild and patchRowInPlace's single-row swap below -- keeping
   // them on one code path means an in-place patch can never drift from
@@ -1338,6 +1374,7 @@ App.Production = {
     <td>${escapeHtml(App.Utils.formatNameCase(p.assignedTo) || '-')}${p.contractorPayable ? `<br><span class="badge bg-light text-dark border">${formatCurrency(p.contractorPayable)}</span>` : ''}${p.extraChargeType ? `<br><span class="badge" style="background-color:#ffc107;color:#000;" title="Extra charge included in Total Payable above">${escapeHtml(p.extraChargeType)}</span>` : ''}</td>
     <td class="text-center">
       <select class="form-select form-select-sm fw-bold border-0 shadow-sm" style="${this.statusSelectStyle(p.status)}" data-row-idx="${idx}" onchange="App.Production.updateStatus(this)" title="Change status directly without opening Edit Lot">${statusOptions}</select>
+      ${this.inspectionTagHtml(p)}
     </td>
     <td>
       ${this.receiveButtonHtml(p, idx)}

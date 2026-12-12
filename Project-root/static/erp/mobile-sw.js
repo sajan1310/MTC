@@ -305,7 +305,10 @@
 // one day, every item added up -- from Production's Download / print, the
 // More tab and search, printing desktop's one-page list. mobile.js,
 // mobile_views.html, mobile_styles.css and print-templates.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v120';
+// v121: every Production card shows where the lot's inspection stands,
+// as a tag under its status, kept current by the Inspections sheet.
+// mobile.js and mobile_styles.css carry it.
+const CACHE_NAME = 'erp-mobile-shell-v121';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

@@ -813,7 +813,28 @@ def _receipt_fields(row, receipts) -> dict:
     }
 
 
-def _row_to_production_record(row, receipts=None, lot_refs=None) -> dict:
+def _inspection_stages(cur, rows) -> dict:
+    """Each lot's inspection stage, by lot id (inspection_service.load_stages).
+    Imported here: inspection_service imports this module."""
+    from . import inspection_service
+
+    return inspection_service.load_stages(cur, rows)
+
+
+def _row_to_production_record(
+    row, receipts=None, lot_refs=None, inspection_stage=None
+) -> dict:
+    """`inspection_stage` is inspection_service.stage()'s word, '' for a
+    Cancelled lot never inspected -- the tag under the lot's status. Left out
+    when it was not worked out (a receipts view): a row patched in place keeps
+    the one it had."""
+    record = _production_record_fields(row, receipts, lot_refs)
+    if inspection_stage is not None:
+        record["inspectionStage"] = inspection_stage
+    return record
+
+
+def _production_record_fields(row, receipts, lot_refs) -> dict:
     return {
         **_receipt_fields(row, receipts),
         "lotRefs": lot_refs or [],
@@ -864,10 +885,14 @@ def get_production_data():
         rows = cur.fetchall()
         receipts_by_lot = lot_receipts.load_receipts(cur)
         refs_by_lot = lot_reference_service.load_lot_refs(cur)
+        stages = _inspection_stages(cur, rows)
 
     records = [
         _row_to_production_record(
-            row, receipts_by_lot.get(row["id"]), refs_by_lot.get(row["id"])
+            row,
+            receipts_by_lot.get(row["id"]),
+            refs_by_lot.get(row["id"]),
+            stages.get(row["id"], ""),
         )
         for row in rows
     ]
@@ -888,7 +913,8 @@ def _fetch_production_record(cur, row_idx):
         return None
     receipts = lot_receipts.load_receipts(cur, [row["id"]]).get(row["id"])
     refs = lot_reference_service.load_lot_refs(cur, [row["id"]]).get(row["id"])
-    return _row_to_production_record(row, receipts, refs)
+    stage = _inspection_stages(cur, [row]).get(row["id"], "")
+    return _row_to_production_record(row, receipts, refs, stage)
 
 
 @rpc_method("getProcessWipData")

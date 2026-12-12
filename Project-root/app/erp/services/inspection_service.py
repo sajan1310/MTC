@@ -733,6 +733,51 @@ def _load_checks(cur, inspection_id) -> dict[str, dict]:
     return {r["item_key"]: r for r in cur.fetchall()}
 
 
+def load_stages(cur, lots) -> dict[int, str]:
+    """Each lot's stage(), by lot id, for the Production list's tag (asked
+    2026-12-12: every lot shows where its inspection stands, under its
+    status).
+
+    `lots` are erp.production rows carrying id, status, custom_components
+    and components_consumed. A lot with no inspection is not_started -- a
+    Cancelled one is '', since there is nothing to inspect on it. Only lots
+    with an inspection are merged against their live sheet, which is what
+    getInspectionLots does for each of them; the rest cost nothing.
+    """
+    lots = list(lots or [])
+    if not lots:
+        return {}
+    cur.execute(
+        "SELECT id, production_id, status, baseline FROM erp.lot_inspections "
+        "WHERE production_id = ANY(%s)",
+        ([lot["id"] for lot in lots],),
+    )
+    inspections = {r["production_id"]: r for r in cur.fetchall()}
+    checks_by_inspection: dict[int, dict[str, dict]] = {}
+    if inspections:
+        cur.execute(
+            "SELECT inspection_id, item_key, result, fingerprint, snapshot "
+            "FROM erp.lot_inspection_checks WHERE inspection_id = ANY(%s) AND result = %s",
+            ([r["id"] for r in inspections.values()], CHECKED),
+        )
+        for r in cur.fetchall():
+            checks_by_inspection.setdefault(r["inspection_id"], {})[r["item_key"]] = r
+
+    stages: dict[int, str] = {}
+    for lot in lots:
+        inspection = inspections.get(lot["id"])
+        if inspection is None:
+            cancelled = _text(lot["status"]).lower() == "cancelled"
+            stages[lot["id"]] = "" if cancelled else STAGE_NOT_STARTED
+            continue
+        rows = sheet_rows(lot["custom_components"], lot["components_consumed"])
+        items, removed = merge_checklist(
+            rows, checks_by_inspection.get(inspection["id"], {}), inspection["baseline"]
+        )
+        stages[lot["id"]] = stage(inspection["status"], summarize(items, removed))
+    return stages
+
+
 def _start_inspection(cur, lot, rows) -> dict:
     """The lot's inspection, created on its first write with today's sheet
     as the baseline. Concurrency-safe: two devices starting at once both end
