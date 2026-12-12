@@ -3462,6 +3462,9 @@ function bindGlobalEvents() {
       case 'issue-page':
         App.Issue.changePage(toNumber(btn.dataset.page, 1));
         break;
+      case 'inspection-page':
+        if (typeof App.Inspection !== 'undefined') App.Inspection.changePage(toNumber(btn.dataset.page, 1));
+        break;
       case 'client-page':
         App.Client.changeClientsPage(toNumber(btn.dataset.page, 1));
         break;

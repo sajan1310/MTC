@@ -41,6 +41,7 @@ function mount() {
   document.body.innerHTML = `
     <table><tbody id="inspectionsTableBody"></tbody></table>
     <div id="inspectionsEmptyState" style="display:none;"><p id="inspectionsEmptyText"></p></div>
+    <div id="inspectionsPagination"></div>
     <div id="inspectionDetailModal">
       <h5 id="inspectionDetailTitle"></h5>
       <div id="inspectionDetailBody"></div>
@@ -195,6 +196,48 @@ describe('the review list', () => {
     expect(tbody.querySelector('img')).toBeNull();
     expect(window.__xss).toBeUndefined();
     expect(tbody.textContent).toContain('onerror');
+  });
+
+  // Asked 2026-12-12: the list in pages, as every other desktop list is.
+  test('the list comes in pages; a filter or search starts again at page 1, a reload stays put', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => lot(i + 1, `LOT-${String(i + 1).padStart(2, '0')}`,
+      i % 2 ? 'cleared' : 'not_started'));
+    stubApi({ lots: many });
+    await App.Inspection.load();
+
+    const lots = () => [...document.querySelectorAll('#inspectionsTableBody strong')].map(s => s.textContent);
+    const pager = () => document.getElementById('inspectionsPagination');
+    expect(lots()).toHaveLength(15);
+    expect(lots()[0]).toBe('LOT-01');
+    expect(pager().textContent).toContain('Showing 1–15 of 40 Inspections');
+    // Each page number is a button the page-wide click handler (core.js)
+    // sends to App.Inspection.changePage.
+    expect([...pager().querySelectorAll('[data-action="inspection-page"]')].map(b => b.dataset.page))
+      .toEqual(['0', '1', '2', '3', '2']);
+
+    App.Inspection.changePage(3);
+    expect(lots()).toEqual(many.slice(30).map(l => l.lotNumber));
+    expect(pager().textContent).toContain('Showing 31–40 of 40 Inspections');
+
+    // Closing a ticked lot reloads the list: it stays on the page it was on.
+    await App.Inspection.load();
+    expect(lots()[0]).toBe('LOT-31');
+
+    // A page past the end, as a shorter reload leaves it, shows the last one.
+    stubApi({ lots: many.slice(0, 20) });
+    await App.Inspection.load();
+    expect(lots()[0]).toBe('LOT-16');
+
+    App.Inspection.setFilter('cleared');
+    expect(lots()[0]).toBe('LOT-02');
+    expect(pager().textContent).toContain('Showing 1–10 of 10 Inspections');
+    App.Inspection.changePage(2);
+    App.Inspection.onSearch('LOT-1');
+    expect(lots()).toEqual(['LOT-10', 'LOT-12', 'LOT-14', 'LOT-16', 'LOT-18']);
+
+    // Nothing to show: no pages either.
+    App.Inspection.onSearch('nothing like this');
+    expect(pager().textContent).toBe('');
   });
 
   test('the list offers Inspect on open lots and View on cleared ones', async () => {

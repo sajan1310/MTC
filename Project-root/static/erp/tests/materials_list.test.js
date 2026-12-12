@@ -1,0 +1,218 @@
+/**
+ * Production > Materials List on desktop (App.MaterialsList,
+ * materials-list.js), asked 2026-12-12.
+ *
+ * Pick a date and a contractor; the server adds up everything that
+ * contractor's lots on that day need (materials_list_service, tested in
+ * tests/erp/test_materials_list.py). This screen asks for the list, lays it
+ * out -- the day's lots, then one table of Stock items and one of Warehouse
+ * Pool items -- and prints it, saves it as a PDF or shares it.
+ *
+ * Mounted from the real production.html partial, with api.js, core.js and
+ * print.js loaded the way issue_documents.test.js loads them.
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+const PARTIAL = fs.readFileSync(
+  path.join(__dirname, '..', '..', '..', 'templates', 'erp', 'partials', 'production.html'), 'utf8');
+
+const PAYLOAD = '<img src=x onerror="window.__xss=1">';
+
+function loadDesktop() {
+  // eslint-disable-next-line no-eval
+  eval([
+    read('api.js').replace(/^const Api = /m, 'global.Api = '),
+    'global.escapeHtml = escapeHtml;',
+    'global.toNumber = toNumber;',
+    'global.formatQty = formatQty;',
+    'global.todayIso = todayIso;'
+  ].join('\n'));
+  // eslint-disable-next-line no-eval
+  eval([
+    read('core.js').replace(/^const App = /m, 'global.App = '),
+    'global.safeModalShow = safeModalShow;',
+    'global.safeModalHide = safeModalHide;'
+  ].join('\n'));
+  // eslint-disable-next-line no-eval
+  eval(read('print.js'));
+  // eslint-disable-next-line no-eval
+  eval(read('materials-list.js'));
+}
+
+const LIST = {
+  date: '2031-03-14',
+  dateDisplay: '14/03/2031',
+  contractor: 'Ramesh Kumar',
+  lots: [
+    { rowIdx: 1, lotNumber: 'LOT-PNT-0041', processName: 'Powder Coating', outputItemName: '20 inch Frame', qty: 60, status: 'Pending' },
+    { rowIdx: 2, lotNumber: 'LOT-PNT-0042', processName: 'Powder Coating', outputItemName: '16 inch Frame', qty: 40, status: 'In Progress' }
+  ],
+  stock: [
+    { itemName: 'Primer', size: '', color: '', narration: 'Grey', qty: 12.5, unit: 'Ltr', lots: ['LOT-PNT-0041'] },
+    { itemName: PAYLOAD, size: '', color: '', narration: '', qty: 3, unit: 'Pcs', lots: ['LOT-PNT-0042'] }
+  ],
+  pool: [
+    { itemName: 'Raw Frame', size: '20 inch', color: '', narration: '', qty: 60, unit: '', lots: ['LOT-PNT-0041'] },
+    { itemName: 'Mudguard', size: '', color: 'Red', narration: '', qty: 40, unit: '', lots: ['LOT-PNT-0042'] }
+  ],
+  other: []
+};
+
+let calls;
+let toasts;
+let requests;
+
+function stub(reply) {
+  calls = [];
+  Api.callFresh = jest.fn(async (...args) => {
+    calls.push(args);
+    return typeof reply === 'function' ? reply(...args) : reply;
+  });
+}
+
+const preview = () => document.getElementById('materialsListPreview');
+const button = id => document.getElementById(id);
+const tableAfter = heading => {
+  const head = [...preview().querySelectorAll('div')].find(d => d.textContent.trim().startsWith(heading) && d.children.length <= 1);
+  return head && head.parentElement.querySelector('table');
+};
+const headers = table => [...table.querySelectorAll('th')].map(th => th.textContent.trim());
+const cells = table => [...table.querySelectorAll('tbody tr')].map(tr => [...tr.children].map(td => td.textContent.trim()));
+
+async function show(contractor = 'Ramesh Kumar', date = '2031-03-14') {
+  await App.MaterialsList.open();
+  document.getElementById('materialsListDate').value = date;
+  document.getElementById('materialsListContractor').value = contractor;
+  await App.MaterialsList.generate();
+}
+
+beforeEach(() => {
+  jest.resetModules();
+  delete window.__xss;
+  // The shared print container is print.html's.
+  document.body.innerHTML = `${PARTIAL}<div id="print-bulk-container"><div id="print-bulk-body"></div></div>`;
+  loadDesktop();
+  App.State.globalContractors = [{ contractorName: 'Ramesh Kumar' }, { contractorName: 'anil' }];
+  App.State.globalProduction = [{ assignedTo: 'RAMESH KUMAR' }, { assignedTo: 'Suresh (temp)' }];
+  toasts = [];
+  App.Utils.showToast = (msg, isError) => toasts.push({ msg, isError: !!isError });
+  requests = [];
+  global.fetch = jest.fn(async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, blob: async () => new Blob(['%PDF-']) };
+  });
+  App.Print.saveBlob = jest.fn();
+});
+
+test('the button is on the Production Log, beside Download Work Order', () => {
+  const btn = [...document.querySelectorAll('#productionLogSubTab button')].find(b => b.textContent.includes('Materials List'));
+  expect(btn).toBeTruthy();
+  expect(btn.getAttribute('onclick')).toBe('App.MaterialsList.open()');
+  expect(btn.previousElementSibling.textContent).toContain('Download Work Order');
+});
+
+test("it opens on today's date, with every contractor once, and nothing to print yet", async () => {
+  stub({ success: true, data: LIST });
+  await App.MaterialsList.open();
+
+  expect(document.getElementById('materialsListDate').value).toBe(todayIso());
+  const names = [...document.querySelectorAll('#materialsListContractor option')].map(o => o.value).filter(Boolean);
+  // Contractors, and a lot's own contractor who is not one; the same name in
+  // another case only once.
+  expect(names).toEqual(['anil', 'Ramesh Kumar', 'Suresh (temp)']);
+  ['materialsListPrintBtn', 'materialsListDownloadBtn', 'materialsListShareBtn'].forEach(id => {
+    expect(button(id).disabled).toBe(true);
+  });
+  expect(calls).toEqual([]);
+});
+
+test('Show List asks the server for that day and contractor, and lays out the lots and both kinds of item', async () => {
+  stub({ success: true, data: LIST });
+  await show();
+
+  expect(calls).toEqual([['getMaterialsList', '2031-03-14', 'Ramesh Kumar']]);
+  const text = preview().textContent;
+  expect(text).toContain('Materials List');
+  expect(text).toContain('14/03/2031');
+  expect(text).toContain('Ramesh kumar');
+
+  const lots = preview().querySelector('table');
+  expect(cells(lots).map(r => r[0])).toEqual(['LOT-PNT-0041', 'LOT-PNT-0042']);
+
+  // Columns nobody fills are left out: no Stock line has a size.
+  const stock = tableAfter('Stock Items');
+  expect(headers(stock)).toEqual(['#', 'Item', 'Specification', 'Qty', 'Unit']);
+  expect(cells(stock)[0]).toEqual(['1', 'Primer', 'Grey', '12.5', 'Ltr']);
+  const pool = tableAfter('Warehouse Pool Items');
+  expect(headers(pool)).toEqual(['#', 'Item', 'Size', 'Colour', 'Qty']);
+  expect(cells(pool)).toEqual([['1', 'Raw Frame', '20 inch', '', '60'], ['2', 'Mudguard', '', 'Red', '40']]);
+  expect(text).not.toContain('Other Items');
+
+  // Names are text, never markup.
+  expect(preview().querySelector('img')).toBeNull();
+  expect(window.__xss).toBeUndefined();
+
+  ['materialsListPrintBtn', 'materialsListDownloadBtn', 'materialsListShareBtn'].forEach(id => {
+    expect(button(id).disabled).toBe(false);
+  });
+});
+
+test('rows nobody knows are listed under Other Items, and an empty kind says None', async () => {
+  stub({ success: true, data: { ...LIST, pool: [], other: [{ itemName: 'Sticker', size: '', color: '', narration: '', qty: 2, unit: '' }] } });
+  await show();
+
+  expect(tableAfter('Warehouse Pool Items')).toBeNull();
+  expect(preview().textContent).toMatch(/Warehouse Pool Items\s*\(0\)\s*None\./);
+  // No line has a unit, so there is no Unit column.
+  expect(cells(tableAfter('Other Items'))).toEqual([['1', 'Sticker', '2']]);
+  expect(preview().textContent).toContain('neither in Items Master nor in the Warehouse Pool');
+});
+
+test('a day with no lots says so, and offers nothing to print', async () => {
+  stub({ success: true, data: { ...LIST, lots: [], stock: [], pool: [] } });
+  await show();
+
+  expect(preview().textContent).toContain('No production lots for Ramesh kumar on 14/03/2031');
+  expect(button('materialsListPrintBtn').disabled).toBe(true);
+});
+
+test('both a date and a contractor are needed before anything is asked', async () => {
+  stub({ success: true, data: LIST });
+  await show('');
+  expect(calls).toEqual([]);
+  expect(toasts).toEqual([{ msg: 'Pick both a Date and a Contractor.', isError: true }]);
+});
+
+test('a refusal is said, and leaves nothing to print', async () => {
+  stub({ success: false, message: 'Pick the date of the production lots.' });
+  await show();
+  expect(toasts).toEqual([{ msg: 'Pick the date of the production lots.', isError: true }]);
+  expect(button('materialsListDownloadBtn').disabled).toBe(true);
+});
+
+test('Download PDF sends the page shown, named for the contractor and the day', async () => {
+  stub({ success: true, data: LIST });
+  await show();
+  await App.MaterialsList.downloadPdf();
+
+  expect(requests).toHaveLength(1);
+  expect(requests[0].url).toBe('/erp/render-pdf');
+  expect(requests[0].body.filename).toBe('MAT_RameshKumar_310314.pdf');
+  expect(requests[0].body.html).toContain('Warehouse Pool Items');
+  expect(App.Print.saveBlob).toHaveBeenCalledWith(expect.anything(), 'MAT_RameshKumar_310314.pdf');
+});
+
+test('Print lays the same page into the print container', async () => {
+  stub({ success: true, data: LIST });
+  await show();
+  const trigger = jest.spyOn(App.Print, 'trigger').mockImplementation(() => {});
+  App.MaterialsList.print();
+
+  expect(trigger).toHaveBeenCalledWith('print-bulk-container', 'MAT_RameshKumar_310314', {});
+  expect(document.getElementById('print-bulk-body').innerHTML).toContain('Stock Items');
+});

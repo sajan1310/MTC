@@ -612,7 +612,12 @@
 // form (previewProcessColorAxes), so it appears on a new process and after
 // an edit adds a Pool row, whenever a save would ask for it. process.js is
 // precached.
-const CACHE_NAME = 'erp-shell-v129';
+// v130: Production > Inspections comes in pages, and Production has a
+// Materials List: a date and a contractor give everything that day's lots
+// need, added up per Stock and per Warehouse Pool item, to print, save or
+// share. materials-list.js is new and precached; inspection.js, core.js and
+// print.js are precached.
+const CACHE_NAME = 'erp-shell-v130';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',
@@ -632,6 +637,7 @@ const PRECACHE_URLS = [
   '/static/erp/bom.js',
   '/static/erp/contractor.js',
   '/static/erp/inspection.js',
+  '/static/erp/materials-list.js',
   '/static/erp/production.js',
   '/static/erp/lot-reference.js',
   '/static/erp/issue.js',

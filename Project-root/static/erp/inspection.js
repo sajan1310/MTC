@@ -42,6 +42,11 @@ App.Inspection = {
   _lots: [],
   _filter: 'all',
   _search: '',
+  // The list in pages, as every other desktop list is (asked 2026-12-12).
+  // A search or filter starts again at page 1; a reload -- Refresh, or
+  // closing a lot that was ticked -- stays on the page it was on.
+  _page: 1,
+  ROWS_PER_PAGE: 15,
   _current: null,
   _seq: 0,
   _saving: new Set(),
@@ -75,11 +80,18 @@ App.Inspection = {
 
   setFilter(value) {
     this._filter = value || 'all';
+    this._page = 1;
     this.render();
   },
 
   onSearch(value) {
     this._search = String(value || '').trim().toLowerCase();
+    this._page = 1;
+    this.render();
+  },
+
+  changePage(page) {
+    this._page = page;
     this.render();
   },
 
@@ -125,6 +137,9 @@ App.Inspection = {
     const empty = document.getElementById('inspectionsEmptyState');
     if (!tbody) return;
     const rows = this._visible();
+    const perPage = this.ROWS_PER_PAGE;
+    this._page = App.Utils.clampPage(this._page, rows.length, perPage);
+    App.Utils.renderPagination('inspectionsPagination', rows.length, this._page, perPage, 'inspection-page', 'Inspections');
     if (!rows.length) {
       tbody.innerHTML = '';
       const text = document.getElementById('inspectionsEmptyText');
@@ -134,7 +149,8 @@ App.Inspection = {
     }
     if (empty) empty.style.display = 'none';
 
-    tbody.innerHTML = rows.map(lot => {
+    const start = (this._page - 1) * perPage;
+    tbody.innerHTML = rows.slice(start, start + perPage).map(lot => {
       const insp = lot.inspection || {};
       const s = insp.summary || {};
       const recheck = (s.revised || 0) + (s.added || 0);

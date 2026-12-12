@@ -1,0 +1,318 @@
+"""The materials list (asked 2026-12-12): everything one contractor's lots on
+one day need, added up into one line per distinct Stock item and one per
+distinct Warehouse Pool item, for the store to print. getMaterialsList reads
+each lot's live Production Sheet and moves nothing.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date
+
+import psycopg2.extras
+import pytest
+
+import database
+from app.erp.services import roles_service
+
+DAY = date(2031, 3, 14)
+
+
+def _rpc(client, method, args=None, mutation=False):
+    headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
+    return client.post(
+        f"/api/erp/rpc/{method}", json={"args": args or []}, headers=headers
+    )
+
+
+def _ok(resp) -> dict:
+    body = resp.get_json()
+    assert body["success"] is True, body["message"]
+    return body
+
+
+def _item(client, name, size="", base_unit="Pcs"):
+    _ok(
+        _rpc(
+            client,
+            "saveItem",
+            [{"itemName": name, "itemSize": size, "itemBaseUnit": base_unit}],
+            mutation=True,
+        )
+    )
+
+
+def _lot(app, contractor, components, *, day=DAY, status="Pending", custom=None):
+    with app.app_context():
+        with database.get_conn() as (_conn, cur):
+            cur.execute(
+                """
+                INSERT INTO erp.production (production_date, qty, assigned_to, status, process_id,
+                                            lot_number, output_item_name, components_consumed,
+                                            custom_components)
+                VALUES (%s, 10, %s, %s, 'PRC-MAT', %s, 'Painted Frame', %s, %s)
+                RETURNING lot_number
+                """,
+                (
+                    day,
+                    contractor,
+                    status,
+                    f"LOT-MAT-{uuid.uuid4().hex[:8].upper()}",
+                    psycopg2.extras.Json(components),
+                    psycopg2.extras.Json(custom or []),
+                ),
+            )
+            return cur.fetchone()[0]
+
+
+def _component(name, qty, size="", source="ITEM", color_group="COMMON", **extra):
+    return {
+        "itemName": name,
+        "size": size,
+        "qty": qty,
+        "unit": extra.pop("unit", ""),
+        "sourceType": source,
+        "colorGroup": color_group,
+        **extra,
+    }
+
+
+def _list(client, contractor, day=DAY) -> dict:
+    return _ok(_rpc(client, "getMaterialsList", [day.isoformat(), contractor]))["data"]
+
+
+def _lines(section) -> dict:
+    return {
+        (x["itemName"], x["size"], x["color"], x["narration"]): (x["qty"], x["unit"])
+        for x in section
+    }
+
+
+@pytest.fixture
+def names():
+    tag = uuid.uuid4().hex[:6]
+    return {
+        "contractor": f"Contractor {tag}",
+        "seat": f"Seat-{tag}",
+        "spoke": f"Spoke-{tag}",
+        "frame": f"Painted Frame {tag}",
+        "odd": f"Sticker-{tag}",
+    }
+
+
+def test_the_days_lots_for_the_contractor_are_added_up(erp_app, erp_client, names):
+    n = names
+    _item(erp_client, n["seat"], "20 inch")
+    first = _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(n["seat"], 10, "20 inch", unit="Pcs"),
+            _component(n["frame"], 6, source="POOL", color_group="Red"),
+            _component(n["frame"], 4, source="POOL", color_group="Blue"),
+        ],
+    )
+    # The same contractor typed differently is the same contractor.
+    second = _lot(
+        erp_app,
+        f"  {n['contractor'].upper()} ",
+        [
+            _component(n["seat"], 5, "20 inch", unit="Pcs"),
+            _component(n["frame"], 3, source="POOL", color_group="Red"),
+            # Draws on any colour: a line of its own, with no colour.
+            _component(n["frame"], 2, source="POOL", color_group="COMMON"),
+        ],
+        status="In Progress",
+    )
+    # Not that day's, not that contractor's, cancelled: none of them count.
+    _lot(
+        erp_app,
+        n["contractor"],
+        [_component(n["seat"], 100, "20 inch")],
+        day=date(2031, 3, 15),
+    )
+    _lot(erp_app, f"{n['contractor']} Two", [_component(n["seat"], 100, "20 inch")])
+    _lot(
+        erp_app,
+        n["contractor"],
+        [_component(n["seat"], 100, "20 inch")],
+        status="Cancelled",
+    )
+
+    data = _list(erp_client, n["contractor"])
+
+    assert [lot["lotNumber"] for lot in data["lots"]] == [first, second]
+    assert data["date"] == "2031-03-14"
+    assert _lines(data["stock"]) == {(n["seat"], "20 inch", "", ""): (15, "Pcs")}
+    # A pool item Items Master does not have shows no unit, as on the
+    # Production Sheet.
+    assert _lines(data["pool"]) == {
+        (n["frame"], "", "", ""): (2, ""),
+        (n["frame"], "", "Blue", ""): (4, ""),
+        (n["frame"], "", "Red", ""): (9, ""),
+    }
+    assert data["other"] == []
+    seat_line = data["stock"][0]
+    assert seat_line["lots"] == [first, second]
+
+
+def test_a_pool_row_lists_under_the_bucket_it_draws_on(erp_app, erp_client, names):
+    """A Blue mudguard fitted to a Purple lot draws on Blue (poolColor)."""
+    n = names
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(
+                n["frame"], 5, source="POOL", color_group="Purple", poolColor="Blue"
+            )
+        ],
+    )
+    assert _lines(_list(erp_client, n["contractor"])["pool"]) == {
+        (n["frame"], "", "Blue", ""): (5, "")
+    }
+
+
+def test_a_saved_sheet_is_what_the_lot_needs(erp_app, erp_client, names):
+    """The sheet the contractor is handed: its rows replace the recorded
+    ones. A row the sheet added on its own is an Items Master item if Items
+    Master has it, else a pool item if the pool knows it, else "other"."""
+    n = names
+    _item(erp_client, n["seat"], "20 inch")
+    _item(erp_client, n["spoke"])
+    with erp_app.app_context():
+        with database.get_conn() as (_conn, cur):
+            cur.execute(
+                "INSERT INTO erp.warehouse_pool "
+                "(output_item_name, process_id, produced_qty, consumed_qty, available_qty, color) "
+                "VALUES (%s, 'PRC-MAT', 1, 0, 1, 'Red')",
+                (n["frame"],),
+            )
+    _lot(
+        erp_app,
+        n["contractor"],
+        [_component(n["seat"], 10, "20 inch", unit="Pcs")],
+        custom=[
+            {
+                "itemName": n["seat"],
+                "size": "20 inch",
+                "colorGroup": "COMMON",
+                "requiredQty": 12,
+            },
+            {
+                "itemName": n["spoke"],
+                "size": "",
+                "colorGroup": "COMMON",
+                "requiredQty": 36,
+            },
+            {
+                "itemName": n["frame"],
+                "size": "",
+                "colorGroup": "Red",
+                "requiredQty": 10,
+            },
+            {
+                "itemName": n["odd"],
+                "size": "",
+                "colorGroup": "COMMON",
+                "requiredQty": 3,
+            },
+        ],
+    )
+
+    data = _list(erp_client, n["contractor"])
+
+    assert _lines(data["stock"]) == {
+        (n["seat"], "20 inch", "", ""): (12, "Pcs"),
+        (n["spoke"], "", "", ""): (36, "Pcs"),
+    }
+    assert _lines(data["pool"]) == {(n["frame"], "", "Red", ""): (10, "")}
+    assert _lines(data["other"]) == {(n["odd"], "", "", ""): (3, "")}
+
+
+def test_rows_in_other_units_are_added_in_the_base_unit(erp_app, erp_client, names):
+    n = names
+    tag = uuid.uuid4().hex[:6]
+    dozen, kilo = f"Dozen-{tag}", f"Kilo-{tag}"
+    for unit, family, factor in ((dozen, "Count", 12), (kilo, "Weight", 1000)):
+        _ok(
+            _rpc(
+                erp_client,
+                "saveUnit",
+                [{"unitName": unit, "family": family, "factorToBase": factor}],
+                mutation=True,
+            )
+        )
+    _item(erp_client, n["seat"])
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(n["seat"], 2, unit=dozen),  # 24 Pcs
+            _component(n["seat"], 6, unit="Pcs"),
+            # Weight to a count needs a weight per piece, which this item has
+            # not got: it stays in its own unit rather than being added.
+            _component(n["seat"], 1.5, unit=kilo),
+        ],
+    )
+    assert sorted(
+        (x["qty"], x["unit"]) for x in _list(erp_client, n["contractor"])["stock"]
+    ) == [(1.5, kilo), (30, "Pcs")]
+
+
+def test_a_different_specification_is_a_different_line(erp_app, erp_client, names):
+    n = names
+    _item(erp_client, n["spoke"], "26 inch")
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(n["spoke"], 36, "26 inch", narration="Zinc"),
+            _component(n["spoke"], 36, "26 inch", narration="Chrome"),
+            _component(n["spoke"], 36, "26 inch", narration="zinc"),
+        ],
+    )
+    stock = _list(erp_client, n["contractor"])["stock"]
+    assert [(x["narration"], x["qty"]) for x in stock] == [("Chrome", 36), ("Zinc", 72)]
+
+
+def test_lines_sort_by_item_then_size_as_numbers(erp_app, erp_client, names):
+    n = names
+    for size in ("8 inch", "20 inch", "12 inch"):
+        _item(erp_client, n["seat"], size)
+    _lot(
+        erp_app,
+        n["contractor"],
+        [_component(n["seat"], 1, size) for size in ("20 inch", "8 inch", "12 inch")],
+    )
+    assert [x["size"] for x in _list(erp_client, n["contractor"])["stock"]] == [
+        "8 inch",
+        "12 inch",
+        "20 inch",
+    ]
+
+
+def test_no_lots_is_an_empty_list_not_an_error(erp_client, names):
+    data = _list(erp_client, names["contractor"])
+    assert data["lots"] == [] and data["stock"] == [] and data["pool"] == []
+    assert data["contractor"] == names["contractor"]
+
+
+@pytest.mark.parametrize(
+    "args, message",
+    [
+        (["", "Someone"], "date"),
+        (["2031-02-30", "Someone"], "date"),
+        (["2031-03-14", " "], "contractor"),
+    ],
+)
+def test_a_date_and_a_contractor_are_needed(erp_client, args, message):
+    body = _rpc(erp_client, "getMaterialsList", args).get_json()
+    assert body["success"] is False
+    assert message in body["message"].lower()
+
+
+def test_it_belongs_to_the_production_page():
+    assert (
+        roles_service.TAB_BY_SERVICE_MODULE["materials_list_service"] == "productionTab"
+    )
