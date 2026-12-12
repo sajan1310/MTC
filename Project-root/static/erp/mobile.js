@@ -6670,23 +6670,22 @@ MApp.Production = {
   // pending filter are how a job is narrowed. A specific handful of lots
   // instead: long-press to select them and use Sheets on the selection
   // bar (SELECT.documents above).
+  //
+  // The Materials List is the third: a contractor's day, added up for the
+  // store. It picks its own lots (a date and a contractor), so it is
+  // offered whatever the list is showing.
   async printMenu() {
     const lots = this.filtered || [];
-    if (lots.length === 0) {
-      MApp.Toast.error('No lots to print.');
-      return;
-    }
     const n = lots.length;
-    const picked = await MApp.Picker.open({
-      title: 'Production',
-      searchable: false,
-      items: [
-        { value: 'log', label: 'Production log', sublabel: `${n} lot${n === 1 ? '' : 's'}, one row each` },
-        { value: 'sheets', label: 'Production sheets', sublabel: `${n} sheet${n === 1 ? '' : 's'}, one page each` }
-      ]
-    });
+    const items = n === 0 ? [] : [
+      { value: 'log', label: 'Production log', sublabel: `${n} lot${n === 1 ? '' : 's'}, one row each` },
+      { value: 'sheets', label: 'Production sheets', sublabel: `${n} sheet${n === 1 ? '' : 's'}, one page each` }
+    ];
+    items.push({ value: 'materials', label: 'Materials list', sublabel: 'A contractor\'s lots on one day, every item added up' });
+    const picked = await MApp.Picker.open({ title: 'Production', searchable: false, items });
     if (!picked) return;
-    if (picked.value === 'log') this.printReport();
+    if (picked.value === 'materials') MApp.MaterialsList.open();
+    else if (picked.value === 'log') this.printReport();
     else MApp.ProductionSheet.printSheets(lots);
   },
 
@@ -12932,6 +12931,221 @@ MApp.PhotoViewer = {
 };
 
 // ================================================================
+// MATERIALS LIST — everything one contractor's lots on one day need,
+// added up: one line per Stock item and one per Warehouse Pool item, to
+// print, save or share for the store (asked 2026-12-12; desktop's
+// Production > Materials List, App.MaterialsList). The server adds it up
+// from each lot's live Production Sheet (getMaterialsList); this sheet
+// asks for it, shows it, and prints the page desktop prints --
+// PrintTemplates.materialsList, fitted to one A4 page. Nothing here moves
+// stock.
+//
+// The list loads as soon as it has both a date and a contractor, and again
+// whenever either changes. Fresh every time: a lot edited a moment ago has
+// to be in it.
+// ================================================================
+MApp.MaterialsList = {
+  SHEET: 'sheet-materials-list',
+  contractor: '',
+  data: null,
+  _seq: 0,
+  _contractors: [],
+  _built: null,
+
+  async open() {
+    const dateEl = document.getElementById('materials-list-date');
+    if (dateEl && !dateEl.value) dateEl.value = MApp.Util.todayInputValue();
+    if (dateEl && !dateEl._wired) {
+      dateEl._wired = true;
+      dateEl.addEventListener('change', () => this.load());
+    }
+    this._paintContractor();
+    this.render();
+    MApp.Sheet.open(this.SHEET);
+    if (this.contractor) this.load();
+    // Best-effort: without it the picker still offers everyone the loaded
+    // lots are assigned to.
+    try {
+      const res = await MApp.Api.call('getContractorsData');
+      if (res && res.success) this._contractors = res.data || [];
+    } catch {
+      // The lots' own names still fill the picker.
+    }
+  },
+
+  close() {
+    MApp.Sheet.close(this.SHEET);
+  },
+
+  _date() {
+    return (document.getElementById('materials-list-date') || {}).value || '';
+  },
+
+  // Everyone in Contractors and everyone a loaded lot is assigned to, once
+  // each whatever the case. Those with lots on the chosen day come first,
+  // saying how many, so the right name is usually at the top.
+  _pickerItems() {
+    const byKey = new Map();
+    const add = name => {
+      const text = String(name || '').trim();
+      if (text && !byKey.has(text.toLowerCase())) byKey.set(text.toLowerCase(), { name: text, lots: 0 });
+    };
+    (this._contractors || []).forEach(c => add(c.contractorName));
+    const day = this._date();
+    const lots = (MApp.Production && MApp.Production.lots) || [];
+    lots.forEach(l => {
+      add(l.assignedTo);
+      const status = String(l.status || '').trim().toLowerCase();
+      if (day && status !== 'cancelled' && dateToInputValue(l.dateRaw, l.date) === day) {
+        const hit = byKey.get(String(l.assignedTo || '').trim().toLowerCase());
+        if (hit) hit.lots += 1;
+      }
+    });
+    return [...byKey.values()]
+      .sort((a, b) => (b.lots > 0) - (a.lots > 0) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+      .map(c => ({
+        value: c.name,
+        label: MApp.Util.formatNameCase(c.name),
+        sublabel: c.lots ? `${c.lots} lot${c.lots === 1 ? '' : 's'} on this date` : ''
+      }));
+  },
+
+  async pickContractor() {
+    const picked = await MApp.Picker.open({
+      title: 'Contractor', items: this._pickerItems(), selectedValue: this.contractor, allowCustom: true
+    });
+    if (!picked) return;
+    this.contractor = String(picked.value || '').trim();
+    this._paintContractor();
+    this.load();
+  },
+
+  _paintContractor() {
+    const el = document.getElementById('materials-list-contractor');
+    if (!el) return;
+    el.textContent = this.contractor ? MApp.Util.formatNameCase(this.contractor) : 'Choose a contractor...';
+    el.classList.toggle('mb-placeholder', !this.contractor);
+  },
+
+  async load() {
+    const date = this._date();
+    const contractor = this.contractor;
+    const seq = ++this._seq;
+    this.data = null;
+    if (!date || !contractor) { this.render(); return; }
+    this.render('Adding up the materials…');
+    try {
+      const res = await Api.callFresh('getMaterialsList', date, contractor);
+      if (seq !== this._seq) return;
+      if (!res || !res.success) {
+        this.render();
+        MApp.Toast.error((res && res.message) || 'Could not make the materials list.');
+        return;
+      }
+      this.data = res.data;
+      this.render();
+    } catch (err) {
+      if (seq !== this._seq) return;
+      this.render();
+      MApp.Toast.error((err && err.message) || 'Could not make the materials list.');
+    }
+  },
+
+  _hasLots() {
+    return !!(this.data && (this.data.lots || []).length);
+  },
+
+  // On screen it is a list, not the printed page: a page shrunk to a phone's
+  // width is unreadable, and a list is not.
+  render(waiting) {
+    const body = document.getElementById('materials-list-body');
+    const btn = document.getElementById('materials-list-print-btn');
+    if (btn) btn.disabled = !this._hasLots();
+    if (!body) return;
+    const e = MApp.Util.escapeHtml;
+    const d = this.data;
+    if (waiting) {
+      body.innerHTML = `<div class="mb-card"><div class="mb-card-sub">${e(waiting)}</div></div>`;
+      return;
+    }
+    if (!d) {
+      MApp.Util.renderEmpty(body, { title: 'Pick a date and a contractor', body: 'The list adds up everything that contractor\'s lots on that day need.' });
+      return;
+    }
+    if (!this._hasLots()) {
+      MApp.Util.renderEmpty(body, {
+        title: 'No lots',
+        body: `No production lots for ${MApp.Util.formatNameCase(d.contractor)} on ${d.dateDisplay || d.date}. Cancelled lots are left out.`
+      });
+      return;
+    }
+    const qty = l => e(MApp.Util.formatQty(l.qty)) + (l.unit ? ' ' + e(l.unit) : '');
+    const rows = (lines, details) => lines.map(l => `
+      <div class="mb-matlist-row">
+        <div class="mb-matlist-name">${e(l.itemName)}${details(l) ? `<div class="mb-card-sub">${e(details(l))}</div>` : ''}</div>
+        <div class="mb-matlist-qty">${qty(l)}</div>
+      </div>`).join('');
+    const section = (title, lines, details, note) => `
+      <div class="mapp-section-label mb-mt-4">${e(title)} (${lines.length})</div>
+      <div class="mb-card">
+        ${note ? `<div class="mb-card-sub" style="margin:0 0 var(--mb-sp-2);">${e(note)}</div>` : ''}
+        ${lines.length ? rows(lines, details) : '<div class="mb-card-sub">None.</div>'}
+      </div>`;
+    const join = (...parts) => parts.map(p => String(p || '').trim()).filter(Boolean).join(' · ');
+    const lotRows = (d.lots || []).map(l => `
+      <div class="mb-matlist-row">
+        <div class="mb-matlist-name">${e(l.lotNumber)}<div class="mb-card-sub">${e(join(l.outputItemName, l.processName, l.status))}</div></div>
+        <div class="mb-matlist-qty">${e(MApp.Util.formatQty(l.qty))}</div>
+      </div>`).join('');
+    body.innerHTML = `
+      <div class="mapp-section-label mb-mt-4">Lots (${d.lots.length})</div>
+      <div class="mb-card">${lotRows}</div>
+      ${section('Stock Items', d.stock || [], l => join(l.size, l.narration))}
+      ${section('Warehouse Pool Items', d.pool || [], l => join(l.size, l.color, l.narration))}
+      ${(d.other || []).length ? section('Other Items', d.other, l => join(l.size, l.narration),
+        'On the Production Sheet, but neither in Items Master nor in the Warehouse Pool.') : ''}`;
+  },
+
+  // The page desktop prints, fitted to one A4 page in this device's fonts.
+  // Kept per list: fitting lays the page out several times.
+  pageHtml(d) {
+    if (this._built && this._built.data === d) return this._built.html;
+    const html = PrintTemplates.materialsList(d, {
+      ...MApp.Print.templateDeps(),
+      formatQty: v => MApp.Util.formatQty(v),
+      palette: MApp.Print.PRINT_PALETTE,
+      logo: MApp.Print.companyLogo || '',
+      pageWidthPx: MApp.Print.PAGE_WIDTH_PX,
+      pageHeightPx: MApp.Print.PAGE_HEIGHT_PX
+    });
+    this._built = { data: d, html };
+    return html;
+  },
+
+  // Desktop's name for the same list (App.MaterialsList._docName), so the
+  // two save as one file: MAT_RameshKumar_261212.
+  docName(d) {
+    return MApp.Print.docName({ type: 'MAT', party: d.contractor, date: d.date });
+  },
+
+  print() {
+    const d = this.data;
+    if (!this._hasLots()) return;
+    return MApp.Print.chooseAction({
+      containerId: 'print-bulk-container',
+      filename: this.docName(d),
+      title: 'Materials List',
+      // Fitted to one page; the server may shrink it slightly to keep it
+      // there (see MApp.Print._pdfFor).
+      onePage: true,
+      // cellsOwn: the page draws its own cells at the sizes it was fitted
+      // with, which the print rules' baseline cell styling would repaint.
+      populate: () => MApp.Print.fillBulk([d], r => this.pageHtml(r), true)
+    });
+  }
+};
+
+// ================================================================
 // RATES — what each vendor charges for an item (asked 2026-12-06, for
 // Admin and Super Admin). Search finds an item by its name, size,
 // narration or a vendor's name; a tap compares its vendors.
@@ -15647,6 +15861,7 @@ MApp.GlobalSearch = {
     { label: 'New Dispatch', needs: 'prices+dispatchTab', keywords: 'challan create send', run: () => MApp.Dispatch.openNewDispatchSheet() },
     { label: 'Log Return', needs: 'prices+returnLedger', keywords: 'returns vendor create', run: () => MApp.Returns.openNewReturnSheet() },
     { label: 'Issued Stock', needs: 'productionTab', keywords: 'issue contractor material log', run: () => MApp.Issue.open() },
+    { label: 'Materials List', needs: 'productionTab', keywords: 'materials list contractor day store picking requirement total summary print', run: () => MApp.MaterialsList.open() },
     { label: 'Wastage', needs: 'returnLedger', keywords: 'waste loss scrap log', run: () => MApp.Wastage.open() },
     { label: 'PO Ledger', needs: 'poLedger', keywords: 'purchase orders pending', run: () => MApp.PO.openLedgerSheet() },
     { label: 'Bill Ledger', needs: 'billLedger', keywords: 'bills invoices vendor', run: () => MApp.Bill.openLedgerSheet() },
@@ -22099,6 +22314,7 @@ MApp.Shortcuts = {
     { key: 'rates', label: 'Rates', needs: 'admin', open: () => MApp.Rates.open() },
     { key: 'pool', label: 'Pool', needs: 'stockTab', open: () => MApp.Pool.open() },
     { key: 'inspection', label: 'Inspection', needs: 'inspectionTab', open: () => MApp.Inspection.open() },
+    { key: 'materialsList', label: 'Materials List', needs: 'productionTab', open: () => MApp.MaterialsList.open() },
     { key: 'vendors', label: 'Vendors', needs: 'vendorMaster', open: () => MApp.Directory.open('vendor') },
     { key: 'clients', label: 'Clients', needs: 'clientsTab', open: () => MApp.Directory.open('client') },
     { key: 'contractors', label: 'Contractors', needs: 'contractorsTab', open: () => MApp.Directory.open('contractor') },
@@ -22202,7 +22418,7 @@ MApp.Drawer = {
   GROUPS: [
     { key: 'production', label: 'Production', open: true, items: [
       { tab: 'production', label: 'Production lots' },
-      { dest: 'inspection' },
+      { dest: 'inspection' }, { dest: 'materialsList' },
       { dest: 'issued' }, { dest: 'wastage' },
       { dest: 'processes' }, { dest: 'recipes' }
     ] },
@@ -22679,14 +22895,6 @@ MApp.Handoff = {
       tab: 'vendorMaster',
       why: 'A bulk backfill over the whole PO history.',
       methods: ['syncVendorsFromPOHistory']
-    },
-    {
-      title: 'Materials list',
-      body: 'Everything one contractor\'s lots on one day need, added up per Stock item and per Warehouse Pool item, to print for the store.',
-      where: 'Production → Materials List',
-      tab: 'productionTab',
-      why: 'A page printed on the office printer, beside the day\'s Work Order.',
-      methods: ['getMaterialsList']
     },
     {
       title: 'Company logo',

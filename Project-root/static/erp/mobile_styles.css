@@ -754,6 +754,37 @@ textarea:focus-visible,
   line-height: 1;
 }
 
+/* ── Materials List (MApp.MaterialsList) ─────────────────────────────
+   One row per item inside a section's card: the name and its details on
+   the left, the quantity it needs on the right, a hairline between rows.
+   min-width:0 so a long item name wraps instead of pushing the quantity
+   off the card. */
+.mb-matlist-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--mb-sp-3);
+  padding: var(--mb-sp-2) 0;
+  border-top: 1px solid var(--mb-steel-faint);
+}
+.mb-matlist-row:first-child { border-top: none; padding-top: 0; }
+.mb-matlist-row:last-child { padding-bottom: 0; }
+
+.mb-matlist-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  color: var(--mb-ink);
+}
+
+.mb-matlist-qty {
+  flex: 0 0 auto;
+  font-weight: 700;
+  color: var(--mb-ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ── Rates (MApp.Rates) ──────────────────────────────────────────────
    An item's lowest rate on a card -- a button, so its parts are spans,
    set to block here -- and one item's vendors and purchases on a sheet

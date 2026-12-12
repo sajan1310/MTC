@@ -301,7 +301,11 @@
 // v119: Inspections has an "All" chip, every lot together whatever its
 // stage, beside "To inspect", which it still opens on. mobile.js and
 // mobile_views.html carry it.
-const CACHE_NAME = 'erp-mobile-shell-v119';
+// v120: a Materials List on the phone and tablet -- a contractor's lots on
+// one day, every item added up -- from Production's Download / print, the
+// More tab and search, printing desktop's one-page list. mobile.js,
+// mobile_views.html, mobile_styles.css and print-templates.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v120';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

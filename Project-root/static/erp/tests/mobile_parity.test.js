@@ -140,9 +140,6 @@ const DESKTOP_ONLY = {
   mergeSelectedItems: 'Items → Sync Review',
   refreshProcessComponentsFromItemsMaster: 'Products & Processes',
   refreshProductionComponentsFromItemsMaster: 'Production',
-  // A day's materials for one contractor, printed for the store beside the
-  // Work Order, which the phone does not have either (asked 2026-12-12).
-  getMaterialsList: 'Production → Materials List',
   runScheduledItemCleanup: 'Items → Sync Review',
   saveLogo: 'Settings → Logo',
   syncVendorsFromPOHistory: 'Vendors',
