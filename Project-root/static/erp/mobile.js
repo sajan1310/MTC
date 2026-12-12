@@ -6581,7 +6581,10 @@ MApp.Production = {
                  since when. -->
             <div class="mapp-lot-footer mb-mt-2">
               <div class="mapp-lot-meta">
-                ${this._statusSelectHtml(l, i)}
+                <div class="mapp-lot-status">
+                  ${this._statusSelectHtml(l, i)}
+                  ${this._inspectionTagHtml(l)}
+                </div>
                 <span class="mapp-lot-date">${MApp.Util.escapeHtml(MApp.Util.formatDateDisplay(l.dateRaw) || '—')}</span>
               </div>
               <div class="mapp-lot-actions">
@@ -6727,6 +6730,50 @@ MApp.Production = {
   _statusOption(status) {
     const s = String(status || '').trim().toLowerCase() || 'pending';
     return this.STATUS_OPTIONS.find(o => o.toLowerCase() === s) || null;
+  },
+
+  // Where each lot's inspection stands, as a tag under its status (asked
+  // 2026-12-12; desktop's App.Production.INSPECTION_TAGS says the same).
+  // The stage is inspection_service.stage()'s word, sent by
+  // getProductionData as inspectionStage. "All checked" -- every item
+  // ticked, not yet cleared -- reads as partially complete: the inspection
+  // is not done until the lot is cleared. A Cancelled lot never inspected
+  // has no stage and no tag, and so does a list from an offline copy saved
+  // before the field existed. Colours are the Inspections sheet's.
+  INSPECTION_TAGS: {
+    not_started: { label: 'Inspection Pending', cls: 'mb-insp-stage-not-started' },
+    partial: { label: 'Inspection partially complete', cls: 'mb-insp-stage-partial' },
+    complete: { label: 'Inspection partially complete', cls: 'mb-insp-stage-partial' },
+    needs_review: { label: 'Needs admin review', cls: 'mb-insp-stage-review' },
+    cleared: { label: 'Inspected', cls: 'mb-insp-stage-cleared' }
+  },
+
+  _inspectionTagHtml(lot) {
+    const tag = this.INSPECTION_TAGS[lot && lot.inspectionStage];
+    if (!tag) return '';
+    const e = MApp.Util.escapeHtml;
+    return `<span class="mb-chip mapp-lot-insp ${tag.cls}" data-inspection-stage="${e(lot.inspectionStage)}">${e(tag.label)}</span>`;
+  },
+
+  // MApp.Inspection hands its freshly loaded lots here (on opening, and on
+  // closing a checklist), so a tick, a review or a clearance shows on the
+  // lot cards under the sheet without reloading them. Redrawn only when a
+  // stage moved, keeping the scroll.
+  syncInspectionStages(inspectionLots) {
+    let moved = false;
+    (inspectionLots || []).forEach(insp => {
+      const stage = insp && insp.inspection && insp.inspection.stage;
+      if (!stage) return;
+      const lot = (this.lots || []).find(l => String(l.rowIdx) === String(insp.rowIdx));
+      if (!lot || lot.inspectionStage === stage) return;
+      lot.inspectionStage = stage;
+      moved = true;
+    });
+    const listEl = document.getElementById('production-list');
+    if (!moved || !listEl || !this.entries) return;
+    const restoreScroll = MApp.Util.keepScroll(listEl);
+    this.render();
+    restoreScroll();
   },
 
   // A lot card's status, as an inline dropdown. A stored status that is not
@@ -18061,6 +18108,8 @@ MApp.Inspection = {
       const restoreScroll = MApp.Util.keepScroll(listEl);
       this._applyFilters();
       restoreScroll();
+      // The Production cards show each lot's stage under its status.
+      MApp.Production.syncInspectionStages(this.lots);
     } catch (err) {
       if (stale()) return;
       MApp.Util.loadFailed(listEl, err && err.message, () => this.load(), keep);

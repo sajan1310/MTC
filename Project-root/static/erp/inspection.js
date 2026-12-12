@@ -73,6 +73,9 @@ App.Inspection = {
       }
       this._lots = res.data || [];
       this.render();
+      // The Production Log shows each lot's stage as a tag under its status;
+      // what changed here shows there without reloading it.
+      App.Production?.syncInspectionStages?.(this._lots);
     } catch (err) {
       App.Utils.tableError(tbody, err && err.message, () => App.Inspection.load());
     }

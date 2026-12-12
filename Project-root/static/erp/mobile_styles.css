@@ -1320,6 +1320,24 @@ body.mb-selecting select.mb-chip-select { pointer-events: none; }
   white-space: nowrap;
 }
 
+/* The lot's status with its inspection tag under it (MApp.Production
+   _inspectionTagHtml, asked 2026-12-12). The tag is a step smaller than
+   the status chip: it says where the inspection stands, and the status is
+   still the thing to read first. Its colours are the Inspections sheet's
+   .mb-insp-stage-* rules. */
+.mapp-lot-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mb-chip.mapp-lot-insp {
+  font-size: 0.6875rem;
+  padding: 3px 10px;
+}
+
 .mapp-lot-actions {
   display: flex;
   align-items: center;
