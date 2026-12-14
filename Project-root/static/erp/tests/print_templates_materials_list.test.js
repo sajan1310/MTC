@@ -78,7 +78,9 @@ const render = (data = LIST, deps = DEPS) => {
   holder.innerHTML = PrintTemplates.materialsList(data, deps);
   return holder;
 };
-const fontOf = html => Number((html.match(/class="materials-list-page" style="[^"]*?font-size:(\d+)px/) || [])[1]);
+// The page's own size, from the markup or from a parsed copy of it (which
+// writes the marker back as data-fits-itself="").
+const fontOf = html => Number((html.match(/class="materials-list-page"[^>]*? style="[^"]*?font-size:(\d+)px/) || [])[1]);
 
 test('the header is one band: no address, the contractor beside the title, the lots counted', () => {
   const page = render();
@@ -112,7 +114,10 @@ test('a list that fits stays at the most generous setting, measured off-screen a
   const html = PrintTemplates.materialsList(LIST, DEPS);
 
   expect(measured).toHaveLength(1);
-  expect(fontOf(html)).toBe(13);
+  // 35% larger than it first printed (2026-12-14: "very small to read").
+  expect(fontOf(html)).toBe(18);
+  // The print paths' density tiers leave a page marked so alone.
+  expect(html).toContain('class="materials-list-page" data-fits-itself');
   expect(html).not.toContain('display:grid');
   expect(document.body.children).toHaveLength(0);
 });
@@ -125,7 +130,7 @@ test('a long list goes into two columns before the type gets small', () => {
   const page = document.createElement('div');
   page.innerHTML = html;
 
-  expect(fontOf(html)).toBe(13);
+  expect(fontOf(html)).toBe(18);
   const halves = page.querySelectorAll('div[style*="display:grid"] > table');
   expect(halves).toHaveLength(2);
   // Numbered straight on from the left half; the size rides beside the name.
@@ -138,19 +143,25 @@ test('a long list goes into two columns before the type gets small', () => {
   expect(page.textContent).toContain('Warehouse Pool Items (1)');
 });
 
-test('a list too long for any setting gets the densest one', () => {
-  heightOf = () => 5000;
+test('a list too long for one page takes the fewest pages, at the largest type that needs no more', () => {
+  // Three pages at 18 and 16px, two from 15px down: 15px, not the smallest.
+  const pagesAt = { 18: 3000, 16: 2500, 15: 2000, 14: 2000, 12: 1500, 11: 1500 };
+  heightOf = html => pagesAt[fontOf(html)];
   const html = PrintTemplates.materialsList(LIST, DEPS);
-  expect(fontOf(html)).toBe(8);
-  expect(measured.length).toBeGreaterThan(3);
+  expect(fontOf(html)).toBe(15);
+  // Every setting was tried: none fitted one page.
+  expect(measured).toHaveLength(8);
+  // The smallest type is 11px, no longer 8px.
+  heightOf = () => 5000;
+  expect(fontOf(PrintTemplates.materialsList(LIST, DEPS))).toBe(18);
 });
 
 test('the page is measured against the page height, less a little slack', () => {
-  heightOf = () => 1075;
   // 1075 is under 1077, but not under the slack: the next setting is tried.
-  expect(fontOf(PrintTemplates.materialsList(LIST, DEPS))).toBe(8);
+  heightOf = html => (fontOf(html) === 18 ? 1075 : 1071);
+  expect(fontOf(PrintTemplates.materialsList(LIST, DEPS))).toBe(16);
   heightOf = () => 1071;
-  expect(fontOf(PrintTemplates.materialsList(LIST, DEPS))).toBe(13);
+  expect(fontOf(PrintTemplates.materialsList(LIST, DEPS))).toBe(18);
 });
 
 test('text is text, never markup', () => {
@@ -246,17 +257,20 @@ test('a matrix of one colour has no total, and a row in two units totals nothing
   ]);
 });
 
-test('past ten colours a matrix splits; a split row prints its total once, the tables before point down', () => {
+test('more colours than the type allows split a matrix; a split row prints its total once, the tables before point down', () => {
   const colours = Array.from({ length: 12 }, (_, i) => `Colour ${String(i + 1).padStart(2, '0')}`);
   const stock = [...colours.map(c => cell('Grip', c, 6)), cell('Bell', 'Colour 01', 1)];
+  // At 18px a table carries five colours: twelve go into three tables of four.
   const all = tables(render({ ...LIST, stock, pool: [] })).slice(1);
 
-  expect(all.map(t => heads(t).length)).toEqual([8, 8]);
+  expect(all.map(t => heads(t).length)).toEqual([6, 6, 6]);
   expect(heads(all[0]).slice(1, 3)).toEqual(['Colour 01', 'Colour 02']);
-  expect(heads(all[1])[1]).toBe('Colour 07');
-  // Bell is only in the first table, so its total is there; Grip's is in the second.
-  expect(body(all[0]).map(r => [r[0], r[7]])).toEqual([['Grip', '↓'], ['Bell', `1${NBSP}Pcs`]]);
-  expect(body(all[1]).map(r => [r[0], r[7]])).toEqual([['Grip', `72${NBSP}Pcs`]]);
+  expect(heads(all[1])[1]).toBe('Colour 05');
+  expect(heads(all[2])[1]).toBe('Colour 09');
+  // Bell is only in the first table, so its total is there; Grip's is in the last.
+  expect(body(all[0]).map(r => [r[0], r[5]])).toEqual([['Grip', '↓'], ['Bell', `1${NBSP}Pcs`]]);
+  expect(body(all[1]).map(r => [r[0], r[5]])).toEqual([['Grip', '↓']]);
+  expect(body(all[2]).map(r => [r[0], r[5]])).toEqual([['Grip', `72${NBSP}Pcs`]]);
 });
 
 test('once the page needs the room, narrow things sit side by side: a short list beside a small matrix', () => {

@@ -312,7 +312,15 @@
 // lot colour, a total per row), and the sheet lists each such item with its
 // total and a line per colour. print-templates.js, mobile.js and
 // mobile_styles.css carry it.
-const CACHE_NAME = 'erp-mobile-shell-v122';
+// v123: the Materials List prints 35% larger, takes the fewest pages at the
+// largest type when one page is not enough, and is no longer shrunk by the
+// wide-table density tiers (MApp.Print.columnCount skips a page marked
+// data-fits-itself). print-templates.js and mobile.js carry it.
+// v124: on a tablet the inspection checklist is tiles, one per item, with
+// its photo, its name and a tick line per colour (getInspection's row and
+// tag); the Production list filters by inspection tag. mobile.js,
+// mobile_styles.css and mobile_views.html carry it.
+const CACHE_NAME = 'erp-mobile-shell-v124';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

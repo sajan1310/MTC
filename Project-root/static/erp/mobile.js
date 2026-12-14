@@ -2463,10 +2463,13 @@ MApp.Print = {
   ],
 
   // The widest row, counting colSpan -- a header cell spanning three
-  // columns commits the table to three columns of width.
+  // columns commits the table to three columns of width. A page marked
+  // data-fits-itself is skipped, as desktop's App.Print.columnCount does:
+  // it sizes its own type, and a tier would shrink it.
   columnCount(root) {
     let widest = 0;
     (root ? root.querySelectorAll('tr') : []).forEach(row => {
+      if (row.closest('[data-fits-itself]')) return;
       let n = 0;
       for (const cell of row.cells || []) n += cell.colSpan || 1;
       if (n > widest) widest = n;
@@ -6392,6 +6395,8 @@ MApp.Production = {
   items: [],
   bomProducts: null,
   _pendingOnly: false,
+  // The inspection chip picked (filterInspection): '' for every lot.
+  _inspFilter: '',
 
   selection: { size: '', model: '', type: '', processId: '', process: null, productId: '', productName: '' },
   model: null,
@@ -6428,9 +6433,11 @@ MApp.Production = {
       this._pendingOnly = MApp.State.productionFilter === 'pending';
       MApp.State.productionFilter = '';
       // What the box says: empty on a fresh screen, and whatever was typed
-      // when a failed load is retried.
+      // when a failed load is retried. The inspection chips likewise.
       const box = document.getElementById('production-search');
       this.searchTerm = box ? box.value : '';
+      const chip = document.querySelector('#production-insp-filter-bar .mb-filter-chip.active');
+      this._inspFilter = chip ? chip.dataset.prodInsp || '' : '';
       MApp.Paging.reset('production');
     }
 
@@ -6489,6 +6496,24 @@ MApp.Production = {
     this.render();
   },
 
+  // The inspection chips over the list: '' every lot, else the lots whose
+  // inspection tag is that one (asked 2026-12-14). "All checked" is filed
+  // with partially complete, as its tag is (INSPECTION_TAGS).
+  filterInspection(stage) {
+    this._inspFilter = stage || '';
+    document.querySelectorAll('#production-insp-filter-bar .mb-filter-chip').forEach(chip => {
+      const on = (chip.dataset.prodInsp || '') === this._inspFilter;
+      chip.classList.toggle('active', on);
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    MApp.Paging.reset('production');
+    if (this.entries) this.render();
+  },
+
+  _inspFilterStage(stage) {
+    return stage === 'complete' ? 'partial' : (stage || '');
+  },
+
   // "Red 20 · Blue 20" -- the colours that make up the lot's quantity,
   // then any it records alongside. Blank for a single-quantity lot.
   _colorSummary(lot) {
@@ -6523,6 +6548,9 @@ MApp.Production = {
     if (this._pendingOnly) {
       lots = lots.filter(l => l.status === 'Pending' || l.status === 'In Progress');
     }
+    if (this._inspFilter) {
+      lots = lots.filter(l => this._inspFilterStage(l.inspectionStage) === this._inspFilter);
+    }
 
     // Every lot the search and the pending filter leave, not just the
     // page of them on screen: a document is printed from what was asked
@@ -6538,9 +6566,12 @@ MApp.Production = {
       listEl.innerHTML = banner;
       const empty = document.createElement('div');
       listEl.appendChild(empty);
+      const tag = this._inspFilter && this.INSPECTION_TAGS[this._inspFilter];
       MApp.Util.renderEmpty(empty, this.searchTerm.trim()
-        ? { title: 'No matching lots', body: `Nothing matches “${this.searchTerm.trim()}”.` }
-        : { title: 'No lots logged today', body: 'Tap + to log the first lot.' });
+        ? { title: 'No matching lots', body: `Nothing matches “${this.searchTerm.trim()}”${tag ? ` with “${tag.label}”` : ''}.` }
+        : tag
+          ? { title: 'No lots here', body: `No lot is at “${tag.label}”. Tap All to see every lot.` }
+          : { title: 'No lots logged today', body: 'Tap + to log the first lot.' });
     } else {
       listEl.innerHTML = banner + shown.map((l, i) => {
         const process = this.processById[l.processId];
@@ -6698,6 +6729,8 @@ MApp.Production = {
     const parts = [`${lots.length} lot${lots.length === 1 ? '' : 's'}`];
     if (term) parts.push(`matching "${term}"`);
     if (this._pendingOnly) parts.push('pending & in progress only');
+    const tag = this._inspFilter && this.INSPECTION_TAGS[this._inspFilter];
+    if (tag) parts.push(tag.label);
 
     MApp.Print.report({
       title: 'Production Log',
@@ -18225,14 +18258,42 @@ MApp.Inspection = {
     return typeof window.matchMedia === 'function' && window.matchMedia(this.WIDE).matches;
   },
 
+  // The screens on which the checklist is tiles, one per item (asked
+  // 2026-12-14: the list was hard to read on the tablet): the app's own
+  // tablet test, as in mobile_styles.css. A phone keeps the list.
+  TILES: '(min-width: 600px) and (min-height: 600px)',
+
+  _tiled() {
+    return typeof window.matchMedia === 'function' && window.matchMedia(this.TILES).matches;
+  },
+
   // Redraws the lot list when the screen crosses that width -- a tablet
-  // turned between portrait and landscape -- so the layout always fits.
+  // turned between portrait and landscape -- so the layout always fits;
+  // and an open checklist when it crosses into or out of tiles.
   _watchWidth() {
     if (this._widthQuery || typeof window.matchMedia !== 'function') return;
     this._widthQuery = window.matchMedia(this.WIDE);
     if (typeof this._widthQuery.addEventListener !== 'function') return;
-    this._widthQuery.addEventListener('change', () => {
+    const redraw = () => {
       if (this._isOpen('sheet-inspections') && this._listReady) this.render();
+      if (this._isOpen('sheet-inspection') && this.data && this._tilesShown !== this._tiled()) {
+        this._redrawChecklistKeepingText();
+      }
+    };
+    this._widthQuery.addEventListener('change', redraw);
+    const tiles = window.matchMedia(this.TILES);
+    if (tiles && typeof tiles.addEventListener === 'function') tiles.addEventListener('change', redraw);
+  },
+
+  // A redraw the inspector did not ask for keeps what they were typing in
+  // the review panel.
+  _redrawChecklistKeepingText() {
+    const ids = ['inspection-remarks', 'inspection-review-note'];
+    const typed = ids.map(id => (document.getElementById(id) || {}).value);
+    this.renderChecklist();
+    ids.forEach((id, n) => {
+      const field = document.getElementById(id);
+      if (field && typed[n] !== undefined) field.value = typed[n];
     });
   },
 
@@ -18373,6 +18434,13 @@ MApp.Inspection = {
     this._withPhotos = d.items.some(i => i.photoUrl || i.canSetPhoto);
     // An "In stock" column when the records know any row's item.
     this._withStock = d.items.some(i => i.stock);
+    // A tablet shows the items as tiles (_tileHtml), a phone as a list.
+    this._tilesShown = this._tiled();
+    this._tiles = this._tilesShown ? this._tilesOf(d.items) : null;
+    const listCls = this._tilesShown ? ' mb-insp-tiles' : '';
+    const rows = this._tilesShown
+      ? this._tiles.map(tile => this._tileHtml(tile, e, closed)).join('')
+      : this._itemHeadHtml() + d.items.map(item => this._itemHtml(item, e, closed)).join('');
     body.innerHTML = `
       <div class="mb-insp-layout">
         <div class="mb-insp-head">
@@ -18388,9 +18456,9 @@ MApp.Inspection = {
         <div class="mb-insp-main">
           ${this._bannerHtml(d, e)}
           <div class="mb-insp-progress" id="inspection-progress" role="status" aria-live="polite"></div>
-          <div class="mb-insp-list${this._withPhotos ? ' mb-insp-with-photos' : ''}${this._withStock ? ' mb-insp-with-stock' : ''}${this._photoBusy ? ' is-photo-busy' : ''}" role="list">
+          <div class="mb-insp-list${listCls}${this._withPhotos ? ' mb-insp-with-photos' : ''}${this._withStock ? ' mb-insp-with-stock' : ''}${this._photoBusy ? ' is-photo-busy' : ''}" role="list">
             ${d.items.length
-              ? this._itemHeadHtml() + d.items.map(item => this._itemHtml(item, e, closed)).join('')
+              ? rows
               : '<div class="mb-field-hint">This lot has nothing on its Production Sheet to inspect.</div>'}
           </div>
           ${d.removed.length ? this._removedHtml(d.removed, e) : ''}
@@ -18399,6 +18467,7 @@ MApp.Inspection = {
       </div>`;
 
     body.querySelectorAll('[data-insp-row]').forEach(row => this._bindRow(row));
+    body.querySelectorAll('[data-insp-photo-key]').forEach(photo => this._bindPhoto(photo, photo.dataset.inspPhotoKey));
     const review = document.getElementById('inspection-needs-review');
     if (review) review.addEventListener('change', () => this.saveReview());
     this._paintProgress();
@@ -18408,31 +18477,10 @@ MApp.Inspection = {
   _bindRow(row) {
     const box = row.querySelector('[data-insp-key]');
     if (box) box.addEventListener('change', () => this.toggle(box.dataset.inspKey));
+    // A row of the list holds its photo; a tile's lines do not (its photos
+    // carry their row's key: data-insp-photo-key).
     const photo = row.querySelector('[data-insp-photo]');
-    if (photo) {
-      // The row is the box's label: a tap on the photo opens it, and must
-      // not tick the item as well.
-      photo.addEventListener('click', ev => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const key = row.dataset.inspRow;
-        const item = this.data && this.data.items.find(i => i.key === key);
-        if (!item) return;
-        // Its thumbnail would not load: a tap loads it again.
-        if (photo.classList.contains('is-failed')) {
-          this._repaintRow(item);
-          return;
-        }
-        if (item.photoUrl) {
-          MApp.PhotoViewer.open(item.photoUrl, this._photoTitle(item),
-            item.canSetPhoto ? { onChange: () => this.choosePhoto(key) } : null);
-        } else {
-          this.choosePhoto(key);
-        }
-      });
-      const img = photo.querySelector('img');
-      if (img) this._watchThumb(photo, img);
-    }
+    if (photo) this._bindPhoto(photo, row.dataset.inspRow);
     const remark = row.querySelector('[data-insp-remark]');
     if (remark) {
       // Inside the box's label too: a tap writes a remark, never a tick.
@@ -18442,6 +18490,31 @@ MApp.Inspection = {
         this.editRemark(row.dataset.inspRow);
       });
     }
+  },
+
+  // A tap on a photo shows it full screen, with "Change photo" under it; on
+  // an empty slot it takes one. A row of the list is the box's label, so
+  // the tap must not tick the item as well.
+  _bindPhoto(photo, key) {
+    photo.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const item = this.data && this.data.items.find(i => i.key === key);
+      if (!item) return;
+      // Its thumbnail would not load: a tap loads it again.
+      if (photo.classList.contains('is-failed')) {
+        this._repaintRow(item);
+        return;
+      }
+      if (item.photoUrl) {
+        MApp.PhotoViewer.open(item.photoUrl, this._photoTitle(item),
+          item.canSetPhoto ? { onChange: () => this.choosePhoto(key) } : null);
+      } else {
+        this.choosePhoto(key);
+      }
+    });
+    const img = photo.querySelector('img');
+    if (img) this._watchThumb(photo, img);
   },
 
   _photoTitle(item) {
@@ -18473,7 +18546,8 @@ MApp.Inspection = {
 
   _markThumbFailed(button) {
     const row = button.closest('[data-insp-row]');
-    const item = row && this.data && this.data.items.find(i => i.key === row.dataset.inspRow);
+    const key = button.dataset.inspPhotoKey || (row && row.dataset.inspRow);
+    const item = key && this.data && this.data.items.find(i => i.key === key);
     button.classList.add('is-failed');
     button.setAttribute('aria-label',
       `The photo${item ? ` of ${this._photoTitle(item)}` : ''} did not load. Tap to load it again.`);
@@ -18493,29 +18567,37 @@ MApp.Inspection = {
   // through the upload and the download of the server's copy. Busy until
   // the save answers; then this device's copy stays until the server's has
   // loaded (_settlePhoto), so the slot never stands empty.
-  _photoHtml(item, e) {
+  //
+  // `tile`: a tile's photo (_tilePhotosHtml), which sits outside its rows
+  // and names the row it stands for (data-insp-photo-key).
+  _photoHtml(item, e, tile) {
     if (!this._withPhotos) return '';
     const title = e(this._photoTitle(item));
     const pending = this._pendingFor(item);
     const busy = pending ? ' is-busy' : '';
     const held = pending ? ' disabled aria-busy="true"' : '';
+    const cls = tile ? ' mb-insp-photo-tile' : '';
+    const at = tile ? `data-insp-photo data-insp-photo-key="${e(item.key)}"` : 'data-insp-photo';
+    const camera = `<svg viewBox="0 0 24 24" width="${tile ? 30 : 22}" height="${tile ? 30 : 22}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l2-3h8l2 3h3v12H3z"/><circle cx="12" cy="13" r="3.5"/></svg>`;
     if (pending && pending.src) {
-      return `<button type="button" class="mb-insp-photo is-busy is-saving" data-insp-photo aria-label="Saving the photo of ${title}"${held}>
+      return `<button type="button" class="mb-insp-photo${cls} is-busy is-saving" ${at} aria-label="Saving the photo of ${title}"${held}>
           <img src="${e(pending.src)}" alt="">
         </button>`;
     }
     if (item.photoUrl) {
       const src = this._photoLocal.get(item.photoUrl) || MApp.Util.photoThumbUrl(item.photoUrl);
-      return `<button type="button" class="mb-insp-photo${busy}" data-insp-photo aria-label="View photo of ${title}"${held}>
+      return `<button type="button" class="mb-insp-photo${cls}${busy}" ${at} aria-label="View photo of ${title}"${held}>
           <img src="${e(src)}" alt="" loading="lazy" decoding="async">
         </button>`;
     }
     if (item.canSetPhoto) {
-      return `<button type="button" class="mb-insp-photo mb-insp-photo-add${busy}" data-insp-photo aria-label="Add a photo of ${title}"${held}>
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h3l2-3h8l2 3h3v12H3z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      return `<button type="button" class="mb-insp-photo${cls} mb-insp-photo-add${busy}" ${at} aria-label="Add a photo of ${title}"${held}>
+          ${camera}${tile ? '<span class="mb-insp-photo-add-text">Add photo</span>' : ''}
         </button>`;
     }
-    return '<span class="mb-insp-photo mb-insp-photo-none" aria-hidden="true"></span>';
+    return tile
+      ? '<span class="mb-insp-photo mb-insp-photo-tile mb-insp-photo-none">No photo</span>'
+      : '<span class="mb-insp-photo mb-insp-photo-none" aria-hidden="true"></span>';
   },
 
   _pendingFor(item) {
@@ -18915,6 +18997,141 @@ MApp.Inspection = {
       </label>`;
   },
 
+  // ── Tiles (a tablet) ───────────────────────────────────────────────
+  // The owner, 2026-12-14: the list was hard to read on the tablet. There
+  // each item is a tile of medium size -- a few across, never a whole
+  // screen -- with its photo on top, its name, size and specification, and
+  // a tick line per colour with that colour's quantity, what tells its item
+  // apart (tag), stock and remark. Which rows share a tile is the server's
+  // `row`, the Materials List's rule (inspection_service.attach_rows): an
+  // item and its colour variants. A row every colour shares (no colour) is
+  // a tile of its own with one tick. A tick is still one row: each line is
+  // its row's label, as in the list, with the same data-insp-row and box.
+
+  _tilesOf(items) {
+    const lower = s => String(s || '').trim().toLowerCase();
+    const tiles = [];
+    const byKey = new Map();
+    items.forEach(item => {
+      const shared = !item.color;
+      const key = shared ? `item|${item.key}`
+        : ['row', lower(item.row || item.itemName), lower(item.size), lower(item.narration)].join('|');
+      let tile = byKey.get(key);
+      if (!tile) {
+        tile = { index: tiles.length, shared, items: [] };
+        byKey.set(key, tile);
+        tiles.push(tile);
+      }
+      tile.items.push(item);
+    });
+    return tiles;
+  },
+
+  // What a row's photo is, as _rowsOfPhoto matches them: one Items Master
+  // item in one size, or one pool item in one bucket colour.
+  _photoId(item) {
+    const lower = s => String(s || '').trim().toLowerCase();
+    return item.photoSource === 'pool'
+      ? `pool|${lower(item.itemName)}|${lower(item.photoColor)}`
+      : `stock|${lower(item.itemName)}|${lower(item.size)}`;
+  },
+
+  // The stock a row shows, the same for every row of one Stock item and
+  // size, or of one pool bucket.
+  _stockId(item) {
+    const s = item.stock;
+    return s ? [s.source, s.color, s.qty, s.unit, !!s.short].join('|') : '';
+  },
+
+  _tileHtml(tile, e, closed) {
+    const items = tile.items;
+    const first = items[0];
+    const done = items.filter(i => i.state === 'checked').length;
+    const changed = items.some(i => i.state === 'revised' || i.state === 'new');
+    const name = tile.shared ? first.itemName : (first.row || first.itemName);
+    const meta = [first.size, first.narration].filter(Boolean).map(e).join(' · ');
+    // One stock figure for the tile when every line has the same one.
+    const stockId = this._stockId(first);
+    const oneStock = this._withStock && !!stockId && items.every(i => this._stockId(i) === stockId);
+    const cls = ['mb-insp-tile', done === items.length ? 'is-ticked' : '', changed ? 'is-changed' : ''].filter(Boolean).join(' ');
+    return `
+      <article class="${cls}" role="listitem" data-insp-tile="${tile.index}">
+        ${this._tilePhotosHtml(tile, e)}
+        <div class="mb-insp-tile-head">
+          <div class="mb-insp-tile-name">${e(name)}</div>
+          ${meta ? `<div class="mb-insp-tile-meta">${meta}</div>` : ''}
+          ${oneStock ? this._stockHtml(first, e) : ''}
+        </div>
+        <div class="mb-insp-tile-lines">
+          ${items.map(i => this._lineHtml(i, e, closed, this._withStock && !oneStock)).join('')}
+        </div>
+        ${items.length > 1 ? `<div class="mb-insp-tile-count">${done}/${items.length} ticked</div>` : ''}
+      </article>`;
+  },
+
+  // The tile's photo: one, the full width of the tile, when its lines share
+  // it; else one per photo, side by side, each captioned with the colours
+  // it stands for -- a pool item's buckets, or the variants a folded row
+  // holds (Seat: White, Black). A tap on any shows it, changes it or takes
+  // one, as on a row of the list.
+  _tilePhotosHtml(tile, e) {
+    if (!this._withPhotos) return '';
+    const shots = new Map();
+    tile.items.forEach(i => {
+      if (!(i.photoUrl || i.canSetPhoto)) return;
+      const id = this._photoId(i);
+      if (!shots.has(id)) shots.set(id, { item: i, names: [] });
+      const name = i.tag || i.color;
+      const names = shots.get(id).names;
+      if (name && !names.includes(name)) names.push(name);
+    });
+    if (shots.size === 0) {
+      return `<div class="mb-insp-tile-photo">${this._photoHtml(tile.items[0], e, true)}</div>`;
+    }
+    if (shots.size === 1) {
+      return `<div class="mb-insp-tile-photo">${this._photoHtml([...shots.values()][0].item, e, true)}</div>`;
+    }
+    return `
+      <div class="mb-insp-tile-photo mb-insp-tile-shots">
+        ${[...shots.values()].map(s => `
+          <figure class="mb-insp-tile-shot">
+            ${this._photoHtml(s.item, e, true)}
+            <figcaption>${s.names.map(e).join(', ')}</figcaption>
+          </figure>`).join('')}
+      </div>`;
+  },
+
+  // One tick line on a tile: the row's colour -- "All colours" for a row
+  // every colour shares -- and its tag, then its quantity; under them its
+  // stock when the tile does not show one for all, and its remark. The
+  // whole line is the box's label, as a row of the list is.
+  _lineHtml(item, e, closed, withStock) {
+    const qty = `${e(MApp.Util.formatQty(item.qty))}${item.unit ? ` ${e(item.unit)}` : ''}`;
+    const badge = item.state === 'revised'
+      ? '<span class="mb-insp-badge mb-insp-badge-revised">Revised</span>'
+      : item.state === 'new' ? '<span class="mb-insp-badge mb-insp-badge-new">New</span>' : '';
+    const ticked = item.state === 'checked';
+    const off = closed || this._saving.has(item.key) ? ' disabled' : '';
+    const colours = ((this.data && this.data.lot && this.data.lot.colors) || []).length;
+    const label = item.color || (colours ? 'All colours' : 'Quantity');
+    const cls = ['mb-insp-line', ticked ? 'is-ticked' : '', badge ? 'is-changed' : ''].filter(Boolean).join(' ');
+    return `
+      <label class="${cls}" data-insp-row="${e(item.key)}">
+        <input type="checkbox" class="mb-insp-check" data-insp-key="${e(item.key)}"${ticked ? ' checked' : ''}${off}>
+        <span class="mb-insp-line-body">
+          <span class="mb-insp-line-head">
+            <span class="mb-insp-line-colour">${e(label)}</span>
+            ${item.tag ? `<span class="mb-insp-line-tag">${e(item.tag)}</span>` : ''}
+            ${badge}
+          </span>
+          <span class="mb-insp-qty">${qty}${this._wasHtml(item, e)}</span>
+          ${withStock ? this._stockHtml(item, e) : ''}
+          ${this._remarkHtml(item, e)}
+        </span>
+        ${this._remarkBtnHtml(item, e, closed)}
+      </label>`;
+  },
+
   // ── Item remarks ───────────────────────────────────────────────────
   // The inspector's note on one item -- what is wrong with it, or what
   // should change -- for the admin reviewing the lot (inspection_service
@@ -19141,13 +19358,35 @@ MApp.Inspection = {
     return [...document.querySelectorAll('#inspection-body [data-insp-row]')].find(el => el.dataset.inspRow === key) || null;
   },
 
+  // A row on a tile redraws its whole tile: the tile's tick count, its
+  // ticked edge and its shared photo all follow the row.
   _repaintRow(item) {
     const el = this._rowEl(item.key);
     if (!el) return;
-    el.insertAdjacentHTML('afterend', this._itemHtml(item, MApp.Util.escapeHtml, false));
+    const tileEl = el.closest('[data-insp-tile]');
+    if (tileEl) {
+      this._repaintTile(tileEl);
+      return;
+    }
+    el.insertAdjacentHTML('afterend', this._itemHtml(item, MApp.Util.escapeHtml, this._closed()));
     const fresh = el.nextElementSibling;
     el.remove();
     if (fresh) this._bindRow(fresh);
+  },
+
+  _repaintTile(tileEl) {
+    const tile = this._tiles && this._tiles[Number(tileEl.dataset.inspTile)];
+    if (!tile) return;
+    tileEl.insertAdjacentHTML('afterend', this._tileHtml(tile, MApp.Util.escapeHtml, this._closed()));
+    const fresh = tileEl.nextElementSibling;
+    tileEl.remove();
+    if (!fresh) return;
+    fresh.querySelectorAll('[data-insp-row]').forEach(row => this._bindRow(row));
+    fresh.querySelectorAll('[data-insp-photo-key]').forEach(photo => this._bindPhoto(photo, photo.dataset.inspPhotoKey));
+  },
+
+  _closed() {
+    return !!(this.data && this.data.inspection && this.data.inspection.status === 'cleared');
   },
 
   // A tick's answer about its row, less the row's photo. The server reads

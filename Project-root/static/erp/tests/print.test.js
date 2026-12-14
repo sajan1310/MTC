@@ -1200,6 +1200,22 @@ describe('fitToPage', () => {
     });
   });
 
+  // The Materials List sizes its own type by measuring itself on the page;
+  // a tier would print it smaller than it was fitted (2026-12-14: "the
+  // print out is very small to read").
+  it('does not count a page that fits itself, and still counts the rest', () => {
+    const cells = n => Array.from({ length: n }, (_, i) => `<td>${i}</td>`).join('');
+    const el = document.getElementById('print-bill-container');
+    el.innerHTML = `<div data-fits-itself><table><tr>${cells(14)}</tr></table></div>`;
+    expect(Print.fitToPage(el)).toBe(0);
+    expect(el.className).not.toMatch(/print-fit-/);
+    expect(Print.fitDensityFor(el.innerHTML)).toBe('');
+
+    el.innerHTML += `<table><tr>${cells(10)}</tr></table>`;
+    expect(Print.fitToPage(el)).toBe(10);
+    expect(el.classList.contains('print-fit-compact')).toBe(true);
+  });
+
   it('gives the server the same tier it would have printed at', () => {
     const cells = Array.from({ length: 14 }, (_, i) => `<td>${i}</td>`).join('');
     expect(Print.fitDensityFor(`<table><tr>${cells}</tr></table>`)).toBe('print-fit-dense');

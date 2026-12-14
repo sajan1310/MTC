@@ -630,7 +630,16 @@
 // item's colour or pool bucket under each quantity, a total per row; small
 // matrices and short lists pair up when the page needs the room.
 // print-templates.js is precached.
-const CACHE_NAME = 'erp-shell-v133';
+// v134: the Materials List prints 35% larger (18px down to 11px, not 13 to
+// 8), a list too long for one page takes the fewest pages at the largest
+// type, and Print / Download no longer shrink it to 10px when a colour
+// matrix is wide (the page is marked data-fits-itself, which
+// App.Print.columnCount skips). print-templates.js and print.js are
+// precached.
+// v135: the Production Log's Status filter also filters by inspection tag
+// (Inspection Pending, partially complete, Needs admin review, Inspected),
+// in a group of its own. production.js and styles.css are precached.
+const CACHE_NAME = 'erp-shell-v135';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

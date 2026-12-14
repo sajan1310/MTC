@@ -215,9 +215,16 @@ App.Print = {
 
   // The widest row anywhere in `root`, counting colSpan -- a header cell
   // spanning three columns commits the table to three columns of width.
+  //
+  // Rows inside a page marked data-fits-itself are not counted: that page
+  // (the Materials List) picks its own type size by measuring itself on the
+  // page, and a tier here would override it with smaller type -- a list
+  // fitted at 13px printed at 10px because one colour matrix had nine
+  // columns (2026-12-14: "the print out is very small to read").
   columnCount(root) {
     let widest = 0;
     root.querySelectorAll('tr').forEach(row => {
+      if (row.closest('[data-fits-itself]')) return;
       let n = 0;
       for (const cell of row.cells || []) n += cell.colSpan || 1;
       if (n > widest) widest = n;
