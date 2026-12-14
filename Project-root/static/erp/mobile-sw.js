@@ -320,7 +320,11 @@
 // its photo, its name and a tick line per colour (getInspection's row and
 // tag); the Production list filters by inspection tag. mobile.js,
 // mobile_styles.css and mobile_views.html carry it.
-const CACHE_NAME = 'erp-mobile-shell-v124';
+// v125: the inspection tiles are one per row, grouped by item -- name,
+// colour as subtitle, stock as caption -- and a Tiles | List switch over
+// the checklist keeps the inspector's choice on the device. mobile.js and
+// mobile_styles.css carry it.
+const CACHE_NAME = 'erp-mobile-shell-v125';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

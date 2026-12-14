@@ -3470,24 +3470,48 @@ fieldset.mb-field {
   .mb-insp-row .mb-insp-stock-note::before { content: none; }
 }
 
-/* The checklist as tiles on a tablet (MApp.Inspection._tileHtml; the
-   owner, 2026-12-14: the list was hard to read there). One tile per item,
-   of medium size: at least 18.5rem wide, so a 1280x800 tablet takes two
-   across either way up (beside the review panel when landscape), a wider
-   screen three, and never a whole screen. Narrower, a long colour name
-   ("BLUE-SKY BLUE/BCP") broke over two lines. The photo keeps its own
-   shape (contain) in a band of fixed height; the tile's lines are its
-   colours, each a tick. */
+/* The checklist as tiles (MApp.Inspection._groupHtml; the owner,
+   2026-12-14). Grouped by item: the item's name, size and specification
+   over its tiles, one tile per colour. A tile is of medium size: at least
+   10.5rem wide, so four colours sit side by side on an 800px tablet, and
+   its photo keeps a 4:3 frame, the photo whole inside it (contain). Name,
+   colour as subtitle, box and quantity, stock as caption. */
 .mb-insp-list.mb-insp-tiles {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18.5rem), 1fr));
-  align-items: start;
-  gap: var(--mb-sp-3);
+  gap: var(--mb-sp-4);
   overflow: visible;
   border-radius: 0;
   background: none;
   box-shadow: none;
 }
 
+.mb-insp-view { max-width: 16rem; margin-bottom: var(--mb-sp-2); }
+
+.mb-insp-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--mb-sp-3);
+  margin-bottom: var(--mb-sp-2);
+}
+
+.mb-insp-group-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--mb-sp-2);
+  min-width: 0;
+}
+.mb-insp-group-name { font-size: 1.0625rem; font-weight: 700; overflow-wrap: anywhere; }
+.mb-insp-group-meta { font-size: 0.875rem; color: var(--mb-steel); overflow-wrap: anywhere; }
+.mb-insp-group-count { flex: none; font-size: 0.8125rem; color: var(--mb-steel); white-space: nowrap; }
+
+.mb-insp-group-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
+  gap: var(--mb-sp-2);
+}
+
+/* A tile is its row's label: a tap anywhere on it ticks that row. */
 .mb-insp-tile {
   display: flex;
   flex-direction: column;
@@ -3497,22 +3521,22 @@ fieldset.mb-field {
   border-radius: var(--mb-radius-md);
   background: var(--mb-surface);
   box-shadow: var(--mb-shadow-card);
+  cursor: pointer;
 }
+/* Ticked: green across the top and under the photo, readable from arm's
+   length. */
 .mb-insp-tile.is-ticked { border-top-color: var(--mb-enamel-green); }
+.mb-insp-tile.is-ticked .mb-insp-tile-body { background: var(--mb-enamel-green-bg); }
 .mb-insp-tile.is-changed { border-top-color: var(--mb-enamel-amber); }
-
-.mb-insp-tile-photo {
-  display: flex;
-  height: 9rem;
-  background: var(--mb-steel-faint);
-}
 
 .mb-insp-photo.mb-insp-photo-tile {
   width: 100%;
-  height: 100%;
+  height: auto;
+  max-height: 9rem;
+  aspect-ratio: 4 / 3;
   border: none;
   border-radius: 0;
-  background: transparent;
+  background: var(--mb-steel-faint);
 }
 .mb-insp-photo-tile img { object-fit: contain; }
 
@@ -3520,7 +3544,7 @@ fieldset.mb-field {
   flex-direction: column;
   gap: var(--mb-sp-1);
   border: 2px dashed var(--mb-steel);
-  border-radius: var(--mb-radius-sm);
+  border-radius: var(--mb-radius-md) var(--mb-radius-md) 0 0;
 }
 .mb-insp-photo-add-text { font-size: 0.8125rem; font-weight: 600; }
 
@@ -3534,107 +3558,38 @@ fieldset.mb-field {
 
 .mb-insp-photo-tile.is-failed { border: 2px dashed var(--mb-steel); }
 
-/* Lines with different photos: one per photo, side by side (four to a row
-   on the narrowest tile), each captioned with its colours. Square, but no
-   taller than the band a single photo has. */
-.mb-insp-tile-photo.mb-insp-tile-shots {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(4rem, 1fr));
-  gap: 2px;
-  height: auto;
-}
-
-.mb-insp-tile-shot {
+.mb-insp-tile-body {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  min-width: 0;
-  margin: 0;
-  background: var(--mb-surface);
+  gap: 2px;
+  padding: var(--mb-sp-2) var(--mb-sp-3) var(--mb-sp-3);
 }
-
-.mb-insp-tile-shot .mb-insp-photo-tile {
-  height: auto;
-  max-height: 7.75rem;
-  aspect-ratio: 1;
-  background: var(--mb-steel-faint);
-}
-
-.mb-insp-tile-shot figcaption {
-  padding: 2px var(--mb-sp-1);
-  font-size: 0.75rem;
-  line-height: 1.25;
-  text-align: center;
-  color: var(--mb-ink-soft);
-  overflow-wrap: anywhere;
-}
-
-.mb-insp-tile-head { padding: var(--mb-sp-3) var(--mb-sp-3) var(--mb-sp-2); }
 
 .mb-insp-tile-name {
-  font-size: 1.0625rem;
-  font-weight: 700;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-.mb-insp-tile-meta { margin-top: 2px; font-size: 0.875rem; color: var(--mb-steel); overflow-wrap: anywhere; }
-.mb-insp-tile-head .mb-insp-stock { margin-top: var(--mb-sp-1); font-size: 0.875rem; }
-
-.mb-insp-tile-lines { border-top: 1px solid var(--mb-steel-faint); }
-
-/* A line is its row's label, as a row of the list is: a tap anywhere on it
-   ticks that colour. */
-.mb-insp-line {
-  display: flex;
-  align-items: center;
-  gap: var(--mb-sp-2);
-  min-height: var(--mb-tap-min);
-  padding: var(--mb-sp-1) var(--mb-sp-2) var(--mb-sp-1) var(--mb-sp-3);
-  border-left: 4px solid transparent;
-  cursor: pointer;
-}
-.mb-insp-line + .mb-insp-line { border-top: 1px solid var(--mb-steel-faint); }
-.mb-insp-line.is-ticked { border-left-color: var(--mb-enamel-green); background: var(--mb-enamel-green-bg); }
-.mb-insp-line.is-changed { border-left-color: var(--mb-enamel-amber); }
-
-.mb-insp-line-body {
-  display: grid;
-  flex: 1 1 auto;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: baseline;
-  column-gap: var(--mb-sp-2);
-  min-width: 0;
-}
-
-.mb-insp-line-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 2px var(--mb-sp-1);
-  min-width: 0;
-}
-.mb-insp-line-colour { font-size: 0.9375rem; font-weight: 700; overflow-wrap: anywhere; }
-
-.mb-insp-line-tag {
-  padding: 0 6px;
-  border-radius: var(--mb-radius-pill);
-  background: var(--mb-enamel-blue-bg);
-  font-size: 0.8125rem;
-  color: var(--mb-ink);
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
-.mb-insp-line .mb-insp-qty { margin-top: 0; text-align: right; white-space: nowrap; }
-.mb-insp-line .mb-insp-was { display: block; white-space: normal; }
+.mb-insp-tile-sub { font-size: 0.8125rem; font-weight: 600; color: var(--mb-ink-soft); overflow-wrap: anywhere; }
 
-.mb-insp-line .mb-insp-stock,
-.mb-insp-line .mb-insp-remark { grid-column: 1 / -1; }
-
-.mb-insp-tile-count {
-  padding: var(--mb-sp-1) var(--mb-sp-3);
-  border-top: 1px solid var(--mb-steel-faint);
-  font-size: 0.8125rem;
-  text-align: right;
-  color: var(--mb-steel);
+/* Box, quantity and remark button on one line, at the foot of the tile so
+   the boxes of a group line up. */
+.mb-insp-tile-tick {
+  display: flex;
+  align-items: center;
+  gap: var(--mb-sp-2);
+  margin-top: auto;
+  padding-top: var(--mb-sp-2);
 }
+.mb-insp-tile-tick .mb-insp-qty { flex: 1 1 auto; min-width: 0; margin-top: 0; }
+.mb-insp-tile-tick .mb-insp-was { display: block; }
+.mb-insp-tile .mb-insp-stock { margin-top: 0; }
 
 .mb-insp-removed { display: grid; gap: var(--mb-sp-1); margin-top: var(--mb-sp-4); }
 
