@@ -563,12 +563,11 @@ def test_the_list_shows_lots_to_inspect_and_lots_already_inspected(erp_app, erp_
     assert lots[completed_inspected]["inspection"]["stage"] == "complete"
 
 
-def test_each_row_says_which_tile_it_goes_on(erp_app, erp_client):
-    """A tablet shows one tile per item with a line per colour (asked
-    2026-12-14). Rows share a tile by the Materials List's rule: an item's
-    colour variants, tagged with the Color Master words that tell them
-    apart; a pool row tagged with its bucket. A row every colour shares is
-    a tile of its own, untagged."""
+def test_each_row_says_which_item_its_tile_is_grouped_under(erp_app, erp_client):
+    """The checklist's tiles are grouped by item (asked 2026-12-14), by the
+    Materials List's rule: an item's colour variants, told apart by Color
+    Master's words, are one item. A row every colour shares keeps its
+    name."""
     tag = uuid.uuid4().hex[:6]
     ivory, ebony, flap = f"Ivory{tag}", f"Ebony{tag}", f"Flap{tag}"
     frame = f"Painted Frame {tag}"
@@ -584,23 +583,24 @@ def test_each_row_says_which_tile_it_goes_on(erp_app, erp_client):
         ],
     )
     items = _checklist(erp_client, lot_id)["items"]
-    assert [(i["color"], i["row"], i["tag"]) for i in items] == [
-        ("Blue", flap, ivory),
-        ("Red", flap, ebony),
-        ("Blue", frame, "Blue"),
-        ("", "Nipple", ""),
+    assert [(i["color"], i["row"]) for i in items] == [
+        ("Blue", flap),
+        ("Red", flap),
+        ("Blue", frame),
+        ("", "Nipple"),
     ]
+    assert "tag" not in items[0]
 
 
 def test_rows_with_no_colour_need_no_color_master():
-    """Nothing coloured: Color Master is not read, and each row is its own
-    tile."""
+    """Nothing coloured: Color Master is not read, and each row keeps its
+    name."""
     items = [
         {"itemName": "Spoke", "size": "26in", "color": "", "narration": ""},
         {"itemName": "Nipple", "size": "", "color": "", "narration": "Brass"},
     ]
     insp.attach_rows(None, items)
-    assert [(i["row"], i["tag"]) for i in items] == [("Spoke", ""), ("Nipple", "")]
+    assert [i["row"] for i in items] == ["Spoke", "Nipple"]
 
 
 def test_the_stage_follows_the_ticks_and_the_review_box():

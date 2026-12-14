@@ -1,15 +1,15 @@
 /**
- * The inspection checklist as tiles on a tablet (MApp.Inspection._tileHtml;
- * the owner, 2026-12-14: the list was hard to read on the tablet, and tiles
- * of medium size -- not a whole screen, not too small to read).
+ * The inspection checklist as tiles (MApp.Inspection._groupHtml; the
+ * owner, 2026-12-14: the list was hard to read on the tablet; tiles of
+ * medium size, grouped by item, "with name and color as subtitle and stock
+ * as caption"; and a choice between tiles and the list).
  *
- * The server says which rows share a tile (getInspection's `row` and
- * `tag`, inspection_service.attach_rows, the Materials List's rule; tested
+ * The server says which item each row's tile goes under (getInspection's
+ * `row`, inspection_service.attach_rows, the Materials List's rule; tested
  * in tests/erp/test_inspection.py). What this file holds is the screen's
- * side: one tile per item, a tick line per colour, one tile and one tick
- * for a row every colour shares, the photo once when the lines share it and
- * one per photo when they do not, stock once when it is the same, a tick
- * still one row, and a phone keeping its list.
+ * side: one tile per row under its item's heading, rows every colour shares
+ * together at the end, a tile being its row's box, its photo and remark
+ * buttons working as on the list, and the Tiles | List switch.
  */
 
 'use strict';
@@ -40,11 +40,13 @@ function sheet(id) {
 let tablet = true;
 let listeners = [];
 
-function mount() {
+// `keepStorage`: the app opened again on the same device.
+function mount(opts = {}) {
   jest.resetModules();
   global.fetch = jest.fn();
   tablet = true;
   listeners = [];
+  if (!opts.keepStorage) localStorage.clear();
   window.matchMedia = jest.fn(query => ({
     get matches() {
       return query === '(min-width: 46rem)' || query === MApp.Inspection.TILES ? tablet : false;
@@ -76,33 +78,33 @@ function row(key, itemName, qty, extra = {}) {
   return {
     key, itemName, size: '', color: '', narration: '', qty, unit: 'Pcs',
     fingerprint: `${qty}|`, state: 'pending', result: null, previous: null,
-    row: itemName, tag: '', photoUrl: '', photoSource: 'stock', photoColor: '', canSetPhoto: true,
+    row: itemName, photoUrl: '', photoSource: 'stock', photoColor: '', canSetPhoto: true,
     stock: null, remark: null, ...extra
   };
 }
 
 const stock = (qty, extra = {}) => ({ qty, unit: 'Pcs', source: 'stock', color: '', short: false, ...extra });
 
-// A seat in two variants (folded into one "Seat" tile, tagged), a frame
-// from the pool in two buckets (one tile, a photo per bucket), and a spoke
-// every colour shares (its own tile, one tick).
+// A spoke every colour shares (first on the sheet, last on screen), a seat
+// in two variants (one item: "Seat"), and a frame from the pool in two
+// buckets, the red one with no photo yet.
 function items() {
   return [
+    row('spoke', 'Spoke 13G', 1440, { size: '20 inch', narration: 'Zinc', stock: stock(2000), state: 'checked', result: 'pass' }),
     row('seat white|blue', 'Seat White', 10, {
-      color: 'Blue', row: 'Seat', tag: 'White', photoUrl: '/erp/item-photo/4?v=1', stock: stock(35)
+      color: 'Blue', row: 'Seat', photoUrl: '/erp/item-photo/4?v=1', stock: stock(35)
     }),
     row('seat black|red', 'Seat Black', 10, {
-      color: 'Red', row: 'Seat', tag: 'Black', photoUrl: '/erp/item-photo/5?v=1', stock: stock(3, { short: true })
+      color: 'Red', row: 'Seat', photoUrl: '/erp/item-photo/5?v=1', stock: stock(3, { short: true })
     }),
     row('frame|blue', 'Painted Frame', 10, {
-      size: '20 inch', color: 'Blue', tag: 'Blue', photoSource: 'pool', photoColor: 'Blue',
+      size: '20 inch', color: 'Blue', photoSource: 'pool', photoColor: 'Blue',
       photoUrl: '/erp/pool-photo/8?v=2', stock: stock(12, { source: 'pool', color: 'Blue' })
     }),
     row('frame|red', 'Painted Frame', 10, {
-      size: '20 inch', color: 'Red', tag: 'Red', photoSource: 'pool', photoColor: 'Red',
+      size: '20 inch', color: 'Red', photoSource: 'pool', photoColor: 'Red',
       stock: stock(0, { source: 'pool', color: 'Red', short: true })
-    }),
-    row('spoke', 'Spoke 13G', 1440, { size: '20 inch', narration: 'Zinc', stock: stock(2000), state: 'checked', result: 'pass' })
+    })
   ];
 }
 
@@ -125,10 +127,12 @@ function checklist(overrides = {}) {
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 const body = () => document.getElementById('inspection-body');
-const tiles = () => [...body().querySelectorAll('.mb-insp-tile')];
-const tileNamed = name => tiles().find(t => t.querySelector('.mb-insp-tile-name').textContent === name);
-const lines = tile => [...tile.querySelectorAll('.mb-insp-line')];
+const groups = () => [...body().querySelectorAll('.mb-insp-group')];
+const group = name => groups().find(g => g.querySelector('.mb-insp-group-name').textContent === name);
+const tilesOf = g => [...g.querySelectorAll('.mb-insp-tile')];
+const tile = key => [...body().querySelectorAll('.mb-insp-tile')].find(t => t.dataset.inspRow === key);
 const text = el => el.textContent.replace(/\s+/g, ' ').trim();
+const viewBtn = view => body().querySelector(`[data-insp-view="${view}"]`);
 
 async function openChecklist(response = checklist()) {
   MApp.Api.call = jest.fn(async () => response);
@@ -138,133 +142,113 @@ async function openChecklist(response = checklist()) {
 
 beforeEach(mount);
 
-describe('on a tablet', () => {
-  test('one tile per item, its colours each a line, and a row every colour shares a tile of its own', async () => {
+describe('tiles, grouped by item', () => {
+  test('one tile per row under its item\'s name; rows every colour shares together at the end', async () => {
     await openChecklist();
     expect(body().querySelector('.mb-insp-list').classList.contains('mb-insp-tiles')).toBe(true);
     expect(body().querySelector('.mb-insp-row')).toBeNull();
-    expect(tiles().map(t => t.querySelector('.mb-insp-tile-name').textContent))
-      .toEqual(['Seat', 'Painted Frame', 'Spoke 13G']);
+    expect(groups().map(g => g.querySelector('.mb-insp-group-name').textContent))
+      .toEqual(['Seat', 'Painted Frame', 'All colours']);
+    expect(text(group('Painted Frame').querySelector('.mb-insp-group-meta'))).toBe('20 inch');
 
-    const seat = tileNamed('Seat');
-    expect(lines(seat).map(l => l.dataset.inspRow)).toEqual(['seat white|blue', 'seat black|red']);
-    expect(text(lines(seat)[0].querySelector('.mb-insp-line-head'))).toBe('Blue White');
-    expect(text(lines(seat)[0].querySelector('.mb-insp-qty'))).toBe('10 Pcs');
-    expect(seat.querySelector('.mb-insp-tile-count').textContent).toBe('0/2 ticked');
+    const seat = tilesOf(group('Seat'));
+    expect(seat.map(t => t.dataset.inspRow)).toEqual(['seat white|blue', 'seat black|red']);
+    // Name, colour as subtitle, quantity, stock as caption.
+    expect(seat.map(t => text(t.querySelector('.mb-insp-tile-name')))).toEqual(['Seat White', 'Seat Black']);
+    expect(seat.map(t => text(t.querySelector('.mb-insp-tile-sub')))).toEqual(['Blue', 'Red']);
+    expect(text(seat[0].querySelector('.mb-insp-qty'))).toBe('10 Pcs');
+    expect(text(seat[0].querySelector('.mb-insp-stock'))).toBe('Stock 35 Pcs');
+    expect(text(group('Seat').querySelector('.mb-insp-group-count'))).toBe('0/2 ticked');
 
-    const spoke = tileNamed('Spoke 13G');
-    expect(text(spoke.querySelector('.mb-insp-tile-meta'))).toBe('20 inch · Zinc');
-    expect(lines(spoke)).toHaveLength(1);
-    expect(text(lines(spoke)[0].querySelector('.mb-insp-line-head'))).toBe('All colours');
-    expect(lines(spoke)[0].querySelector('.mb-insp-check').checked).toBe(true);
+    // A row every colour shares: its size and specification as subtitle,
+    // which "All colours" does not say.
+    const spoke = tile('spoke');
+    expect(text(spoke.querySelector('.mb-insp-tile-sub'))).toBe('20 inch · Zinc');
+    expect(spoke.querySelector('.mb-insp-check').checked).toBe(true);
     expect(spoke.classList.contains('is-ticked')).toBe(true);
-    // One line: no count to show.
-    expect(spoke.querySelector('.mb-insp-tile-count')).toBeNull();
+    expect(text(group('All colours').querySelector('.mb-insp-group-count'))).toBe('1/1 ticked');
   });
 
-  test('a row every colour shares on a lot with no colours reads "Quantity"', async () => {
+  test('on a lot with no colours, the shared rows are headed "Items"', async () => {
     const res = checklist();
     res.data.lot.colors = [];
     res.data.items = [row('spoke', 'Spoke 13G', 1440)];
     await openChecklist(res);
-    expect(text(body().querySelector('.mb-insp-line-head'))).toBe('Quantity');
+    expect(groups().map(g => g.querySelector('.mb-insp-group-name').textContent)).toEqual(['Items']);
   });
 
-  test('ticking a line sends that row alone and redraws its tile with the new count', async () => {
+  test('a tile is its row\'s box: a tap on it ticks that row, and the tile and its group follow', async () => {
     await openChecklist();
+    const t = tile('seat white|blue');
+    const box = t.querySelector('.mb-insp-check');
+    // The tile names its own box: its first button is the photo.
+    expect(t.htmlFor).toBe(box.id);
+    expect(new Set([...body().querySelectorAll('.mb-insp-tile .mb-insp-check')].map(b => b.id)).size).toBe(5);
+
     MApp.Api.mutate = jest.fn(async () => ({
       success: true,
       data: {
-        item: { ...items()[0], state: 'checked', result: 'pass' },
+        item: { ...items()[1], state: 'checked', result: 'pass' },
         summary: { total: 5, checked: 2, complete: false },
-        stage: 'partial',
-        lotStatus: 'In Progress'
+        stage: 'partial'
       }
     }));
-    const box = lines(tileNamed('Seat'))[0].querySelector('.mb-insp-check');
-    box.checked = true;
-    box.dispatchEvent(new Event('change'));
+    t.querySelector('.mb-insp-tile-name').click();
     await flush();
 
     expect(MApp.Api.mutate).toHaveBeenCalledWith('setInspectionCheck', 7, 'seat white|blue', 'checked', '10|');
-    const seat = tileNamed('Seat');
-    expect(seat.querySelector('.mb-insp-tile-count').textContent).toBe('1/2 ticked');
-    expect(lines(seat)[0].classList.contains('is-ticked')).toBe(true);
-    expect(lines(seat)[1].querySelector('.mb-insp-check').checked).toBe(false);
-    expect(seat.classList.contains('is-ticked')).toBe(false);
+    const fresh = tile('seat white|blue');
+    expect(fresh.classList.contains('is-ticked')).toBe(true);
+    expect(fresh.htmlFor).toBe(fresh.querySelector('.mb-insp-check').id);
+    expect(text(group('Seat').querySelector('.mb-insp-group-count'))).toBe('1/2 ticked');
     expect(document.getElementById('inspection-progress').textContent).toContain('2/5');
   });
 
-  test('lines that share a photo show it once across the tile; a tap opens it with Change photo', async () => {
+  test('a tap on the photo opens it, with Change photo, and ticks nothing; a tile with none offers the camera', async () => {
     await openChecklist();
     MApp.PhotoViewer.open = jest.fn();
-    const spoke = tileNamed('Spoke 13G');
-    const photos = spoke.querySelectorAll('.mb-insp-tile-photo [data-insp-photo]');
-    expect(photos).toHaveLength(1);
-    // Not inside a line, so a tap on it never ticks anything.
-    expect(photos[0].closest('[data-insp-row]')).toBeNull();
-    expect(spoke.querySelector('.mb-insp-tile-shot')).toBeNull();
-
-    const seatPhoto = tileNamed('Seat').querySelector('[data-insp-photo-key="seat white|blue"]');
-    seatPhoto.click();
+    const photo = tile('seat white|blue').querySelector('[data-insp-photo]');
+    expect(photo.classList.contains('mb-insp-photo-tile')).toBe(true);
+    expect(photo.querySelector('img').getAttribute('src')).toBe('/erp/item-photo/4?v=1&size=thumb');
+    photo.click();
     expect(MApp.PhotoViewer.open).toHaveBeenCalledWith('/erp/item-photo/4?v=1', 'Seat White', expect.objectContaining({ onChange: expect.any(Function) }));
     expect(MApp.Api.mutate).not.toHaveBeenCalled();
-  });
 
-  test('lines with different photos show one each, captioned with their colours; one not taken yet offers the camera', async () => {
-    await openChecklist();
-    const frame = tileNamed('Painted Frame');
-    const shots = [...frame.querySelectorAll('.mb-insp-tile-shot')];
-    expect(shots.map(s => s.querySelector('figcaption').textContent)).toEqual(['Blue', 'Red']);
-    expect(shots[0].querySelector('img').getAttribute('src')).toBe('/erp/pool-photo/8?v=2&size=thumb');
-    const add = shots[1].querySelector('.mb-insp-photo-add');
-    expect(add.dataset.inspPhotoKey).toBe('frame|red');
+    const add = tile('frame|red').querySelector('.mb-insp-photo-add');
     expect(add.textContent).toContain('Add photo');
-
-    const seatShots = [...tileNamed('Seat').querySelectorAll('.mb-insp-tile-shot figcaption')];
-    expect(seatShots.map(c => c.textContent)).toEqual(['White', 'Black']);
-
     MApp.Inspection.choosePhoto = jest.fn();
     add.click();
     expect(MApp.Inspection.choosePhoto).toHaveBeenCalledWith('frame|red');
+    expect(MApp.Api.mutate).not.toHaveBeenCalled();
   });
 
-  test('a photo saved shows on its tile at once', async () => {
+  test('a photo saved shows on its tiles at once', async () => {
     await openChecklist();
     MApp.Inspection._settlePhoto = jest.fn();
     MApp.Inspection._photoSaved(7, {
       itemName: 'Painted Frame', size: '20 inch', photoSource: 'pool', photoColor: 'Red', photoUrl: '/erp/pool-photo/9?v=1'
     }, 'data:image/jpeg;base64,AAA', 'Photo saved.');
-    const red = [...tileNamed('Painted Frame').querySelectorAll('.mb-insp-tile-shot')][1];
-    expect(red.querySelector('img').getAttribute('src')).toBe('data:image/jpeg;base64,AAA');
+    expect(tile('frame|red').querySelector('img').getAttribute('src')).toBe('data:image/jpeg;base64,AAA');
+    expect(tile('frame|blue').querySelector('img').getAttribute('src')).toBe('/erp/pool-photo/8?v=2&size=thumb');
   });
 
-  test('stock shows once when every line has the same; otherwise on each line, red when short', async () => {
+  test('the stock caption is red when the lot needs more than the records hold', async () => {
     await openChecklist();
-    const spoke = tileNamed('Spoke 13G');
-    expect(text(spoke.querySelector('.mb-insp-tile-head .mb-insp-stock'))).toBe('Stock 2000 Pcs');
-    expect(lines(spoke)[0].querySelector('.mb-insp-stock')).toBeNull();
-
-    const frame = tileNamed('Painted Frame');
-    expect(frame.querySelector('.mb-insp-tile-head .mb-insp-stock')).toBeNull();
-    const [blue, red] = lines(frame).map(l => l.querySelector('.mb-insp-stock'));
-    expect(text(blue)).toBe('Pool · Blue 12 Pcs');
-    expect(blue.classList.contains('is-short')).toBe(false);
+    const red = tile('frame|red').querySelector('.mb-insp-stock');
+    expect(text(red)).toContain('Pool · Red 0 Pcs');
     expect(red.classList.contains('is-short')).toBe(true);
-    expect(text(red)).toContain('less than this lot needs');
+    expect(tile('frame|blue').querySelector('.mb-insp-stock').classList.contains('is-short')).toBe(false);
   });
 
-  test('every line has its remark button, and a remark shows on its line', async () => {
+  test('every tile has its remark button, and its remark under it', async () => {
     const res = checklist();
-    res.data.items[1].remark = { text: 'Torn cover', byName: 'Alex Doe', at: '' };
+    res.data.items[2].remark = { text: 'Torn cover', byName: 'Alex Doe', at: '' };
     await openChecklist(res);
-    const seat = tileNamed('Seat');
-    expect(seat.querySelectorAll('[data-insp-remark]')).toHaveLength(2);
-    expect(lines(seat)[1].querySelector('.mb-insp-remark').textContent).toContain('Torn cover');
-
+    expect(text(tile('seat black|red').querySelector('.mb-insp-remark'))).toContain('Torn cover');
     MApp.Inspection.editRemark = jest.fn();
-    lines(seat)[0].querySelector('[data-insp-remark]').click();
+    tile('seat white|blue').querySelector('[data-insp-remark]').click();
     expect(MApp.Inspection.editRemark).toHaveBeenCalledWith('seat white|blue');
+    expect(MApp.Api.mutate).not.toHaveBeenCalled();
   });
 
   test('a cleared lot shows its tiles with every box held', async () => {
@@ -275,15 +259,46 @@ describe('on a tablet', () => {
   });
 });
 
-describe('the screen and the tiles', () => {
-  test('a phone keeps the list', async () => {
+describe('Tiles or List', () => {
+  test('a tablet opens on tiles, a phone on the list, each with the switch saying so', async () => {
+    await openChecklist();
+    expect(viewBtn('tiles').getAttribute('aria-selected')).toBe('true');
+    expect(viewBtn('list').getAttribute('aria-selected')).toBe('false');
+
     tablet = false;
     await openChecklist();
     expect(body().querySelector('.mb-insp-tile')).toBeNull();
     expect(body().querySelectorAll('.mb-insp-row')).toHaveLength(5);
+    expect(viewBtn('list').getAttribute('aria-selected')).toBe('true');
   });
 
-  test('crossing into tiles redraws the open checklist, keeping the remarks being typed', async () => {
+  test('the switch changes the view at once, keeps what was being typed, and the device remembers it', async () => {
+    await openChecklist();
+    document.getElementById('inspection-remarks').value = 'Two seats torn';
+    viewBtn('list').click();
+    expect(body().querySelector('.mb-insp-tile')).toBeNull();
+    expect(body().querySelectorAll('.mb-insp-row')).toHaveLength(5);
+    expect(viewBtn('list').getAttribute('aria-selected')).toBe('true');
+    expect(document.getElementById('inspection-remarks').value).toBe('Two seats torn');
+    expect(localStorage.getItem('mapp.inspectionView')).toBe('list');
+
+    // The next lot, and the app opened again, keep the list.
+    await openChecklist();
+    expect(body().querySelector('.mb-insp-tile')).toBeNull();
+    mount({ keepStorage: true });
+    await openChecklist();
+    expect(body().querySelector('.mb-insp-tile')).toBeNull();
+  });
+
+  test('a phone can have tiles too', async () => {
+    tablet = false;
+    await openChecklist();
+    viewBtn('tiles').click();
+    expect(body().querySelectorAll('.mb-insp-tile')).toHaveLength(5);
+    expect(localStorage.getItem('mapp.inspectionView')).toBe('tiles');
+  });
+
+  test('no choice made: crossing into a tablet\'s width redraws the open checklist as tiles; a choice made holds', async () => {
     tablet = false;
     MApp.Api.call = jest.fn(async name => (name === 'getInspectionLots' ? { success: true, data: [] } : checklist()));
     MApp.Api.mutate = jest.fn();
@@ -293,8 +308,15 @@ describe('the screen and the tiles', () => {
 
     tablet = true;
     listeners.forEach(fn => fn());
-    expect(body().querySelectorAll('.mb-insp-tile')).toHaveLength(3);
+    expect(body().querySelectorAll('.mb-insp-tile')).toHaveLength(5);
     expect(document.getElementById('inspection-remarks').value).toBe('Two seats torn');
+
+    viewBtn('list').click();
+    tablet = false;
+    listeners.forEach(fn => fn());
+    tablet = true;
+    listeners.forEach(fn => fn());
+    expect(body().querySelector('.mb-insp-tile')).toBeNull();
   });
 
   test('tiles are of medium size and keep the photo\'s shape', () => {
@@ -302,12 +324,11 @@ describe('the screen and the tiles', () => {
       const at = STYLES.indexOf(`${sel} {`);
       return STYLES.slice(at, STYLES.indexOf('}', at));
     };
-    // Two across a 1280x800 tablet either way up, three on a wider screen.
-    expect(rule('.mb-insp-list.mb-insp-tiles')).toContain('minmax(min(100%, 18.5rem), 1fr)');
-    // A band of fixed height, the photo whole inside it.
-    expect(rule('.mb-insp-tile-photo')).toContain('height: 9rem');
+    // Four colours side by side on an 800px tablet.
+    expect(rule('.mb-insp-group-tiles')).toContain('minmax(min(100%, 10.5rem), 1fr)');
+    // A 4:3 frame, no taller than 9rem, the photo whole inside it.
+    expect(rule('.mb-insp-photo.mb-insp-photo-tile')).toContain('aspect-ratio: 4 / 3');
+    expect(rule('.mb-insp-photo.mb-insp-photo-tile')).toContain('max-height: 9rem');
     expect(rule('.mb-insp-photo-tile img')).toContain('object-fit: contain');
-    // The tablet test is the app's own.
-    expect(STYLES).toContain('@media (min-width: 600px) and (min-height: 600px) {');
   });
 });

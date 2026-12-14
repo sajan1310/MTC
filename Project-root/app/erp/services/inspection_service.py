@@ -43,11 +43,11 @@ inspector to hold against the shelf; getInspection alone sends it.
 
 Tiles (attach_rows)
 -------------------
-A tablet shows the checklist as tiles, one per item, with a tick line per
-colour (asked 2026-12-14). Which rows share a tile, and what tells their
-colours' items apart, is the Materials List's rule, so the inspector and
-the store read the same groups. getInspection alone sends it; a tick is
-still one row.
+The checklist can show its rows as tiles, one per row, grouped by item
+(asked 2026-12-14). Which rows are one item is the Materials List's rule,
+which folds an item's colour variants together, so the inspector and the
+store read the same groups. getInspection alone sends it; a tick is still
+one row.
 
 Item remarks (owner, 2026-11-17)
 --------------------------------
@@ -437,17 +437,13 @@ def attach_photos(cur, lot, items) -> None:
 
 
 def attach_rows(cur, items) -> None:
-    """Gives each checklist row `row` and `tag`, as the Materials List
-    prints them (materials_list_service._fold), so a tablet can show one
-    tile per item with a tick line per colour (asked 2026-12-14):
-
-      row  the tile the row goes on: its item without the colour words
-           that tell its colour variants apart ("Seat" for "Seat White" in
-           Blue and "Seat Black" in Red), when no colour would then hold
-           two different items; else its own name. A row every colour
-           shares (no colour) keeps its name and is a tile of its own.
-      tag  what tells this colour's item apart on that tile ("White"), or
-           a pool row's bucket; "" for a row every colour shares.
+    """Gives each checklist row `row`, the item its tile is grouped under
+    (asked 2026-12-14): the matrix row the Materials List prints it in
+    (materials_list_service._fold). That is the row's item without the
+    colour words that tell its colour variants apart ("Seat" for "Seat
+    White" in Blue and "Seat Black" in Red) when no colour would then hold
+    two different items, else its own name. A row every colour shares (no
+    colour) keeps its own name.
 
     A pool row's bucket is its photoColor, so attach_photos runs first."""
     # Imported here: materials_list_service imports this module.
@@ -472,7 +468,7 @@ def attach_rows(cur, items) -> None:
     )
     materials_list_service._fold(lines, vocab)
     for item, line in zip(items, lines):
-        item["row"], item["tag"] = line["row"], line["tag"]
+        item["row"] = line["row"]
 
 
 def attach_stock(cur, lot, items) -> None:
