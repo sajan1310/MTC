@@ -152,6 +152,20 @@ test('coloured items are listed as the page groups them: the item and its total,
   ]);
 });
 
+test('the page it prints is not shrunk by the wide-table density tiers: it fits itself', () => {
+  const colours = Array.from({ length: 9 }, (_, i) => `Colour ${i + 1}`);
+  const stock = colours.map(color => ({
+    itemName: 'Grip', row: 'Grip', size: '', color, bucket: '', tag: '', narration: '',
+    qty: 4, unit: 'Pcs', lots: ['LOT-PNT-0041']
+  }));
+  const html = MApp.MaterialsList.pageHtml({ ...LIST, stock });
+  expect(html).toContain('data-fits-itself');
+  expect(MApp.Print.fitDensityFor(html)).toBe('');
+  // Any other wide table still gets its tier.
+  const wide = `<table><tr>${colours.map(c => `<td>${c}</td>`).join('')}<td>x</td><td>y</td></tr></table>`;
+  expect(MApp.Print.fitDensityFor(wide)).toBe('print-fit-compact');
+});
+
 test('changing the date asks again', async () => {
   stub();
   await MApp.MaterialsList.open();

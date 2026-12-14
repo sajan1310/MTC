@@ -41,6 +41,14 @@ Each checklist row also shows what the records say is on hand for its item
 from -- marked when an open lot needs more than that. Read only, for the
 inspector to hold against the shelf; getInspection alone sends it.
 
+Tiles (attach_rows)
+-------------------
+A tablet shows the checklist as tiles, one per item, with a tick line per
+colour (asked 2026-12-14). Which rows share a tile, and what tells their
+colours' items apart, is the Materials List's rule, so the inspector and
+the store read the same groups. getInspection alone sends it; a tick is
+still one row.
+
 Item remarks (owner, 2026-11-17)
 --------------------------------
 Each row can carry the inspector's remark: what is wrong with that item, or
@@ -426,6 +434,45 @@ def attach_photos(cur, lot, items) -> None:
             if match is not None and match["has_photo"]
             else ""
         )
+
+
+def attach_rows(cur, items) -> None:
+    """Gives each checklist row `row` and `tag`, as the Materials List
+    prints them (materials_list_service._fold), so a tablet can show one
+    tile per item with a tick line per colour (asked 2026-12-14):
+
+      row  the tile the row goes on: its item without the colour words
+           that tell its colour variants apart ("Seat" for "Seat White" in
+           Blue and "Seat Black" in Red), when no colour would then hold
+           two different items; else its own name. A row every colour
+           shares (no colour) keeps its name and is a tile of its own.
+      tag  what tells this colour's item apart on that tile ("White"), or
+           a pool row's bucket; "" for a row every colour shares.
+
+    A pool row's bucket is its photoColor, so attach_photos runs first."""
+    # Imported here: materials_list_service imports this module.
+    from . import materials_list_service
+
+    lines = [
+        {
+            "itemName": _text(item.get("itemName")),
+            "size": _text(item.get("size")),
+            "color": _text(item.get("color")),
+            "narration": _text(item.get("narration")),
+            "bucket": _text(item.get("photoColor"))
+            if item.get("photoSource") == "pool"
+            else "",
+        }
+        for item in items
+    ]
+    vocab = (
+        materials_list_service._vocabulary(process_service._get_color_master_names(cur))
+        if any(line["color"] for line in lines)
+        else (set(), [])
+    )
+    materials_list_service._fold(lines, vocab)
+    for item, line in zip(items, lines):
+        item["row"], item["tag"] = line["row"], line["tag"]
 
 
 def attach_stock(cur, lot, items) -> None:
@@ -958,6 +1005,7 @@ def get_inspection(row_idx):
             rows, checks, inspection["baseline"] if inspection else None
         )
         attach_photos(cur, lot, items)
+        attach_rows(cur, items)
         attach_stock(cur, lot, items)
         attach_remarks(inspection, items, removed)
         header = _lot_header(lot, _process_name(cur, lot["process_id"]))

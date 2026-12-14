@@ -607,7 +607,7 @@ App.Production = {
   // resolves its label, so the filter option and the row's own display
   // text can never drift apart.
   getColumnFilterOptions(key) {
-    if (key === 'status') return this.STATUS_OPTIONS.map(s => ({ value: s, label: s }));
+    if (key === 'status') return this.statusFilterOptions();
 
     const values = new Set();
     (App.State.globalProduction || []).forEach(p => {
@@ -628,6 +628,29 @@ App.Production = {
     return [...values]
       .sort((a, b) => a.localeCompare(b))
       .map(v => ({ value: v, label: v }));
+  },
+
+  // The Status filter: the lot's own status, and where its inspection
+  // stands -- the tag under the status (asked 2026-12-14) -- each a group
+  // of its own. A lot must match both groups when both have a pick
+  // (applyColumnFilters). "All checked" is filed with partially complete,
+  // as its tag is (INSPECTION_TAGS).
+  INSPECTION_FILTER_PREFIX: 'inspection:',
+
+  statusFilterOptions() {
+    const lot = this.STATUS_OPTIONS.map(s => ({ value: s, label: s, group: 'Lot status' }));
+    const labels = new Set();
+    const inspection = [];
+    Object.entries(this.INSPECTION_TAGS).forEach(([stage, tag]) => {
+      if (labels.has(tag.label)) return;
+      labels.add(tag.label);
+      inspection.push({ value: this.INSPECTION_FILTER_PREFIX + this.inspectionFilterStage(stage), label: tag.label, group: 'Inspection' });
+    });
+    return lot.concat(inspection);
+  },
+
+  inspectionFilterStage(stage) {
+    return stage === 'complete' ? 'partial' : (stage || '');
   },
 
   // Updates the funnel icon's active state in each header cell to reflect
@@ -678,15 +701,23 @@ App.Production = {
     const searchInput = panel.querySelector('input');
     const optionsList = panel.querySelector('.po-ms-options');
 
+    // Status has two groups, lot status and inspection: all of it in view.
+    if (key === 'status') optionsList.style.maxHeight = '420px';
+
     const renderOptions = (term) => {
       const allOptions = this.getColumnFilterOptions(key);
       const selected = App.State.productionColumnFilters[key] || [];
       const t = (term || '').toLowerCase().trim();
       const visible = allOptions.filter(o => !t || o.label.toLowerCase().includes(t));
 
+      // A group's name above its first option (Status: Lot status,
+      // Inspection); a heading, not a choice.
+      let group = '';
       optionsList.innerHTML = visible.map(o => {
         const on = selected.includes(o.value);
-        return `<li class="po-ms-option${on ? ' checked' : ''}" data-value="${escapeHtml(o.value)}">
+        const head = o.group && o.group !== group ? `<li class="po-ms-group" role="presentation">${escapeHtml(o.group)}</li>` : '';
+        group = o.group || '';
+        return `${head}<li class="po-ms-option${on ? ' checked' : ''}" data-value="${escapeHtml(o.value)}">
           <span class="po-ms-check">${on ? '✓' : ''}</span>
           <span>${escapeHtml(o.label)}</span>
         </li>`;
@@ -769,9 +800,24 @@ App.Production = {
       if (productTag.length && !productTag.includes(p.productId || '')) return false;
       if (assignedBy.length && !assignedBy.includes(App.Utils.formatNameCase(p.assignedBy))) return false;
       if (assignedTo.length && !assignedTo.includes(App.Utils.formatNameCase(p.assignedTo))) return false;
-      if (status.length && !status.includes(p.status || '')) return false;
+      if (status.length && !this.matchesStatusFilter(p, status)) return false;
       return true;
     });
+  },
+
+  // A lot's own status among the lot statuses picked, and its inspection
+  // among the inspection tags picked: either group with no pick lets every
+  // lot through, and so does an inspection group with every tag picked
+  // (Select All), which would otherwise drop the lots with no tag -- a
+  // Cancelled lot never inspected.
+  matchesStatusFilter(p, picked) {
+    const prefix = this.INSPECTION_FILTER_PREFIX;
+    const lot = picked.filter(v => !v.startsWith(prefix));
+    const stages = picked.filter(v => v.startsWith(prefix)).map(v => v.slice(prefix.length));
+    if (lot.length && !lot.includes(p.status || '')) return false;
+    const every = this.statusFilterOptions().filter(o => o.value.startsWith(prefix)).length;
+    if (stages.length && stages.length < every && !stages.includes(this.inspectionFilterStage(p.inspectionStage))) return false;
+    return true;
   },
 
   // Field/direction combos picked from the toolbar's ⇅ menu or a sortable

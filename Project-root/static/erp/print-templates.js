@@ -2204,8 +2204,15 @@ const PrintTemplates = {
   // the date and a LOTS box. Below it the page is tried at denser and denser
   // settings, and the first that fits is kept: smaller type first, then long
   // lists split into two columns side by side and small matrices paired, then
-  // smaller type again. A matrix of more than MAX_COLS colours is split into
-  // tables of fewer rather than squeezed past reading.
+  // smaller type again. A matrix with more colours than its setting's type
+  // allows is split into tables of fewer rather than squeezed past reading.
+  // A list too long for one page even at the smallest setting takes the
+  // fewest pages it can, at the largest type that still needs no more.
+  //
+  // The type is 35% larger than it first was (2026-12-14: "the print out is
+  // very small to read"): 18px at most, 11px at least. The page is marked
+  // data-fits-itself, so the print paths' column-count density tiers
+  // (App.Print.columnCount) leave the sizes it chose alone.
   //
   // Returns the page as HTML. Measured in an off-screen box at the printable
   // page width (deps.pageWidthPx / pageHeightPx, both shells' A4 minus its
@@ -2320,27 +2327,26 @@ const PrintTemplates = {
     // Most generous first. `cols: 2` lets a long list split into two side
     // by side and pairs small matrices; `small` is the size of the details
     // riding beside a name, `qty` of the quantities, which are what the
-    // store reads off the page.
-    // Two columns come in while the type is still large: a list in two
-    // columns at 13px reads better than one column at 11px.
+    // store reads off the page. Two columns come in while the type is still
+    // large: a list in two columns at 18px reads better than one at 15px.
+    //
+    // `maxCols` is the colours one table carries at that size -- past it a
+    // "120 Pcs" no longer fits its column on A4, so the matrix is split --
+    // and `pairCols` the most a matrix may have and still sit in half the
+    // page beside another.
     const TIERS = [
-      { cols: 1, font: 13, small: 11, qty: 14, pad: '5px 8px', line: 18, gap: 12 },
-      { cols: 1, font: 12, small: 10.5, qty: 13, pad: '4px 7px', line: 16, gap: 10 },
-      { cols: 2, font: 13, small: 11, qty: 14, pad: '4px 7px', line: 17, gap: 10 },
-      { cols: 2, font: 12, small: 10.5, qty: 13, pad: '3px 6px', line: 16, gap: 9 },
-      { cols: 2, font: 11, small: 9.5, qty: 12, pad: '3px 5px', line: 14, gap: 8 },
-      { cols: 2, font: 10, small: 9, qty: 11, pad: '2px 4px', line: 13, gap: 6 },
-      { cols: 2, font: 9, small: 8, qty: 10, pad: '1px 3px', line: 11, gap: 5 },
-      { cols: 2, font: 8, small: 7, qty: 9, pad: '1px 3px', line: 10, gap: 4 }
+      { cols: 1, font: 18, small: 15, qty: 19, pad: '7px 11px', line: 24, gap: 16, maxCols: 5, pairCols: 1 },
+      { cols: 1, font: 16, small: 14, qty: 18, pad: '5px 9px', line: 22, gap: 14, maxCols: 6, pairCols: 1 },
+      { cols: 2, font: 18, small: 15, qty: 19, pad: '5px 9px', line: 23, gap: 14, maxCols: 5, pairCols: 1 },
+      { cols: 2, font: 16, small: 14, qty: 18, pad: '4px 8px', line: 22, gap: 12, maxCols: 6, pairCols: 2 },
+      { cols: 2, font: 15, small: 13, qty: 16, pad: '4px 7px', line: 19, gap: 11, maxCols: 7, pairCols: 2 },
+      { cols: 2, font: 14, small: 12, qty: 15, pad: '3px 5px', line: 18, gap: 8, maxCols: 8, pairCols: 3 },
+      { cols: 2, font: 12, small: 11, qty: 14, pad: '1px 4px', line: 15, gap: 7, maxCols: 9, pairCols: 3 },
+      { cols: 2, font: 11, small: 10, qty: 12, pad: '1px 4px', line: 14, gap: 5, maxCols: 10, pairCols: 3 }
     ];
     // A list this short is not worth splitting: two stubs side by side
     // read worse than one short table, and save a line or two.
     const SPLIT_MIN_ROWS = 5;
-    // Colours one table carries: past this a "10 Pcs" no longer fits its
-    // column on A4, so the matrix is split.
-    const MAX_COLS = 10;
-    // A matrix this narrow fits half the page, beside another.
-    const PAIR_MAX_COLS = 3;
 
     // The Production Sheet's rule for item names: a run of two or more
     // hyphens is the author's own separator and prints as a space; a single
@@ -2414,14 +2420,14 @@ const PrintTemplates = {
     };
 
 
-    // A matrix as the tables it prints in: itself, or past MAX_COLS colours
-    // that many tables of fewer, each with the rows that use its colours. A
-    // split row's total is printed once, in the last table it is in; the
-    // tables before point down to it.
-    const tablesOf = m => {
+    // A matrix as the tables it prints in: itself, or past the setting's
+    // maxCols colours that many tables of fewer, each with the rows that use
+    // its colours. A split row's total is printed once, in the last table it
+    // is in; the tables before point down to it.
+    const tablesOf = (m, t) => {
       const n = m.columns.length;
-      if (n <= MAX_COLS) return [{ ...m, total: n > 1, totalHere: () => true }];
-      const parts = Math.ceil(n / MAX_COLS);
+      if (n <= t.maxCols) return [{ ...m, total: n > 1, totalHere: () => true }];
+      const parts = Math.ceil(n / t.maxCols);
       const size = Math.ceil(n / parts);
       const slices = Array.from({ length: parts }, (_, i) => m.columns.slice(i * size, (i + 1) * size));
       const uses = (r, cols) => cols.some(c => r.cells.has(c.key));
@@ -2488,8 +2494,8 @@ const PrintTemplates = {
       } else if (s.flat.length) {
         blocks.push({ narrow: two, draw: half => (half ? halfTable(s, s.flat, 0, t) : fullTable(s, s.flat, t)) });
       }
-      s.matrices.flatMap(tablesOf).forEach(m => blocks.push({
-        narrow: two && m.columns.length <= PAIR_MAX_COLS,
+      s.matrices.flatMap(m => tablesOf(m, t)).forEach(m => blocks.push({
+        narrow: two && m.columns.length <= t.pairCols,
         draw: half => matrixTable(m, t, half)
       }));
       const drawn = [];
@@ -2548,10 +2554,10 @@ const PrintTemplates = {
       <div style="font-size:20px;color:#1a1a1a;font-weight:800;line-height:1.15;margin-top:2px;">${esc(nameCase(d.contractor || ''))}</div>
     </div>
     <div style="display:table-cell;vertical-align:middle;width:1px;white-space:nowrap;text-align:right;padding-left:16px;font-size:0;">
-      <div style="display:inline-block;vertical-align:middle;font-size:12px;font-weight:700;color:#1a1a1a;line-height:1.3;">${esc(d.dateDisplay || d.date || '')}</div>
-      <div style="display:inline-block;vertical-align:middle;margin-left:10px;background:#e8f5e9;border:1px solid ${BRAND};border-radius:7px;padding:1px 11px 2px;text-align:center;${EXACT}">
-        <span style="font-size:8px;color:#146c43;text-transform:uppercase;letter-spacing:0.5px;">Lots</span>
-        <div style="font-size:17px;font-weight:800;color:#146c43;line-height:1.05;">${lots.length}</div>
+      <div style="display:inline-block;vertical-align:middle;font-size:16px;font-weight:700;color:#1a1a1a;line-height:1.3;">${esc(d.dateDisplay || d.date || '')}</div>
+      <div style="display:inline-block;vertical-align:middle;margin-left:12px;background:#e8f5e9;border:1px solid ${BRAND};border-radius:7px;padding:1px 13px 2px;text-align:center;${EXACT}">
+        <span style="font-size:11px;color:#146c43;text-transform:uppercase;letter-spacing:0.5px;">Lots</span>
+        <div style="font-size:23px;font-weight:800;color:#146c43;line-height:1.05;">${lots.length}</div>
       </div>
     </div>
   </div>
@@ -2560,7 +2566,7 @@ const PrintTemplates = {
     // Every text-bearing element sets its own colour: the desktop preview
     // sits in the page's own DOM, and in the dark theme it would otherwise
     // inherit near-white text onto this white paper.
-    const page = t => `<div class="materials-list-page" style="background:#fff;color:#1a1a1a;font-family:'Segoe UI',Arial,sans-serif;font-size:${t.font}px;line-height:1.35;padding:8px 16px 10px 16px;margin:0;box-sizing:border-box;width:100%;border-top:4px solid ${BRAND};${EXACT}">
+    const page = t => `<div class="materials-list-page" data-fits-itself style="background:#fff;color:#1a1a1a;font-family:'Segoe UI',Arial,sans-serif;font-size:${t.font}px;line-height:1.35;padding:8px 16px 10px 16px;margin:0;box-sizing:border-box;width:100%;border-top:4px solid ${BRAND};${EXACT}">
   ${header}
   ${lotsHtml(t)}
   ${sections.map(s => sectionHtml(s, t)).join('')}
@@ -2579,18 +2585,24 @@ const PrintTemplates = {
     probe.style.cssText = `position:fixed;left:-10000px;top:0;visibility:hidden;width:${widthPx}px;`;
     host.appendChild(probe);
     let html = '';
+    let best = null;
     try {
       // Both ways, as the Production Sheet's fit: the height alone let a
       // page that was too WIDE pass, and it printed with its right-hand
-      // column cut off. Two px of slack on the width for rounding.
+      // column cut off. Two px of slack on the width for rounding. A list
+      // that fits one page at no setting keeps the first setting that needs
+      // the fewest pages: two readable pages, not two pages of tiny type.
       for (const tier of TIERS) {
         html = page(tier);
         probe.innerHTML = html;
-        if (probe.offsetHeight <= heightPx && probe.scrollWidth <= probe.clientWidth + 2) break;
+        if (probe.scrollWidth > probe.clientWidth + 2) continue;
+        const pages = Math.max(1, Math.ceil(probe.offsetHeight / heightPx));
+        if (!best || pages < best.pages) best = { html, pages };
+        if (pages === 1) break;
       }
     } finally {
       probe.remove();
     }
-    return html;
+    return best ? best.html : html;
   }
 };

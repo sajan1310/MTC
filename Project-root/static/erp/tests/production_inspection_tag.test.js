@@ -48,7 +48,10 @@ beforeAll(() => {
     'global.escapeHtml = escapeHtml;',
     'global.toNumber = toNumber;',
     'global.formatCurrency = formatCurrency;',
-    'global.PO_STATUS = PO_STATUS;'
+    'global.PO_STATUS = PO_STATUS;',
+    // The Status filter runs the date window too (filterData).
+    'global.inDateRange = inDateRange;',
+    'global.parseRecordDate = parseRecordDate;'
   ].join('\n'));
   // eslint-disable-next-line no-eval
   eval(read('core.js').replace(/^const App = /m, 'global.App = '));
@@ -123,4 +126,60 @@ test('Inspections loading its list keeps the Production Log current', async () =
   await App.Inspection.load();
 
   expect(tag(1).textContent).toBe('Inspection partially complete');
+});
+
+describe('the Status filter, by inspection too (asked 2026-12-14)', () => {
+  const statusBtn = () => document.querySelector('#productionLogSubTab .th-filter-btn[data-filter-key="status"]');
+  const openPanel = () => {
+    App.Production.toggleColumnFilter({ stopPropagation() {}, currentTarget: statusBtn() }, 'status');
+    return document.getElementById('productionColFilterPanel');
+  };
+  const option = (panel, label) => [...panel.querySelectorAll('.po-ms-option')]
+    .find(li => li.textContent.trim() === label);
+  const shown = () => App.State.filteredProduction.map(p => p.lotNumber).sort();
+
+  afterEach(() => App.Production.clearColumnFilters());
+
+  test('the header button opens it', () => {
+    expect(statusBtn().getAttribute('onclick')).toContain("toggleColumnFilter(event, 'status')");
+  });
+
+  test('its panel lists the lot statuses and the inspection tags, each under a heading of its own', () => {
+    const panel = openPanel();
+    expect([...panel.querySelectorAll('.po-ms-group')].map(h => h.textContent)).toEqual(['Lot status', 'Inspection']);
+    expect([...panel.querySelectorAll('.po-ms-options > li')].map(li => li.textContent.trim())).toEqual([
+      'Lot status', 'Pending', 'In Progress', 'Completed', 'Cancelled',
+      'Inspection', 'Inspection Pending', 'Inspection partially complete', 'Needs admin review', 'Inspected'
+    ]);
+    // A heading is not a choice.
+    panel.querySelector('.po-ms-group').click();
+    expect(App.State.productionColumnFilters.status).toEqual([]);
+  });
+
+  test('a tag picked shows the lots with it, partially complete with all checked', () => {
+    let panel = openPanel();
+    option(panel, 'Inspection partially complete').click();
+    expect(shown()).toEqual(['LOT-B', 'LOT-C']);
+    expect(statusBtn().classList.contains('active')).toBe(true);
+
+    panel = document.getElementById('productionColFilterPanel');
+    option(panel, 'Inspected').click();
+    expect(shown()).toEqual(['LOT-B', 'LOT-C', 'LOT-E']);
+  });
+
+  test('a lot status and a tag together: lots with both', () => {
+    const panel = openPanel();
+    option(panel, 'Completed').click();
+    expect(shown()).toEqual(['LOT-E']);
+    option(document.getElementById('productionColFilterPanel'), 'Inspection Pending').click();
+    expect(shown()).toEqual([]);
+    option(document.getElementById('productionColFilterPanel'), 'Pending').click();
+    expect(shown()).toEqual(['LOT-A']);
+  });
+
+  test('Select All still shows every lot, the ones with no tag too', () => {
+    const panel = openPanel();
+    panel.querySelector('[data-action="select-all"]').click();
+    expect(shown()).toEqual(LOTS.map(l => l.lotNumber).sort());
+  });
 });

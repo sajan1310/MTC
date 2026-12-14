@@ -235,3 +235,23 @@ test('Print lays the same page into the print container', async () => {
   expect(trigger).toHaveBeenCalledWith('print-bulk-container', 'MAT_RameshKumar_310314', { cellsOwn: true });
   expect(document.getElementById('print-bulk-body').innerHTML).toContain('Stock Items');
 });
+
+test('a wide colour matrix does not shrink the printed page: the list fits itself', async () => {
+  // Nine colours: Item + 9 + Total is eleven columns, which put every cell
+  // of the page at 10px before (2026-12-14: "the print out is very small").
+  const colours = Array.from({ length: 9 }, (_, i) => `Colour ${i + 1}`);
+  const stock = colours.map(color => ({
+    itemName: 'Grip', row: 'Grip', size: '', color, bucket: '', tag: '', narration: '',
+    qty: 4, unit: 'Pcs', lots: ['LOT-PNT-0041']
+  }));
+  stub({ success: true, data: { ...LIST, stock } });
+  await show();
+  const html = App.MaterialsList.buildHtml(App.MaterialsList.data);
+
+  expect(html).toContain('data-fits-itself');
+  expect(App.Print.fitDensityFor(html)).toBe('');
+  const printed = jest.spyOn(window, 'print').mockImplementation(() => {});
+  App.MaterialsList.print();
+  expect(document.getElementById('print-bulk-container').className).not.toMatch(/print-fit-/);
+  printed.mockRestore();
+});

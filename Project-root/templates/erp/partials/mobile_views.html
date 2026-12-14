@@ -785,6 +785,15 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
     <input type="search" id="production-search" placeholder="Lot, process, contractor, colour…" aria-label="Search production lots" autocomplete="off">
   </div>
+  <!-- Where each lot's inspection stands, the tag under its status (asked
+       2026-12-14). MApp.Production.filterInspection. -->
+  <div class="mb-filter-chip-row" id="production-insp-filter-bar" role="group" aria-label="Filter by inspection">
+    <button type="button" class="mb-filter-chip active" data-prod-insp="" onclick="MApp.Production.filterInspection('')">All</button>
+    <button type="button" class="mb-filter-chip" data-prod-insp="not_started" onclick="MApp.Production.filterInspection('not_started')">Inspection Pending</button>
+    <button type="button" class="mb-filter-chip" data-prod-insp="partial" onclick="MApp.Production.filterInspection('partial')">Inspection partially complete</button>
+    <button type="button" class="mb-filter-chip" data-prod-insp="needs_review" onclick="MApp.Production.filterInspection('needs_review')">Needs admin review</button>
+    <button type="button" class="mb-filter-chip" data-prod-insp="cleared" onclick="MApp.Production.filterInspection('cleared')">Inspected</button>
+  </div>
   <div class="mb-list" id="production-list">
     <div class="mb-skel mb-skel-card"></div>
     <div class="mb-skel mb-skel-card"></div>

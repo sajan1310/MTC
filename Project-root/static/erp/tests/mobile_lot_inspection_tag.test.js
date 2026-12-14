@@ -105,3 +105,78 @@ test('nothing moved, nothing is redrawn', () => {
   MApp.Production.syncInspectionStages([{ rowIdx: 1, inspection: { stage: 'not_started' } }]);
   expect(cardFor('LOT-A')).toBe(before);
 });
+
+describe('the inspection chips over the list (asked 2026-12-14)', () => {
+  const VIEWS_HTML = fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', 'templates', 'erp', 'partials', 'mobile_views.html'), 'utf8'
+  );
+  const chipRow = () => {
+    const at = VIEWS_HTML.indexOf('id="production-insp-filter-bar"');
+    const open = VIEWS_HTML.lastIndexOf('<div', at);
+    return VIEWS_HTML.slice(open, VIEWS_HTML.indexOf('</div>', at) + '</div>'.length);
+  };
+  const shown = () => [...document.querySelectorAll('#production-list .mb-card .mb-card-title')]
+    .map(t => t.textContent).sort();
+  const chip = stage => document.querySelector(`#production-insp-filter-bar [data-prod-insp="${stage}"]`);
+
+  beforeEach(() => {
+    document.getElementById('production-list').insertAdjacentHTML('beforebegin', chipRow());
+  });
+
+  test('the Production screen offers every tag, and All, each chip calling the filter with its own stage', () => {
+    const chips = [...document.querySelectorAll('#production-insp-filter-bar .mb-filter-chip')];
+    expect(chips.map(c => c.textContent)).toEqual([
+      'All', 'Inspection Pending', 'Inspection partially complete', 'Needs admin review', 'Inspected'
+    ]);
+    chips.forEach(c => {
+      expect(c.getAttribute('onclick')).toBe(`MApp.Production.filterInspection('${c.dataset.prodInsp}')`);
+    });
+    expect(chip('').classList.contains('active')).toBe(true);
+  });
+
+  test('a chip shows only the lots with that tag, partially complete with all checked', () => {
+    MApp.Production.filterInspection('partial');
+    expect(shown()).toEqual(['LOT-B', 'LOT-C']);
+    expect(chip('partial').classList.contains('active')).toBe(true);
+    expect(chip('partial').getAttribute('aria-pressed')).toBe('true');
+    expect(chip('').classList.contains('active')).toBe(false);
+
+    MApp.Production.filterInspection('not_started');
+    expect(shown()).toEqual(['LOT-A']);
+    MApp.Production.filterInspection('cleared');
+    expect(shown()).toEqual(['LOT-E']);
+    MApp.Production.filterInspection('');
+    expect(shown()).toHaveLength(LOTS.length);
+  });
+
+  test('it narrows a search too, and what prints is what it leaves, saying which tag', () => {
+    MApp.Production.onSearch('LOT-D');
+    MApp.Production.filterInspection('needs_review');
+    expect(shown()).toEqual(['LOT-D']);
+    expect(MApp.Production.filtered.map(l => l.lotNumber)).toEqual(['LOT-D']);
+
+    MApp.Print.report = jest.fn();
+    MApp.Production.printReport();
+    expect(MApp.Print.report.mock.calls[0][0].subtitle).toContain('Needs admin review');
+    expect(MApp.Print.report.mock.calls[0][0].rows.map(l => l.lotNumber)).toEqual(['LOT-D']);
+  });
+
+  test('a tag no lot has says so, and how to see every lot', () => {
+    MApp.Production.lots = MApp.Production.lots.filter(l => l.inspectionStage !== 'cleared');
+    MApp.Production.entries = MApp.Search.index(MApp.Production.lots, MApp.Production.SEARCH);
+    MApp.Production.filterInspection('cleared');
+    const list = document.getElementById('production-list');
+    expect(list.textContent).toContain('No lot is at “Inspected”');
+    expect(list.textContent).toContain('Tap All');
+  });
+
+  // As the search box does: a retried load keeps what is on screen.
+  test('a fresh load starts from the chip on screen', async () => {
+    MApp.Production.filterInspection('partial');
+    MApp.Production._inspFilter = '';
+    MApp.Api.callCached = jest.fn(async () => ({ success: false, message: 'offline' }));
+    MApp.Api.call = jest.fn(async () => ({ success: false }));
+    await MApp.Production.load();
+    expect(MApp.Production._inspFilter).toBe('partial');
+  });
+});
