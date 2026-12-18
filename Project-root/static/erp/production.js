@@ -4550,10 +4550,14 @@ App.Production = {
   // path rather than trusting a zip nothing corroborates.
   _positionalRowsAgreeWithNames(rows) {
     return (rows || []).every(row => {
-      const residues = new Set((row.cells || [])
+      const cells = row.cells || [];
+      const residues = new Set(cells
         .map(c => this._stripAllColorTokens(c.itemName || '').trim().toLowerCase())
         .filter(Boolean));
-      return residues.size <= 1;
+      // And one size: a row has one Size box, and saving writes it onto
+      // every cell (serializeColorMatrix), so two sizes cannot share a row.
+      const sizes = new Set(cells.map(c => String(c.size || '').trim().toLowerCase()));
+      return residues.size <= 1 && sizes.size <= 1;
     });
   },
 
@@ -4679,6 +4683,17 @@ App.Production = {
     if (!disjoint || !evenCounts) return [...untouched, ...pairGroups.flatMap(g => g.rows)];
 
     const merged = Array.from({ length: counts[0] }, (_, i) => pairGroups.flatMap(g => g.rows[i]));
+    // Position is a guess here exactly as in Pass 2, and is checked the same
+    // way before it is trusted. Each pair's rows come in the order its recipe
+    // rows list them, and two pairs need not list them alike: LOT-PKG009-0013
+    // has RED-BLUE as Backrest, Chain Cover, Rim Paper and PINK-PURPLE as
+    // Chain Cover, Backrest, Rim Paper. The zip put each Backrest beside the
+    // other pair's Chain Cover under one Size box, and saving gave each the
+    // other's size (LOT-PKG004-0008, corrected by hand on 2026-11-24). Left
+    // apart, Pass 4 joins the rows whose names agree.
+    if (!this._positionalRowsAgreeWithNames(merged.map(cells => ({ cells })))) {
+      return [...untouched, ...pairGroups.flatMap(g => g.rows)];
+    }
     return [...untouched, ...merged];
   },
 

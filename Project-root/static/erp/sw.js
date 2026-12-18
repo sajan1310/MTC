@@ -639,7 +639,11 @@
 // v135: the Production Log's Status filter also filters by inspection tag
 // (Inspection Pending, partially complete, Needs admin review, Inspected),
 // in a group of its own. production.js and styles.css are precached.
-const CACHE_NAME = 'erp-shell-v135';
+// v136: a reopened lot's Per-Color Components table no longer pairs one
+// colour pair's sticker with another part of the other pair's set (a
+// RED-BLUE Backrest beside a PINK-PURPLE Chain Cover, under one Size), and
+// no row joins two sizes. production.js is precached.
+const CACHE_NAME = 'erp-shell-v136';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

@@ -324,7 +324,10 @@
 // colour as subtitle, stock as caption -- and a Tiles | List switch over
 // the checklist keeps the inspector's choice on the device. mobile.js and
 // mobile_styles.css carry it.
-const CACHE_NAME = 'erp-mobile-shell-v125';
+// v126: a Production Sheet groups two colour pairs' sticker sets part by
+// part (Backrest with Backrest), not by the order each pair's lines were
+// saved in, and no row joins two sizes. mobile.js carries it.
+const CACHE_NAME = 'erp-mobile-shell-v126';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

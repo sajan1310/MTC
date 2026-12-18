@@ -17795,10 +17795,13 @@ MApp.SheetGrouping = {
   // production.js#_positionalRowsAgreeWithNames
   _positionalRowsAgreeWithNames(rows) {
     return (rows || []).every(row => {
-      const residues = new Set((row.cells || [])
+      const cells = row.cells || [];
+      const residues = new Set(cells
         .map(c => this._stripAllColorTokens(c.itemName || '').trim().toLowerCase())
         .filter(Boolean));
-      return residues.size <= 1;
+      // And one size: a sheet row prints one Size.
+      const sizes = new Set(cells.map(c => String(c.size || '').trim().toLowerCase()));
+      return residues.size <= 1 && sizes.size <= 1;
     });
   },
 
@@ -17869,6 +17872,11 @@ MApp.SheetGrouping = {
     if (!disjoint || !evenCounts) return [...untouched, ...pairGroups.flatMap(g => g.rows)];
 
     const merged = Array.from({ length: counts[0] }, (_, i) => pairGroups.flatMap(g => g.rows[i]));
+    // Checked before it is trusted, as desktop does: two pairs need not list
+    // their stickers in the same order (LOT-PKG009-0013).
+    if (!this._positionalRowsAgreeWithNames(merged.map(cells => ({ cells })))) {
+      return [...untouched, ...pairGroups.flatMap(g => g.rows)];
+    }
     return [...untouched, ...merged];
   },
 
