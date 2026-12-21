@@ -643,7 +643,11 @@
 // colour pair's sticker with another part of the other pair's set (a
 // RED-BLUE Backrest beside a PINK-PURPLE Chain Cover, under one Size), and
 // no row joins two sizes. production.js is precached.
-const CACHE_NAME = 'erp-shell-v136';
+// v137: the Create/Edit Lot form's Per-Color Components and Per-Process
+// Pool tables show under every quantity what its source holds (the Stock
+// figure, or the colour's Warehouse Pool bucket), red when the lot needs
+// more than that. production.js and styles.css are precached.
+const CACHE_NAME = 'erp-shell-v137';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

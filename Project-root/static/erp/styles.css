@@ -3844,6 +3844,19 @@
     padding: 4px 6px;
   }
 
+  /* What a per-colour cell's source holds, under its quantity
+     (App.Production.refreshColorStock). One line, cut short rather than
+     wrapped: a wrapped figure would make its whole row a line taller. */
+  .prod-color-table .matrix-stock {
+    margin-top: 2px;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    text-align: right;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* A component quantity typed by hand (production.js, _markManualQty). It
      no longer follows the lot's colours and quantities, so it is marked
      apart from the recipe-derived figures beside it. */
