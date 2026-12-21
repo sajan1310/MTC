@@ -6537,6 +6537,8 @@ App.Production = {
     // Dropping the only row that held a column's quantity empties that
     // column, so this is a collapse trigger like any other.
     this._refreshMatrixColumns();
+    // Its quantities no longer count toward what the lot needs.
+    this.refreshColorStock();
   },
 
   handleMatrixSourceChange(selectEl) {
@@ -7406,9 +7408,13 @@ App.Production = {
     const processId = document.getElementById('productionProcessId')?.value;
 
     try {
-      const [wipRes, stockRes] = await Promise.all([
+      const [wipRes, stockRes, poolRes] = await Promise.all([
         processId ? Api.call('getProcessWipData', processId) : Promise.resolve({ success: true, data: [] }),
-        Api.call('getStockData')
+        Api.call('getStockData'),
+        // The colour buckets the per-colour tables' stock line reads (see
+        // refreshColorStock). Cached for this form load, so no second fetch;
+        // its failure costs that line only, not the hints above it.
+        this._fetchWarehousePoolData().catch(() => null)
       ]);
       const wip = wipRes.success ? (wipRes.data || []) : [];
       const stock = stockRes.success ? (stockRes.data || []) : [];
@@ -7446,6 +7452,13 @@ App.Production = {
           availEl.innerText = entry ? `${this.formatQty(entry.currentStock)} avail.` : '0 avail.';
         }
       });
+
+      this._colorStockData = {
+        stock: stockRes.success ? stock : null,
+        poolAvail: (poolRes && poolRes.success) ? this._poolAvailByItemColor(poolRes.data || []) : null
+      };
+      this._bindColorStockRefresh();
+      this.refreshColorStock();
     } catch (err) {
       // Ignored -- availability hints are advisory, not blocking.
     }
@@ -7456,6 +7469,256 @@ App.Production = {
     // checklist row backed by a plain ITEM input picks up the Stock this
     // call just loaded. Never throws -- see its own catch.
     await this.refreshColorChecklistAvailability(processId);
+  },
+
+  // ── Stock in the per-colour tables ─────────────────────────────────────
+  // Under every quantity of the Per-Color Components table and of the
+  // Per-Process Pool tables: what the source that cell draws on holds now.
+  // For an Item row that is the Stock page's figure. For a Pool row it is
+  // the Warehouse Pool bucket the save draws from: its picked bucket, else
+  // its column (production_service._pool_bucket_color). The line turns red
+  // below zero, or when the source can't cover what the whole lot needs
+  // from it: every colour of both tables and the Common table together, as
+  // the save sends them. It only warns, like this form's other hints: a lot
+  // short of stock still saves.
+  //
+  // A lot takes its materials out of Stock and the Pool only once it is
+  // Completed (stock_service._PRODUCTION_CONSUMED_SQL,
+  // _validate_pool_availability). For a new lot or an open one, the figure
+  // is all there is to draw on. For a Completed lot being edited, it is
+  // what is left AFTER this lot, so only a need above what the lot already
+  // used can be short. A lot received in part has used a share of its
+  // materials colour by colour (lot_receipts), which this form can't know,
+  // so there only a figure below zero is flagged.
+  //
+  // Reads only what refreshPoolAvailability last loaded, so it is cheap
+  // enough to run on every keystroke in the tables.
+  _colorStockData: null,
+
+  // Which source one component line draws on, keyed as the save groups its
+  // needs: an Item by name and size, a Pool line by name and bucket ('' for
+  // COMMON or blank, which draws on the item's total).
+  _stockSourceOf(line) {
+    const name = String((line && line.itemName) || '').trim();
+    if (!name) return null;
+    if (String(line.sourceType || '').trim().toUpperCase() === 'POOL') {
+      const bucket = String(line.poolColor || line.colorGroup || '').trim();
+      const scoped = bucket !== '' && bucket.toUpperCase() !== 'COMMON';
+      return {
+        pool: true,
+        name,
+        bucket: scoped ? bucket : '',
+        key: `pool|${name.toLowerCase()}|${scoped ? bucket.toLowerCase() : ''}`
+      };
+    }
+    const size = String(line.size || '').trim();
+    return { pool: false, name, size, key: `item|${name.toLowerCase()}|${size.toLowerCase()}` };
+  },
+
+  // A line's quantity in the unit its source counts in: the item's Base
+  // Unit, by the save's own rule (App.Utils.baseUnitsPer). A Pool line
+  // converts against its name alone, as warehouse_service.pool_component_qty
+  // does, and a unit that can't be converted is taken as entered, as there.
+  _qtyInStockUnit(line) {
+    const qty = toNumber(line.qty);
+    const unit = String(line.unit || '').trim();
+    if (!unit || !qty || typeof App.Utils.baseUnitsPer !== 'function') return qty;
+    const isPool = String(line.sourceType || '').trim().toUpperCase() === 'POOL';
+    const item = typeof App.Utils.findItemRecord === 'function'
+      ? App.Utils.findItemRecord(line.itemName, isPool ? '' : line.size)
+      : null;
+    const per = App.Utils.baseUnitsPer(unit, item);
+    return (per === null || !Number.isFinite(per)) ? qty : qty * per;
+  },
+
+  // What the lot being edited has already taken from each source, and
+  // whether a shortfall can be judged at all (see the block above).
+  _editedLotDraw() {
+    const drawn = new Map();
+    const rowIdx = document.getElementById('productionRowIdx')?.value;
+    if (!rowIdx) return { judged: true, completed: false, partReceived: false, drawn };
+    const lot = (App.State.globalProduction || []).find(p => String(p.rowIdx) === String(rowIdx));
+    if (!lot) return { judged: false, completed: false, partReceived: false, drawn };
+    // The SAVED status, which is what Stock and the Pool reflect now,
+    // whatever the form's Status box has been changed to since.
+    const completed = String(lot.status || '').trim().toLowerCase() === 'completed';
+    if (!completed) {
+      const partReceived = (Number(lot.receivedQty) || 0) > 0;
+      return { judged: !partReceived, completed: false, partReceived, drawn };
+    }
+    (lot.componentsConsumed || []).forEach(c => {
+      const src = this._stockSourceOf(c);
+      if (src) drawn.set(src.key, (drawn.get(src.key) || 0) + this._qtyInStockUnit(c));
+    });
+    return { judged: true, completed: true, partReceived: false, drawn };
+  },
+
+  // { qty } held by one source, or { missing } when that can't be said:
+  // 'unloaded' when its list failed to load, 'unlisted' for an Item with no
+  // row on the Stock page (which shows no figure for it either).
+  _onHandFor(src, data) {
+    if (src.pool) {
+      if (!data.poolAvail) return { missing: 'unloaded' };
+      const colorMap = data.poolAvail.get(src.name.toLowerCase());
+      // No bucket of it anywhere means nothing to draw on, which is what the
+      // save reads too.
+      if (!colorMap) return { qty: 0 };
+      if (!src.bucket) {
+        let total = 0;
+        colorMap.forEach(q => { total += q; });
+        return { qty: total };
+      }
+      return { qty: this._poolAvailForColor(colorMap, src.bucket) || 0 };
+    }
+    if (!data.stock) return { missing: 'unloaded' };
+    const entry = data.stock.find(s =>
+      App.Utils.sameText(s.name, src.name) && App.Utils.sameText(s.size || '', src.size));
+    return entry ? { qty: Number(entry.currentStock) || 0 } : { missing: 'unlisted' };
+  },
+
+  _selectedItemOption(selectEl) {
+    if (!selectEl || selectEl.value === '') return null;
+    return selectEl.options[selectEl.selectedIndex] || null;
+  },
+
+  // Every quantity cell of the two per-colour tables, with the line it saves
+  // as: the reads serializeColorMatrix and serializePoolColorGroups make,
+  // cell by cell and blank cells included, so a cell shows what it can draw
+  // on before a quantity is typed. `line` is null where no item is picked.
+  _colorStockCells() {
+    const cells = [];
+    const nameOf = opt => (opt ? (opt.dataset.name || opt.textContent || '').trim() : '');
+    const headerColors = this.getMatrixColors();
+    $$('#productionColorMatrixBody tr').forEach(row => {
+      const isMerged = row.dataset.merged === 'true';
+      const size = row.querySelector('.prod-comp-size')?.value.trim() || '';
+      const sourceType = row.querySelector('.prod-comp-source')?.value === 'POOL' ? 'POOL' : 'ITEM';
+      const rowOpt = isMerged ? null : this._selectedItemOption(row.querySelector('.prod-comp-item-select'));
+      headerColors.forEach(({ color, index }) => {
+        const td = row.children[index];
+        const input = td?.querySelector('.matrix-qty');
+        if (!input) return;
+        const opt = isMerged ? this._selectedItemOption(td.querySelector('.prod-comp-item-select')) : rowOpt;
+        const itemName = nameOf(opt);
+        cells.push({
+          td,
+          input,
+          line: itemName ? {
+            itemName,
+            size,
+            sourceType,
+            colorGroup: color,
+            poolColor: sourceType === 'POOL' ? (opt.dataset.poolColor || '') : ''
+          } : null
+        });
+      });
+    });
+    $$('#productionPoolColorGroupsContainer tbody tr').forEach(row => {
+      const itemName = nameOf(this._selectedItemOption(row.querySelector('.prod-comp-item-select')));
+      const size = row.querySelector('.prod-comp-size')?.value.trim() || '';
+      row.querySelectorAll('.pool-group-qty').forEach(input => {
+        const td = input.closest('td');
+        if (!td) return;
+        cells.push({
+          td,
+          input,
+          // No picked bucket: these tables draw on their column's own colour.
+          line: itemName ? { itemName, size, sourceType: 'POOL', colorGroup: input.dataset.color || '', poolColor: '' } : null
+        });
+      });
+    });
+    return cells;
+  },
+
+  refreshColorStock() {
+    const data = this._colorStockData;
+    if (!data) return;
+    const cells = this._colorStockCells();
+    if (cells.length === 0) return;
+
+    const need = new Map();
+    [
+      ...this.serializeComponentsConsumed(),
+      ...this.serializeColorMatrix(),
+      ...this.serializePoolColorGroups()
+    ].forEach(line => {
+      const src = this._stockSourceOf(line);
+      if (src) need.set(src.key, (need.get(src.key) || 0) + this._qtyInStockUnit(line));
+    });
+    const lot = this._editedLotDraw();
+
+    cells.forEach(({ td, input, line }) => {
+      let el = td.querySelector('.matrix-stock');
+      const src = this._stockSourceOf(line);
+      const onHand = src ? this._onHandFor(src, data) : { missing: 'unloaded' };
+      if (onHand.missing === 'unloaded') {
+        if (el) el.remove();
+        return;
+      }
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'matrix-stock';
+        input.insertAdjacentElement('afterend', el);
+      }
+      const label = src.pool ? 'Pool' : 'Stock';
+      if (onHand.missing === 'unlisted') {
+        el.textContent = `${label} –`;
+        el.title = `${src.name}${src.size ? ` ${src.size}` : ''} has no row on the Stock page, so there is no figure to show.`;
+        this._toneColorStock(el, false);
+        return;
+      }
+      const qty = onHand.qty;
+      const needed = need.get(src.key) || 0;
+      const used = lot.drawn.get(src.key) || 0;
+      const shortBy = lot.judged ? needed - used - qty : 0;
+      el.textContent = `${label} ${this.formatQty(qty)}`;
+      el.title = this._colorStockTitle(src, qty, { needed, used, shortBy, lot });
+      this._toneColorStock(el, qty < -0.0001 || shortBy > 0.0001);
+    });
+  },
+
+  _colorStockTitle(src, qty, { needed, used, shortBy, lot }) {
+    const fmt = v => this.formatQty(v);
+    const parts = [];
+    if (src.pool) {
+      parts.push(`Warehouse Pool, ${src.name} — ${src.bucket || 'all colours'}: ${fmt(qty)} available.`);
+    } else {
+      const record = typeof App.Utils.findItemRecord === 'function' ? App.Utils.findItemRecord(src.name, src.size) : null;
+      parts.push(`${src.name}${src.size ? ` ${src.size}` : ''}: ${fmt(qty)} ${(record && record.baseUnit) || 'Pcs'} in stock.`);
+    }
+    if (qty < -0.0001) parts.push('Below zero.');
+    if (lot.partReceived) {
+      parts.push('Part of this lot is received, so some of what it uses is already out of this figure.');
+    } else if (lot.judged) {
+      if (needed > 0) parts.push(`This lot uses ${fmt(needed)} of it in all.`);
+      if (used > 0) parts.push(`This lot is Completed: the ${fmt(used)} it had used is already out of this figure.`);
+      if (shortBy > 0.0001) parts.push(`Short by ${fmt(shortBy)}.`);
+    }
+    return parts.join(' ');
+  },
+
+  _toneColorStock(el, short) {
+    el.classList.toggle('text-danger', short);
+    el.classList.toggle('fw-bold', short);
+    el.classList.toggle('text-muted', !short);
+  },
+
+  // Once per form element, delegated, so rows and columns built later are
+  // covered. It runs after the target's own handler, and a colour's Qty
+  // refills its column's cells synchronously (onColorQtyChanged), so the
+  // need read here is the new one. Only edits that can change a need or a
+  // source count: the colour checklist and the three component tables, not
+  // every keystroke in Remarks.
+  _bindColorStockRefresh() {
+    const form = document.getElementById('productionForm');
+    if (!form || form._colorStockBound) return;
+    form._colorStockBound = true;
+    const refresh = e => {
+      if (!e.target?.closest?.('#productionColorChecklist, #productionComponentsBody, #productionColorMatrixBody, #productionPoolColorGroupsContainer')) return;
+      this.refreshColorStock();
+    };
+    form.addEventListener('input', refresh);
+    form.addEventListener('change', refresh);
   },
 
   // Fired when a component row's Size is typed/changed by hand (the Item
