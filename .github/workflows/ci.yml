@@ -233,6 +233,11 @@ jobs:
             # pytest /tmp/pytest-of-{user} permissions on shared UNIX hosts.
             # Test-only, and the fix is the pytest 9 major bump.
             --ignore-vuln PYSEC-2026-1845
+
+            # pillow ImageMath divide or modulo by -1. The app uses only Image
+            # and ImageOps, and weasyprint, which brings pillow in, never
+            # touches ImageMath. No fixed release as of 2026-12-23.
+            --ignore-vuln CVE-2026-137940
           )
 
           pip-audit -r Project-root/requirements.txt --desc \
