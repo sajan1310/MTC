@@ -699,7 +699,10 @@ def _in_pool_units(cur, components: list) -> list:
 
 def _validate_pool_availability(
     cur, pool_needed: dict, already_consumed: dict = None
-) -> str | None:
+) -> list:
+    """The draws in `pool_needed` that the pool row they name can't cover, as
+    (need, what that row has for this lot). Read before the save; _rebuild_pool
+    says after it whether the lot did go short."""
     # DATA-002. Same check-then-act as dispatch, one level up the process:
     # two operators completing lots that draw the same pooled component both
     # read the same availability and both pass, and the pool goes negative.
@@ -718,6 +721,7 @@ def _validate_pool_availability(
 
     pool_available_map = warehouse_service._get_pool_available_qty_map(cur)
     already_consumed = already_consumed or {}
+    short: list = []
     for key, need in pool_needed.items():
         current_available_qty = _pool_available_qty(
             pool_available_map.get(need["itemName"].lower()),
@@ -725,13 +729,62 @@ def _validate_pool_availability(
         )
         available_for_this_lot = current_available_qty + already_consumed.get(key, 0)
         if need["qty"] > available_for_this_lot + 0.0001:
-            label = (
-                f'{need["itemName"]}" in color "{need["colorGroup"]}'
-                if need["isColorScoped"]
-                else need["itemName"]
-            )
-            return f'Only {available_for_this_lot} unit(s) of "{label}" are available in the Warehouse Pool.'
-    return None
+            short.append((need, available_for_this_lot))
+    return short
+
+
+def _rebuild_pool(cur, lot_number: str, short: list) -> str:
+    """Rebuilds the Warehouse Pool after `lot_number` was saved, and returns
+    the warning for the save's message: the first draw that went short, or "".
+
+    `short` is _validate_pool_availability's answer. It goes by the row each
+    draw names, and for a colour the rebuild has the last word: another row
+    may pay (warehouse_service.color_row_that_pays), and each is judged on
+    the lot's own day. So a colour went short only if a row that this lot was
+    charged to is below zero now.
+    """
+    lines: list = []
+    warehouse_service._recalculate_warehouse_pool(cur, lines if short else None)
+    if not short:
+        return ""
+
+    pool = warehouse_service._get_pool_available_qty_map(cur)
+    for need, available in short:
+        item, color, elsewhere = need["itemName"], need["colorGroup"], ""
+        label = item
+        if need["isColorScoped"]:
+            label = f'{item}" in color "{color}'
+            named = set(warehouse_service._color_parts(color))
+            balances = pool.get(item.lower(), {}).get("byColor", {})
+            charged = {
+                line["bucketKey"][2]
+                for line in lines
+                if line["ref"] == str(lot_number or "")
+                and line["outQty"]
+                and line["bucketKey"][:2] == (item.lower(), "")
+            }
+            if not any(
+                balances.get(row, 0.0) < -0.0001
+                for row in charged
+                if named <= set(warehouse_service._color_parts(row))
+            ):
+                continue
+            stock = warehouse_service.pool_stock_by_color(cur, item)
+            fuller = warehouse_service.color_rows_naming_more(color, stock)
+            if fuller:
+                listed = " and ".join(
+                    f'{lot_receipts.fmt_qty(stock[c])} under "{c}"' for c in fuller
+                )
+                elsewhere = (
+                    f" Also in stock: {listed}. If the lot used any of those, "
+                    "edit it and pick that colour."
+                )
+        return (
+            f'Warning: Only {lot_receipts.fmt_qty(available)} unit(s) of "{label}" '
+            "are available in the Warehouse Pool. Warehouse Pool stock will now "
+            f"show negative for this item.{elsewhere}"
+        )
+    return ""
 
 
 def backfill_production_consumed_item_refs(
@@ -1516,10 +1569,10 @@ def save_production(conn, cur, form_data):
     # lot Completed -- a Pending save never touches the pool, so checking
     # availability against it here would produce a misleading "pool will
     # go negative" warning on a lot that isn't finished yet.
-    pool_warning = (
+    pool_short = (
         _validate_pool_availability(cur, pool_needed, original_pool_consumed)
         if status.lower() == "completed"
-        else None
+        else []
     )
 
     # Size is never a form input -- derived server-side from this lot's
@@ -1679,7 +1732,7 @@ def save_production(conn, cur, form_data):
         cur, new_row_idx, form_data.get("lotRefs")
     )
 
-    warehouse_service._recalculate_warehouse_pool(cur)
+    pool_warning = _rebuild_pool(cur, lot_number, pool_short)
 
     message = f"Lot #{lot_number} updated." if is_edit else f"Lot #{lot_number} saved."
     if sheet_reset:
@@ -1689,7 +1742,7 @@ def save_production(conn, cur, form_data):
     if lot_refs_note:
         message = f"{message} {lot_refs_note}"
     if pool_warning:
-        message = f"{message} Warning: {pool_warning} Warehouse Pool stock will now show negative for this item."
+        message = f"{message} {pool_warning}"
 
     # Read this lot's own just-written row back so the client can patch it
     # into an already-loaded list in place instead of a full reload.
@@ -1874,7 +1927,7 @@ def update_production_status(conn, cur, row_idx, expected_qty, new_status):
     balance = shape.balance(received)
 
     previous_status = str(row["status"] or "").strip().lower()
-    pool_warning = None
+    pool_short: list = []
     if status.lower() == "completed" and previous_status != "completed":
         components = row["components_consumed"] or []
         if receipts:
@@ -1883,7 +1936,7 @@ def update_production_status(conn, cur, row_idx, expected_qty, new_status):
                 for c in components
                 if isinstance(c, dict)
             ]
-        pool_warning = _validate_pool_availability(
+        pool_short = _validate_pool_availability(
             cur, _build_pool_needed_map(_in_pool_units(cur, components))
         )
 
@@ -1893,7 +1946,7 @@ def update_production_status(conn, cur, row_idx, expected_qty, new_status):
         (status, status.lower() == "completed", get_current_user_id(), target_id),
     )
 
-    warehouse_service._recalculate_warehouse_pool(cur)
+    pool_warning = _rebuild_pool(cur, row["lot_number"], pool_short)
 
     message = f'Lot #{row["lot_number"]} status updated to "{status}".'
     balance_qty = sum(balance.values())
@@ -1910,7 +1963,7 @@ def update_production_status(conn, cur, row_idx, expected_qty, new_status):
                 f"received stay received; the {balance_text} not received are dropped."
             )
     if pool_warning:
-        message = f"{message} Warning: {pool_warning} Warehouse Pool stock will now show negative for this item."
+        message = f"{message} {pool_warning}"
     return build_response(
         True,
         {"status": status, "row": _fetch_production_record(cur, target_id)},
@@ -2077,7 +2130,7 @@ def save_production_receipt(conn, cur, form_data):
 
     # The pool components this receipt uses up, checked the way completing
     # a lot is: a draw that will go negative warns and still saves.
-    pool_warning = _validate_pool_availability(
+    pool_short = _validate_pool_availability(
         cur,
         _build_pool_needed_map(
             _in_pool_units(
@@ -2132,7 +2185,7 @@ def save_production_receipt(conn, cur, form_data):
             (new_status, new_status == "Completed", user_id, target_id),
         )
 
-    warehouse_service._recalculate_warehouse_pool(cur)
+    pool_warning = _rebuild_pool(cur, lot_number, pool_short)
 
     message = f"Received {lot_receipts.fmt_qty(total)} against Lot #{lot_number}."
     if new_status == "Completed":
@@ -2140,7 +2193,7 @@ def save_production_receipt(conn, cur, form_data):
     else:
         message = f"{message} {lot_receipts.fmt_qty(still_to_come)} still to come."
     if pool_warning:
-        message = f"{message} Warning: {pool_warning} Warehouse Pool stock will now show negative for this item."
+        message = f"{message} {pool_warning}"
 
     return build_response(
         True,

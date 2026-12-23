@@ -3077,7 +3077,7 @@ def test_the_pool_warning_counts_a_draw_in_its_own_unit(erp_client):
     ).get_json()
 
     assert body["success"] is True, body["message"]
-    assert "Only 5.0 unit(s)" in body["message"]
+    assert "Only 5 unit(s)" in body["message"]
 
 
 def test_a_lot_re_saved_gets_back_what_it_drew_in_the_pools_unit(erp_client):

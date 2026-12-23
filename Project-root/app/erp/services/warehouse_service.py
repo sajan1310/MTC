@@ -450,6 +450,67 @@ def _resolve_composite_color_token(
     return next(iter(matches)) if len(matches) == 1 else None
 
 
+# Pool quantities are operator-typed decimals that have been through JSON and
+# NUMERIC; closer than this, two of them are the same.
+_POOL_QTY_TOLERANCE = 0.0001
+
+
+def _color_parts(color) -> list:
+    return [s.lower() for s in color_segments(color)]
+
+
+def color_rows_naming_more(named: str, held: dict) -> list:
+    """The colours in `held` ({colour: quantity}) that have stock and say
+    everything `named` says and more: "Blue-White / Black" for "Blue-White".
+    Whole parts only, so "Pink" never finds "Pink-White"."""
+    parts = set(_color_parts(named))
+    return [
+        color
+        for color, qty in held.items()
+        if qty > _POOL_QTY_TOLERANCE and parts < set(_color_parts(color))
+    ]
+
+
+def color_row_that_pays(named: str, need: float, held: dict) -> str:
+    """Which colour row of a pool item gives up the `need` units a lot drew
+    as `named`. `held` is {colour: quantity}, what the item's rows had for it.
+
+    The row it named, whenever that can cover the draw. But the same frames
+    can go by two names. A fitting lot that recorded no rim files its frames
+    under "Blue-White", and every lot that did record one files them under
+    "Blue-White / Black". Both names are offered as colours from then on, so
+    a lot can pick the first long after its last frame went. The pool took
+    such a lot at its word: LOT-PKG006-0010 packed 40 Rider frames, its four
+    bare rows went to about -9 each, and the 40 stayed in stock under
+    "... / Black", with no sign of the lot in those ledgers (2026-12-23).
+
+    So when the row named falls short, and exactly one row that says more had
+    any stock, and that row's name starts with the one given, and it covers
+    the whole draw, it pays. Tried on 1,490 past draws as if each had named
+    only the frame colour, that finds the right row for three in four and a
+    wrong one never. The rest stay on the row the lot named, short and
+    visible, because every relaxed condition would put a negative on a row
+    the lot never mentioned:
+
+      - two rims in stock: nobody recorded which frames went;
+      - not the first part ("Black" for "Blue-White / Black"): that is a rim,
+        and says nothing about the frame it is on;
+      - not enough for all of it: then the shortage is real.
+    """
+    if held.get(named, 0.0) >= need - _POOL_QTY_TOLERANCE:
+        return named
+    fuller = color_rows_naming_more(named, held)
+    if len(fuller) != 1:
+        return named
+    parts = _color_parts(named)
+    if (
+        _color_parts(fuller[0])[: len(parts)] != parts
+        or held[fuller[0]] < need - _POOL_QTY_TOLERANCE
+    ):
+        return named
+    return fuller[0]
+
+
 def _naive_local(value):
     """One comparable shape for every moment in this module. Postgres hands
     back timestamptz as aware datetimes and bare dates as dates; mixing the
@@ -650,6 +711,7 @@ _DISPATCH_DRAIN_NOTE = (
     "Allocated from dispatched quantity across this product's colour buckets"
 )
 _DISPATCH_SHORTFALL_NOTE = "Dispatched beyond everything this product had available"
+_PART_NAMED_NOTE = 'The lot says "{}", which did not have enough'
 
 
 def _available_at(bucket: dict, when_date) -> float:
@@ -708,6 +770,35 @@ def _bucket_credit_prefix(bucket: dict):
         prefix.append(total)
     bucket["_creditIndex"] = (len(bucket["credits"]), moments, prefix)
     return moments, prefix
+
+
+def _held_on(bucket: dict, day, moment) -> float:
+    """What this bucket's own book says it held by the end of `day`, for a
+    draw a recount would judge by `moment` (its _lot_freeze_at).
+
+    Not _available_at, which reads the bucket as its newest count left it. A
+    count taken AFTER the draw has replaced the history that says what was on
+    the shelf when the draw was made, and reading past it is how one count
+    came to pass an old draw on to another colour (2026-10-06). Here the
+    draw starts from the newest count it came after, and only entries that
+    followed that count are added, so no later count can change the answer.
+    The day is the end of the draw's, for _available_at's reason.
+    """
+    opening, counted_at = 0.0, None
+    for at, _day, _qty, counted in bucket["book"]:
+        if (
+            counted is not None
+            and (moment is None or at < moment)
+            and (counted_at is None or at >= counted_at)
+        ):
+            opening, counted_at = counted, at
+    return opening + sum(
+        qty
+        for at, entry_day, qty, counted in bucket["book"]
+        if counted is None
+        and (day is None or entry_day is None or entry_day <= day)
+        and (counted_at is None or at > counted_at)
+    )
 
 
 def _build_warehouse_pool_buckets(
@@ -889,9 +980,22 @@ def _build_warehouse_pool_buckets(
                 # "did this bucket exist when that dispatch left?". See
                 # note_credit and the Pass 3 shortfall.
                 "firstCreditAt": None,
+                # A coloured row's own history: every credit, draw naming it,
+                # write-off and count, as (moment a count judges it by, day,
+                # signed qty, the figure if it is a count) -- including what a
+                # count has absorbed since, which `credits` no longer knows.
+                # Draws that name no colour are settled after its only
+                # reader, _held_on, and are not in it.
+                "book": [],
             }
             buckets[key] = bucket
         return bucket
+
+    def enter(bucket: dict, at, day, qty: float, counted=None) -> None:
+        """Write one movement, or one count, in the row's own book. Called
+        BEFORE the freeze test, for note_credit's reason: the book is what
+        the row held at the time, whatever was counted later."""
+        bucket["book"].append((_naive_local(at) or datetime.min, day, qty, counted))
 
     all_processes = process_service._get_all_processes(cur)
     process_output_item_map = {
@@ -952,6 +1056,7 @@ def _build_warehouse_pool_buckets(
                     bucket["color"].strip().lower(),
                 )
             note_credit(bucket, r["at"])
+            enter(bucket, r["at"], r["date"], r["qty"], r["countedQty"])
             # adjustWarehousePoolManually records a correction as a delta row
             # here AND as an audit row in erp.warehouse_pool_adjustments. Only
             # this one is arithmetic, so only this one becomes a ledger line;
@@ -1168,6 +1273,7 @@ def _build_warehouse_pool_buckets(
                     else:
                         bucket["sawSubGroupCredit"] = True
                     note_credit(bucket, lot_at)
+                    enter(bucket, freeze_at, lot_date, float(qty or 0))
                     if frozen(bucket, freeze_at):
                         # Already on the shelf when this bucket was counted.
                         return
@@ -1431,6 +1537,79 @@ def _build_warehouse_pool_buckets(
         # this loop rather than debited inline -- see the greedy drain below
         # for why it cannot be decided one component at a time.
         common_consumption_by_item: dict = {}
+
+        # A draw naming a colour that other rows name in full -- "Blue-White"
+        # beside "Blue-White / Black" -- is held back as well: whether the
+        # row it names could pay depends on the draws that name their row
+        # outright, so those land first. See color_row_that_pays. The rows
+        # are read here, with every credit in and no draw yet, so a row that
+        # only a draw opens is never taken for one that holds goods.
+        part_named_draws: list = []
+        colored_rows_by_item: dict = {}
+        for b in buckets.values():
+            # A count is somebody saying the row holds goods. Pass 0 notes
+            # that only where the count is in force, and the replay behind
+            # one has to settle a draw on the same row as the live one does.
+            counted = b["countsOverride"] is None and any(
+                figure is not None for _at, _day, _qty, figure in b["book"]
+            )
+            if (
+                b["color"]
+                and not b["productTag"]
+                and (counted or _bucket_counts_as_units(b))
+            ):
+                colored_rows_by_item.setdefault(b["outputItemName"].lower(), []).append(
+                    b
+                )
+        fuller_rows: dict = {}
+
+        def rows_naming_more(item_key: str, color_key: str) -> list:
+            """The item's rows whose name holds every part of this colour and
+            more. Remembered per colour: lots name the same few hundred."""
+            rows = fuller_rows.get((item_key, color_key))
+            if rows is None:
+                parts = set(_color_parts(color_key))
+                rows = fuller_rows[(item_key, color_key)] = [
+                    b
+                    for b in colored_rows_by_item.get(item_key, ())
+                    if parts < set(_color_parts(b["color"]))
+                ]
+            return rows
+
+        def use_up(item_name, color, qty, lot_date, lot_ref, remarks, freeze_at):
+            # Attribute the debit to the process that PRODUCES this item,
+            # not to a blank id. get_bucket keys on
+            # (outputItemName, productTag, color) and only reads
+            # process_id when it CREATES a bucket, so this changes nothing
+            # for a bucket Pass 0/1 already credited -- it only names the
+            # process on one that consumption opens by itself.
+            #
+            # Those self-opened buckets were previously written with
+            # process_id = '', and the Warehouse Pool table joins pool
+            # rows to processes by exact processId (static/erp/stock.js's
+            # computeLeafRowsForProcess), so a blank one matched no
+            # process and could never be rendered at all: real
+            # consumption, permanently invisible instead of showing as
+            # the negative balance it is.
+            debited = get_bucket(
+                item_name,
+                producing_process_by_item.get(item_name.lower(), ""),
+                "",
+                color,
+            )
+            enter(debited, freeze_at, lot_date, -qty)
+            if not frozen(debited, freeze_at):
+                debited["consumedQty"] += qty
+                record(
+                    debited,
+                    lot_date,
+                    "Production Consumption",
+                    lot_ref,
+                    remarks,
+                    -qty,
+                    at=freeze_at,
+                )
+
         for row in completed_lots:  # the same scan Pass 1 read, not a second one
             lot_ref = str(row["lot_number"] or "")
             lot_date = row["production_date"]
@@ -1570,37 +1749,31 @@ def _build_warehouse_pool_buckets(
                         if resolved:
                             color = resolved
 
-                # Attribute the debit to the process that PRODUCES this item,
-                # not to a blank id. get_bucket keys on
-                # (outputItemName, productTag, color) and only reads
-                # process_id when it CREATES a bucket, so this changes nothing
-                # for a bucket Pass 0/1 already credited -- it only names the
-                # process on one that consumption opens by itself.
-                #
-                # Those self-opened buckets were previously written with
-                # process_id = '', and the Warehouse Pool table joins pool
-                # rows to processes by exact processId (static/erp/stock.js's
-                # computeLeafRowsForProcess), so a blank one matched no
-                # process and could never be rendered at all: real
-                # consumption, permanently invisible instead of showing as
-                # the negative balance it is.
-                debited = get_bucket(
-                    item_name,
-                    producing_process_by_item.get(item_name.lower(), ""),
-                    "",
-                    color,
-                )
-                if not frozen(debited, freeze_at):
-                    debited["consumedQty"] += qty
-                    record(
-                        debited,
-                        lot_date,
-                        "Production Consumption",
-                        lot_ref,
-                        lot_remarks,
-                        -qty,
-                        at=freeze_at,
+                # A reversal (a negative draw) gives back to the row it names.
+                if qty > 0 and rows_naming_more(item_name.lower(), color.lower()):
+                    moment = _naive_local(freeze_at)
+                    # The day the lot is judged on: its own, or the day it
+                    # was finished when that is later. A lot dated Tuesday
+                    # and completed on Thursday can hold Wednesday's frames.
+                    day = lot_date
+                    if moment is not None and (day is None or moment.date() > day):
+                        day = moment.date()
+                    part_named_draws.append(
+                        {
+                            "itemName": item_name,
+                            "color": color,
+                            "qty": qty,
+                            "day": day,
+                            "moment": moment,
+                            "lotDate": lot_date,
+                            "lotRef": lot_ref,
+                            "lotRemarks": lot_remarks,
+                            "freezeAt": freeze_at,
+                        }
                     )
+                    continue
+
+                use_up(item_name, color, qty, lot_date, lot_ref, lot_remarks, freeze_at)
 
         # Pass 2b: debit Warehouse Pool wastage (migration 048) -- processed
         # goods written off as defective, e.g. painted frames that came out
@@ -1668,6 +1841,7 @@ def _build_warehouse_pool_buckets(
                     color,
                 )
                 wastage_at = _effective_at(row["wastage_date"], row.get("created_at"))
+                enter(bucket, wastage_at, row["wastage_date"], -qty)
                 if frozen(bucket, wastage_at):
                     # Already gone when somebody counted this shelf.
                     continue
@@ -1682,6 +1856,45 @@ def _build_warehouse_pool_buckets(
                     -qty,
                     at=wastage_at,
                 )
+
+        # Settle the draws that named only part of a colour, oldest first, so
+        # the lot that used the frames first is the one that gets them and
+        # the answer never depends on the order lots were read in.
+        #
+        # Every row is judged by its own book on the lot's day, which the
+        # live replay and the one behind a count (apply_anchors=False) keep
+        # alike. So a lot is on the same row in both, and is in one ledger:
+        # not in two, and not in none.
+        part_named_draws.sort(
+            key=lambda d: (
+                d["day"] or date.min,
+                d["moment"] or datetime.min,
+                d["lotRef"],
+                d["itemName"].lower(),
+                d["color"].lower(),
+            )
+        )
+        for d in part_named_draws:
+            item_key, named = d["itemName"].lower(), d["color"]
+            own_row = buckets.get((item_key, "", named.lower()))
+            held = {named: _held_on(own_row, d["day"], d["moment"]) if own_row else 0.0}
+            if held[named] < d["qty"]:
+                for b in rows_naming_more(item_key, named.lower()):
+                    held[b["color"]] = _held_on(b, d["day"], d["moment"])
+            pays = color_row_that_pays(named, d["qty"], held)
+            remarks = d["lotRemarks"]
+            if pays != named:
+                note = _PART_NAMED_NOTE.format(named)
+                remarks = f"{remarks} -- {note}" if remarks else note
+            use_up(
+                d["itemName"],
+                pays,
+                d["qty"],
+                d["lotDate"],
+                d["lotRef"],
+                remarks,
+                d["freezeAt"],
+            )
 
         # Settle the COMMON-scoped consumption held back above.
         #
@@ -2050,9 +2263,10 @@ def _build_warehouse_pool_buckets(
     return buckets
 
 
-def _recalculate_warehouse_pool(cur) -> None:
+def _recalculate_warehouse_pool(cur, events: list | None = None) -> None:
     """Full rebuild of erp.warehouse_pool from source data -- mirrors
     recalculateStock()'s "always rebuild from source data" approach.
+    Pass `events` (a list) to have its ledger lines appended to it.
     """
     # DATA-002. DELETE-then-INSERT the whole table is about as
     # concurrency-hostile as a write gets: two transactions doing it at once
@@ -2069,7 +2283,7 @@ def _recalculate_warehouse_pool(cur) -> None:
     # granularity to exploit, and it is not on a hot path.
     locks.lock_namespace(cur, locks.POOL)
 
-    buckets = _build_warehouse_pool_buckets(cur, include_opening=True)
+    buckets = _build_warehouse_pool_buckets(cur, include_opening=True, events=events)
 
     # Rewrite the table from scratch (small dataset -- process count is tiny).
     cur.execute("DELETE FROM erp.warehouse_pool")
@@ -2233,6 +2447,26 @@ def _get_pool_available_qty_map(cur) -> dict:
         entry["total"] += available_qty
         entry["byColor"][color] = entry["byColor"].get(color, 0.0) + available_qty
     return result
+
+
+def pool_stock_by_color(cur, output_item_name: str) -> dict:
+    """{colour: available} for one intermediate pool item's coloured rows,
+    leaving out those that only annotate units another row counts
+    (migration 043)."""
+    cur.execute(
+        """
+        SELECT color, available_qty FROM erp.warehouse_pool
+        WHERE lower(output_item_name) = lower(%s)
+              AND btrim(COALESCE(product_tag, '')) = ''
+              AND btrim(COALESCE(color, '')) <> ''
+              AND counts_toward_total
+        ORDER BY lower(color)
+        """,
+        (str(output_item_name or "").strip(),),
+    )
+    return {
+        row["color"].strip(): float(row["available_qty"] or 0) for row in cur.fetchall()
+    }
 
 
 def pool_component_qty(cur, comp: dict, qty: float, unit_maps: dict) -> float:
