@@ -460,6 +460,35 @@ def test_dashboard_stage_counts_a_colour_split_lot_once(erp_client):
     assert all(g["lotCount"] == 1 for g in stage["groups"])
 
 
+def test_dashboard_stage_leaves_out_colours_a_lot_only_noted(erp_client):
+    """Seven frames with seven mudguards and seven kit bags are seven units
+    in progress. The card added all three (2026-12-23: 304 shown for 274)."""
+    _payload, process_id = _save_process(erp_client)
+    _save_lot(
+        erp_client,
+        process_id,
+        "In Progress",
+        colorBreakdown=[
+            {"color": "DashFrame", "qty": 7, "isCustom": True},
+            *(
+                {
+                    "color": noted,
+                    "qty": 7,
+                    "isCustom": True,
+                    "axisKey": "other",
+                    "countsTowardTotal": False,
+                }
+                for noted in ("DashMudguard", 'Kit Bag 24"')
+            ),
+        ],
+    )
+
+    dash = _rpc(erp_client, "getDashboardData").get_json()["data"]
+    stage = next(p for p in dash["pipeline"] if p["processId"] == process_id)
+    assert (stage["totalLotCount"], stage["totalQty"]) == (1, 7)
+    assert [g["title"] for g in stage["groups"]] == ["DashFrame"]
+
+
 def test_dashboard_pipeline_group_title_includes_color(erp_client):
     """A colour-tracked lot on a NON-final stage must group by its colour.
 

@@ -686,7 +686,7 @@ def _frame_rim_mudguard_setup(erp_client):
 
 def _fitting_lot(erp_client, down_id, upstream, frame, qty, mudguard):
     """One frame colour on a Black rim, its mudguard painted to match."""
-    _save_lot(
+    return _save_lot(
         erp_client,
         down_id,
         upstream["frame"],
@@ -1305,3 +1305,211 @@ def test_common_consumption_still_takes_a_real_blank_bucket_first(erp_client):
     )
     assert blank["consumedQty"] == 12
     assert blank["availableQty"] == 18
+
+
+# ── The warning a deleted lot gives ───────────────────────────────────────
+# A fitted frame is in the pool as "Blue-White / Black". The warning looked
+# for the lot's plain colours: it reported rows that do not exist and never
+# the one the next stage had used.
+
+
+def _two_fitting_lots(erp_client):
+    """Lots of 7 Blue-White and 5 Pink-White, all on Black rims.
+    Returns (fitted frame's item name, [rowIdx of each lot])."""
+    down_payload, down_id, upstream = _frame_rim_mudguard_setup(erp_client)
+    lots = [
+        _fitting_lot(erp_client, down_id, upstream, "Blue-White", 7, "Blue"),
+        _fitting_lot(erp_client, down_id, upstream, "Pink-White", 5, "Pink"),
+    ]
+    fitted = down_payload["outputItemName"]
+    assert set(_credited_buckets(erp_client, fitted)) == {
+        "Blue-White / Black",
+        "Pink-White / Black",
+    }
+    return fitted, [lot["data"]["row"]["rowIdx"] for lot in lots]
+
+
+def _pack(erp_client, fitted, color, qty):
+    """A lot of the next stage, using `qty` fitted frames of one colour."""
+    _payload, pack_id = _save_process(
+        erp_client,
+        components=[
+            {
+                "itemName": fitted,
+                "qtyPerUnit": 1,
+                "sourceType": "POOL",
+                "colorGroup": "COMMON",
+            }
+        ],
+    )
+    lot = {
+        "processId": pack_id,
+        "assignedTo": "Worker A",
+        "status": "Completed",
+        "colorBreakdown": [{"color": color, "qty": qty}],
+        "componentsConsumed": [
+            {
+                "itemName": fitted,
+                "qty": qty,
+                "sourceType": "POOL",
+                "colorGroup": color,
+            }
+        ],
+    }
+    body = _rpc(erp_client, "saveProduction", [lot], mutation=True).get_json()
+    assert body["success"] is True, body["message"]
+
+
+def test_deleting_a_lot_the_next_stage_used_names_the_row_left_short(erp_client):
+    fitted, [blue, _pink] = _two_fitting_lots(erp_client)
+    _pack(erp_client, fitted, "Blue-White / Black", 7)
+
+    body = _rpc(erp_client, "deleteProduction", [blue], mutation=True).get_json()
+
+    assert body["success"] is True
+    assert f'negative for "{fitted}" (Blue-White / Black): -7.00 ' in body["message"]
+
+
+def test_deleting_a_lot_nothing_has_used_gives_no_warning(erp_client):
+    """Rows of other items already below zero are not this lot's doing."""
+    other_payload, _other_id = _save_process(erp_client)
+    _pack(erp_client, other_payload["outputItemName"], "Blue-White / Black", 3)
+    _fitted, [blue, _pink] = _two_fitting_lots(erp_client)
+
+    body = _rpc(erp_client, "deleteProduction", [blue], mutation=True).get_json()
+
+    assert body["success"] is True
+    assert "Warning" not in body["message"]
+
+
+def test_deleting_several_lots_warns_once_for_all_of_them(erp_client):
+    fitted, rows = _two_fitting_lots(erp_client)
+    _pack(erp_client, fitted, "Blue-White / Black", 7)
+    _pack(erp_client, fitted, "Pink-White / Black", 2)
+
+    body = _rpc(erp_client, "deleteProductionBulk", [rows], mutation=True).get_json()
+
+    assert body["success"] is True
+    assert body["message"].count("Warning") == 1
+    assert (
+        f'negative for "{fitted}" (Blue-White / Black): -7.00, '
+        f'"{fitted}" (Pink-White / Black): -2.00 '
+    ) in body["message"]
+
+
+# ── Kits never name a combination ─────────────────────────────────────────
+
+
+def _packing_setup(erp_client):
+    """A process packing painted frames on fitted rims, with a kit bag and a
+    small kit in the carton. Returns (item it makes, process id,
+    {"frame"|"rim"|"kits": axis key})."""
+    names = {}
+    for part, colors in (("frame", ("Black", "Blue")), ("rim", ("BCP", "Grey"))):
+        payload, pid = _save_process(erp_client)
+        for color in colors:
+            _rpc(
+                erp_client,
+                "saveWarehousePoolOpening",
+                [{"processId": pid, "qty": 50, "color": color}],
+                mutation=True,
+            )
+        names[part] = payload["outputItemName"]
+    down_payload, down_id = _save_process(
+        erp_client,
+        primaryColorAxis=names["frame"],
+        components=[
+            *(
+                {
+                    "itemName": name,
+                    "qtyPerUnit": 1,
+                    "sourceType": "POOL",
+                    "colorGroup": "COMMON",
+                }
+                for name in names.values()
+            ),
+            *(
+                {
+                    "itemName": f"{kit} box",
+                    "qtyPerUnit": 1,
+                    "sourceType": "ITEM",
+                    "colorGroup": kit,
+                    "colorAxis": "Kits",
+                }
+                for kit in ('Kit Bag 24"', 'Small Kit 24"')
+            ),
+        ],
+    )
+    keys = {part: _axis_key(name) for part, name in names.items()}
+    return down_payload["outputItemName"], down_id, {**keys, "kits": "tag:kits"}
+
+
+def _noted(color, qty, axis_key):
+    return {
+        "color": color,
+        "qty": qty,
+        "countsTowardTotal": False,
+        "axisKey": axis_key,
+    }
+
+
+def test_a_kit_ticked_alone_does_not_name_the_cycles_row(erp_client):
+    """A packed cycle is "Blue / BCP": frame and rim. With one kit ticked, the
+    kit's name was joined on and those cycles sat in a row of their own."""
+    made, process_id, axis = _packing_setup(erp_client)
+    _save_lot(
+        erp_client,
+        process_id,
+        axis["frame"].removeprefix("pool:"),
+        [
+            {
+                "color": "Blue",
+                "qty": 10,
+                "countsTowardTotal": True,
+                "axisKey": axis["frame"],
+            },
+            _noted("BCP", 10, axis["rim"]),
+            _noted('Kit Bag 24"', 10, axis["kits"]),
+        ],
+    )
+
+    assert _credited_buckets(erp_client, made) == {"Blue / BCP": 10, 'Kit Bag 24"': 10}
+
+
+def test_kits_stay_out_of_the_names_of_a_divided_lot(erp_client):
+    made, process_id, axis = _packing_setup(erp_client)
+    _save_lot(
+        erp_client,
+        process_id,
+        axis["frame"].removeprefix("pool:"),
+        [
+            {
+                "color": "Blue",
+                "qty": 10,
+                "countsTowardTotal": True,
+                "axisKey": axis["frame"],
+                "splits": [
+                    {"qty": 6, "axes": {axis["rim"]: "BCP"}},
+                    {"qty": 4, "axes": {axis["rim"]: "Grey"}},
+                ],
+            },
+            _noted("BCP", 6, axis["rim"]),
+            _noted("Grey", 4, axis["rim"]),
+            _noted('Kit Bag 24"', 10, axis["kits"]),
+            _noted('Small Kit 24"', 10, axis["kits"]),
+        ],
+    )
+
+    assert _credited_buckets(erp_client, made) == {
+        "Blue / BCP": 6,
+        "Blue / Grey": 4,
+        'Kit Bag 24"': 10,
+        'Small Kit 24"': 10,
+    }
+    pool = _rpc(erp_client, "getWarehousePoolData").get_json()["data"]
+    counted = sum(
+        b["producedQty"]
+        for b in pool
+        if b["outputItemName"] == made and b["countsTowardTotal"]
+    )
+    assert counted == 10

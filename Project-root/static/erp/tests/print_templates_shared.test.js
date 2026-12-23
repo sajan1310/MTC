@@ -211,6 +211,18 @@ describe('the stock / pool pivot', () => {
     expect(bodyHtml).toContain('>15<');
   });
 
+  test('an item kept both with no size and as GENERAL prints its total', () => {
+    // Two Chandan paints are in Items Master twice that way, and the list
+    // printed whichever row came last. Either row being low marks the cell.
+    const { sizes, byName } = PrintTemplates.computeStockPivot([
+      { name: 'Hot Red', size: '', currentStock: 4, isLowStock: true },
+      { name: 'Hot Red', size: 'GENERAL', currentStock: 7, isLowStock: false },
+    ], [], {});
+
+    expect(sizes).toEqual(['GENERAL']);
+    expect(byName.get('Hot Red').get('GENERAL')).toEqual({ currentStock: 11, isLowStock: true });
+  });
+
   test('nothing to show says so, across the full width', () => {
     const { bodyHtml } = PrintTemplates.stockPivotMarkup([], [], 'No stock records found.', {});
     expect(bodyHtml).toContain('No stock records found.');
@@ -720,6 +732,27 @@ describe('the ledger documents', () => {
       expect(html).toContain('Maharaja Bikes');
       expect(html).toContain('Acme');       // title-cased
       expect(html).toContain('PO-1');
+    });
+
+    test('every column has its heading, and the running quantity is there', () => {
+      // Five headings stood over eight cells: "Total Value" over the ordered
+      // quantity, what went back printed as "-", and no balance at all.
+      const box = document.createElement('div');
+      box.innerHTML = PrintTemplates.vendorLedgerSheet({ name: 'Acme' }, {
+        ...SRC,
+        returns: [{ returnNumber: 'R-1', vendor: 'Acme', returnDate: '06/08/2026', totalAmount: 90,
+          items: [{ name: 'Rim 26', size: '26 inch', qty: 2, baseQty: 2 }] }]
+      }, { ...DOC, formatCurrency: v => `Rs ${Number(v) || 0}` });
+      const table = box.querySelector('table');
+      const text = row => [...row.children].map(c => c.textContent.trim());
+
+      expect(text(table.querySelector('thead tr'))).toEqual(['Date', 'Doc Type', 'Reference #', 'Items Summary',
+        'Order Qty', 'Incoming Qty', 'Outgoing Qty', 'Balance', 'Total Value']);
+      expect([...table.querySelectorAll('tbody tr')].map(row => text(row).slice(2))).toEqual([
+        ['R-1', 'Rim 26 (2)', '-', '-', '2', '4', 'Rs 90'],
+        ['B-1', 'Rim 26 (6)', '-', '6', '-', '6', 'Rs 0'],
+        ['PO-PO-1', 'Rim 26 (10)', '10', '-', '-', '-', 'Rs 0'],
+      ]);
     });
   });
 

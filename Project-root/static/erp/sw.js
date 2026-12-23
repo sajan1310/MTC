@@ -647,7 +647,13 @@
 // Pool tables show under every quantity what its source holds (the Stock
 // figure, or the colour's Warehouse Pool bucket), red when the lot needs
 // more than that. production.js and styles.css are precached.
-const CACHE_NAME = 'erp-shell-v137';
+// v138: a saved lot's colours open where the lot counted them, a frame
+// colour under "Other" can be put in the frame section, kits are never a
+// lot's quantity, and every saved pool line is put back. The Vendor Ledger's
+// running balance follows the order of its rows, and its bulk print and the
+// stock list print the right totals. production.js and print-templates.js
+// are precached.
+const CACHE_NAME = 'erp-shell-v138';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

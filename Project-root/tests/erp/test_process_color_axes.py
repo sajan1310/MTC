@@ -1491,3 +1491,177 @@ def test_get_process_color_axes_reports_primary_is_default_when_unsaved(
     ]
     assert data_after["primaryIsDefault"] is False
     assert data_after["savedPrimaryColorAxis"] == frame_output
+
+
+# ── Frame colours the pool has no row for yet, and kits ───────────────────
+# Reported 2026-12-23 on LOT-PC1IDM-0001: its 10 Blue-White frames sat under
+# "Other" and were left out of its quantity. A pool section lists what the
+# Warehouse Pool holds of that item, and it had never held a Blue-White one.
+# The kits: a kit bag and a small kit go in the carton with their cycle, so
+# 20 cycles with 20 of each are 20.
+
+
+def _in_color_master(client, *names):
+    for name in names:
+        _rpc(client, "saveColor", [{"name": name}], mutation=True)
+
+
+def _part(color_group, axis=""):
+    return {
+        "itemName": _unique_name("Part"),
+        "qtyPerUnit": 1,
+        "sourceType": "ITEM",
+        "colorGroup": color_group,
+        "colorAxis": axis,
+    }
+
+
+def _frames(client, *colors):
+    """A frame the pool holds in these colours. Returns its item name."""
+    payload, frame_id = _save_process(client)
+    for color in colors:
+        _seed_pool(client, frame_id, 10, color=color)
+    return payload["outputItemName"]
+
+
+def _sections(client, process_id):
+    return _rpc(client, "getProcessColorAxes", [process_id]).get_json()["data"]
+
+
+def test_a_frame_colour_the_recipe_names_is_offered_before_the_pool_has_one(erp_client):
+    """The seats name every frame colour the cycle comes in. The mudguards
+    name them by one word, which is no frame of its own, and a kit bag is no
+    colour at all."""
+    _in_color_master(erp_client, "Blue-White", "Pink-White", "Purple-White")
+    frame = _frames(erp_client, "Pink-White", "Purple-White")
+    _payload, process_id = _save_process(
+        erp_client,
+        components=[
+            _pool_component(frame),
+            *(_part(c) for c in ("Blue", "Pink", "Purple")),
+            *(_part(c) for c in ("Blue-White", "Pink-White", "Purple-White")),
+            _part('Kit Bag 24"'),
+        ],
+    )
+
+    [section] = _sections(erp_client, process_id)["axes"]
+    assert section["colors"] == ["Blue-White", "Pink-White", "Purple-White"]
+
+
+def test_a_frame_colour_this_process_has_counted_is_offered(erp_client):
+    """Every recipe row is common to all colours, so only the lots say that
+    Blue-White is a frame here. A colour they merely noted is not one."""
+    _in_color_master(erp_client, "Blue-White", "Pink-White", "Purple-White", "Red")
+    frame = _frames(erp_client, "Pink-White", "Purple-White")
+    _payload, process_id = _save_process(
+        erp_client, components=[_pool_component(frame)]
+    )
+    lot = {
+        "processId": process_id,
+        "assignedTo": "Worker A",
+        "colorBreakdown": [
+            {"color": "Pink-White", "qty": 10, "axisKey": f"pool:{frame.lower()}"},
+            {
+                "color": "Blue-White",
+                "qty": 10,
+                "axisKey": "custom",
+                "isCustom": True,
+                "countsTowardTotal": True,
+            },
+            {
+                "color": "Red",
+                "qty": 20,
+                "axisKey": "other",
+                "isCustom": True,
+                "countsTowardTotal": False,
+            },
+        ],
+        "componentsConsumed": [{"itemName": "RawMat", "qty": 1, "sourceType": "ITEM"}],
+    }
+    body = _rpc(erp_client, "saveProduction", [lot], mutation=True).get_json()
+    assert body["success"] is True, body["message"]
+    assert body["data"]["row"]["qty"] == 20
+
+    [section] = _sections(erp_client, process_id)["axes"]
+    assert section["colors"] == ["Blue-White", "Pink-White", "Purple-White"]
+
+
+def test_a_part_colour_beside_whole_frames_stays_out_of_their_section(erp_client):
+    """The recipe names only the mudguards. All of them are part of a frame
+    the section lists, so there is nothing to add."""
+    _in_color_master(erp_client, "Blue-White", "Red-Black", "Blue", "Red")
+    frame = _frames(erp_client, "Blue-White", "Red-Black")
+    _payload, process_id = _save_process(
+        erp_client,
+        components=[_pool_component(frame), _part("Blue"), _part("Red")],
+    )
+
+    [section] = _sections(erp_client, process_id)["axes"]
+    assert section["colors"] == ["Blue-White", "Red-Black"]
+
+
+def test_a_name_made_of_colours_is_told_from_a_part():
+    words = process_service.color_words(["Blue-White", "Green-White", "BCP"])
+    for name in ("Blue-White", "Green", "Blue-White / BCP", "white-blue"):
+        assert process_service.is_color_name(name, words), name
+    for name in ('Kit Bag 24"', "COMMON", "", "Blue Sticker"):
+        assert not process_service.is_color_name(name, words), name
+
+
+def test_kits_are_no_choice_of_primary(erp_app, erp_client):
+    """With only kits beside the frames there is one thing to count, so the
+    process form owes no answer, wherever the recipe lists the kits."""
+    frame = _frames(erp_client, "Black", "Blue")
+    recipe = [
+        _part('Kit Bag 24"', "Packing"),
+        _part('Small Kit 24"', "Packing"),
+        _pool_component(frame),
+    ]
+
+    preview = _rpc(erp_client, "previewProcessColorAxes", ["", recipe]).get_json()
+    assert [(a["label"], a["kitsOnly"]) for a in preview["data"]["axes"]] == [
+        ("Packing", True),
+        (frame, False),
+    ]
+    assert preview["data"]["primaryRequired"] is False
+
+    _payload, process_id = _save_process(erp_client, components=recipe)
+    assert _sections(erp_client, process_id)["savedPrimaryColorAxis"] == frame
+
+    # A process that was saved with the kits as its Primary counts frames too.
+    with erp_app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute(
+            "UPDATE erp.process_master SET primary_color_axis = 'Packing' "
+            "WHERE lower(process_id) = lower(%s)",
+            (process_id,),
+        )
+    sections = _sections(erp_client, process_id)
+    assert sections["primaryColorAxis"] == frame
+    assert sections["primaryAxisKey"] == f"pool:{frame.lower()}"
+
+
+def test_kits_listed_among_the_frame_colours_are_taken_out(erp_client):
+    _payload, process_id = _save_process(
+        erp_client,
+        components=[
+            _part(name, "Frame")
+            for name in ("Blue-Orange", 'Kit Bag 24"', "Red-Silver", 'Small Kit 24"')
+        ],
+    )
+
+    [section] = _sections(erp_client, process_id)["axes"]
+    assert section["colors"] == ["Blue-Orange", "Red-Silver"]
+    assert section["kitsOnly"] is False
+
+
+def test_a_process_with_nothing_but_kits_counts_kits(erp_client):
+    _payload, process_id = _save_process(
+        erp_client,
+        components=[_part('Kit Bag 24"', "Kits"), _part('Kit Bag 26"', "Kits")],
+    )
+
+    sections = _sections(erp_client, process_id)
+    [section] = sections["axes"]
+    assert section["colors"] == ['Kit Bag 24"', 'Kit Bag 26"']
+    assert section["kitsOnly"] is False
+    assert sections["primaryColorAxis"] == "Kits"

@@ -145,6 +145,33 @@ describe('Vendor Ledger running balance', () => {
     expect(displayed[0].balance).toBe(54); // (40 + 20) - 6, PO excluded
   });
 
+  test('documents of one day read upwards from the oldest, each row following the one below', () => {
+    // Jolly Industries, 08/12/2026: two bills and an order on one date. The
+    // table was headed 27,560, the figure after the first bill of the day,
+    // and closed on 28,810. The lists arrive newest first, as the server
+    // sends them.
+    const day = '08/12/2026';
+    App.State.globalPOs = [{
+      vendor: VENDOR, poNumber: '1350', poDate: day, items: [{ name: 'Stay', qty: 1000 }], grandTotal: 1
+    }];
+    App.State.globalBills = [
+      { vendor: VENDOR, billNumber: '656', billDate: day, items: [{ name: 'Stay', qty: 750 }], totalAmount: 1 },
+      { vendor: VENDOR, billNumber: '654', billDate: day, items: [{ name: 'Stay', qty: 1250 }], totalAmount: 1 },
+      { vendor: VENDOR, billNumber: '624', billDate: '17/11/2026', items: [{ name: 'Stay', qty: 100 }], totalAmount: 1 },
+    ];
+    App.State.globalReturns = [{
+      vendor: VENDOR, returnNumber: 'R-9', returnDate: day, items: [{ name: 'Stay', qty: 50 }], totalAmount: 1
+    }];
+
+    expect(ledgerFor(VENDOR).map(e => [e.ref, e.balance])).toEqual([
+      ['R-9', 2050],
+      ['656', 2100],
+      ['654', 1350],
+      ['PO-1350', null],
+      ['624', 100],
+    ]);
+  });
+
   test('returning more than was received shows a negative, not a floor of zero', () => {
     // Worth surfacing: it means the ledger is missing a receipt, or goods
     // were returned against a bill recorded under another vendor.

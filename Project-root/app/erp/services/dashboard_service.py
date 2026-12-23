@@ -319,6 +319,10 @@ def _build_stages(lots: list, processes: list, today: date) -> list:
     one holding 40 units logged three weeks ago is a stuck one, and the old
     rollup could not tell those apart.
 
+    Units are the ones each lot counts. A mudguard or kit colour recorded
+    beside the frames is the same cycles again, so adding it read 274 units
+    in progress as 304.
+
     Lot counts are counts of DISTINCT lots. They used to be counts of
     colour-breakdown ENTRIES -- one `+= 1` per breakdown row -- so a single
     lot split across four colours reported itself as four lots, and the
@@ -342,7 +346,11 @@ def _build_stages(lots: list, processes: list, today: date) -> list:
         bucket = groups_by_process.setdefault(process_key, {})
         lots_by_process.setdefault(process_key, set()).add(lot_id)
         model_name = str(lot.get("productName") or "").strip()
-        breakdown = lot.get("colorBreakdown") or []
+        breakdown = [
+            cb
+            for cb in lot.get("colorBreakdown") or []
+            if cb.get("countsTowardTotal") is not False
+        ]
 
         lot_date = date_utils.to_safe_date(lot.get("date"))
         if lot_date:
