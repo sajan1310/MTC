@@ -40,9 +40,13 @@ const PrintTemplates = {
       const sizeLabel = item.size || 'GENERAL';
       sizeSet.add(sizeLabel);
       if (!byName.has(item.name)) byName.set(item.name, new Map());
-      byName.get(item.name).set(sizeLabel, {
-        currentStock: item.currentStock,
-        isLowStock: item.isLowStock
+      const sizeMap = byName.get(item.name);
+      const existing = sizeMap.get(sizeLabel);
+      // Summed like the pool rows below: an item kept both with no size and
+      // as GENERAL lands on one cell, and printed only one of the two.
+      sizeMap.set(sizeLabel, {
+        currentStock: (existing ? existing.currentStock : 0) + (item.currentStock || 0),
+        isLowStock: !!(item.isLowStock || (existing && existing.isLowStock))
       });
     });
 
@@ -1804,19 +1808,24 @@ const PrintTemplates = {
 
     // Running qty balance: net units taken from this vendor to date.
     //
-    // Accumulated over a CHRONOLOGICAL copy while the display order stays
-    // newest-first below -- the entries are the same objects, so writing
-    // .balance here lands on the rows the table renders. Same shape as the
-    // Item Ledger, the Pool Ledger and the Contractor Account Ledger, all of
-    // which accumulate oldest-first and display newest-first.
+    // Accumulated oldest-first, then displayed in the exact reverse, like
+    // the Item Ledger, the Pool Ledger and the Contractor Account Ledger.
+    // Sorting twice instead, by date alone, left the documents of one day
+    // in the same order both times: Jolly Industries' ledger was headed
+    // 27,560 when it closed on 28,810. Within a day an order comes before
+    // its bill and a bill before a return, and documents of one kind in the
+    // order they were entered -- the lists arrive newest first.
     //
     // A PO moves nothing -- it is an intent to buy, and the goods arrive as
     // a Bill that has its own row -- so it leaves the balance untouched and
     // reports null rather than the carried-forward figure. Counting a PO
     // here would double every order: once when placed, once when received.
     // This mirrors countsTowardStock in get_item_ledger_data.
+    const KINDS = ['PO Issued', 'Bill Received', 'Goods Returned', 'Stock Issued'];
+    ledger.reverse();
+    ledger.sort((a, b) => a.dateObj - b.dateObj || KINDS.indexOf(a.type) - KINDS.indexOf(b.type));
     let runningQty = 0;
-    [...ledger].sort((a, b) => a.dateObj - b.dateObj).forEach(entry => {
+    ledger.forEach(entry => {
       if (entry.type === 'PO Issued') {
         entry.balance = null;
         return;
@@ -1824,8 +1833,7 @@ const PrintTemplates = {
       runningQty += num(entry.incomingQty) - num(entry.outgoingQty);
       entry.balance = runningQty;
     });
-
-    ledger.sort((a, b) => b.dateObj - a.dateObj);
+    ledger.reverse();
 
     let itemMap = {};
 
@@ -1900,8 +1908,10 @@ const PrintTemplates = {
     const BRAND = '#D35400';
     const { ledger, pendingList } = this.vendorLedger(vendor.name, src, deps);
 
+    // The nine columns the single-vendor print has (partials/print.html).
     let ledgerHtml = '';
     ledger.forEach(entry => {
+      const balance = entry.balance == null ? '-' : Math.round(entry.balance * 10000) / 10000;
       ledgerHtml += `<tr>
         <td style="padding:6px;border:1px solid #e5e5e5;">${esc(entry.dateStr)}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;">${esc(entry.type)}</td>
@@ -1909,11 +1919,12 @@ const PrintTemplates = {
         <td style="padding:6px;border:1px solid #e5e5e5;color:#555;">${esc(entry.items)}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.orderQty || '-'}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.incomingQty || '-'}</td>
-        <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">-</td>
+        <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.outgoingQty || '-'}</td>
+        <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${balance}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${money(entry.value)}</td>
       </tr>`;
     });
-    const ledgerRows = ledgerHtml || '<tr><td colspan="8" style="padding:10px;text-align:center;color:#999;">No transaction history found.</td></tr>';
+    const ledgerRows = ledgerHtml || '<tr><td colspan="9" style="padding:10px;text-align:center;color:#999;">No transaction history found.</td></tr>';
 
     // Over-receipt rides in its own field now. It used to arrive as a
     // NEGATIVE pending, which meant one over-billed order silently
@@ -1984,11 +1995,15 @@ const PrintTemplates = {
         <table style="width:100%;border-collapse:collapse;font-size:11px;">
           <thead>
             <tr style="background-color:${BRAND};color:#fff;font-weight:700;-webkit-print-color-adjust:exact;print-color-adjust:exact;">
-              <th style="padding:6px;border:1px solid #bbb;text-align:left;width:12%;">Date</th>
-              <th style="padding:6px;border:1px solid #bbb;text-align:left;width:15%;">Doc Type</th>
-              <th style="padding:6px;border:1px solid #bbb;text-align:left;width:15%;">Reference #</th>
-              <th style="padding:6px;border:1px solid #bbb;text-align:left;width:43%;">Items Summary</th>
-              <th style="padding:6px;border:1px solid #bbb;text-align:right;width:15%;">Total Value</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:left;width:9%;">Date</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:left;width:11%;">Doc Type</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:left;width:11%;">Reference #</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:left;width:24%;">Items Summary</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:center;width:9%;">Order Qty</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:center;width:9%;">Incoming Qty</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:center;width:9%;">Outgoing Qty</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:center;width:9%;">Balance</th>
+              <th style="padding:6px;border:1px solid #bbb;text-align:right;width:9%;">Total Value</th>
             </tr>
           </thead>
           <tbody>${ledgerRows}</tbody>

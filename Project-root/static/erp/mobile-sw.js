@@ -327,7 +327,11 @@
 // v126: a Production Sheet groups two colour pairs' sticker sets part by
 // part (Backrest with Backrest), not by the order each pair's lines were
 // saved in, and no row joins two sizes. mobile.js carries it.
-const CACHE_NAME = 'erp-mobile-shell-v126';
+// v127: a saved lot's colours open where the lot counted them, a frame
+// colour under "Other" can be put in the frame section, kits are never a
+// lot's quantity, and the Vendor Ledger's running balance follows the order
+// of its rows. mobile.js and print-templates.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v127';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so
