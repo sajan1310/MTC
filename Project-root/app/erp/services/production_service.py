@@ -1156,13 +1156,37 @@ def save_production(conn, cur, form_data):
         axes = process_service._compute_color_axes_for_process(
             process_id, color_components, pool_rows, color_links
         )
+        # A kit bag is in the same carton as its cycle, so kits are recorded
+        # but are never the lot's quantity, whichever group they are in.
+        countable_axes = process_service.set_kits_apart(axes)
+        if any(
+            a["kitsOnly"] and a["key"].lower() == submitted_primary_axis_key.lower()
+            for a in axes
+        ):
+            raise ValueError(
+                "Kit bags and small kits go in the same carton as the cycle, so they "
+                "can't be this lot's quantity. Pick the frame colours as Primary, then save."
+            )
+        kits = [
+            c
+            for c in color_breakdown
+            if process_service.is_kit_name(c["color"])
+            and any(
+                not process_service.is_kit_name(name)
+                for a in axes
+                for name in a["colors"]
+            )
+        ]
+        for c in kits:
+            c["countsTowardTotal"] = False
+            c.pop("splits", None)
 
         # The real axis the operator picked on THIS lot, when the pick names one.
         if submitted_primary_axis_key:
             picked_axis = next(
                 (
                     a
-                    for a in axes
+                    for a in countable_axes
                     if a["key"].lower() == submitted_primary_axis_key.lower()
                 ),
                 None,
@@ -1171,7 +1195,7 @@ def save_production(conn, cur, form_data):
             picked_axis = next(
                 (
                     a
-                    for a in axes
+                    for a in countable_axes
                     if a["label"].lower() == submitted_primary_color_axis.lower()
                 ),
                 None,
@@ -1211,7 +1235,7 @@ def save_production(conn, cur, form_data):
             picked_axis is None
             and not picked_unmodelled_group
             and not requested_primary_color_axis
-            and len(axes) >= 2
+            and len(countable_axes) >= 2
         ):
             raise ValueError(
                 'This process has more than one independent Color Axis. Pick which group is "Primary" on this '
@@ -1227,7 +1251,7 @@ def save_production(conn, cur, form_data):
                     next(
                         (
                             a
-                            for a in axes
+                            for a in countable_axes
                             if a["label"].lower()
                             == requested_primary_color_axis.lower()
                         ),
@@ -1236,7 +1260,7 @@ def save_production(conn, cur, form_data):
                     if requested_primary_color_axis
                     else None
                 )
-                or (axes[0] if axes else None)
+                or (countable_axes[0] if countable_axes else None)
             )
         primary_color_axis = primary_axis["label"] if primary_axis else ""
 
@@ -1259,6 +1283,8 @@ def save_production(conn, cur, form_data):
             # flag the client already computed for them instead -- the same
             # rule the no-primary-axis branch applies to every row.
             def _is_primary_axis_row(c):
+                if c in kits:
+                    return False
                 axis_key_lower = c["axisKey"].lower() if c["axisKey"] else ""
                 if axis_key_lower and axis_key_lower in real_axis_keys_lower:
                     return axis_key_lower == primary_axis_key_lower
@@ -1751,25 +1777,6 @@ def save_production(conn, cur, form_data):
     return build_response(True, {"lotNumber": lot_number, "row": fresh_row}, message)
 
 
-def _pool_credit_warning(cur, row, qty) -> str | None:
-    """The pool warning for deleting lot `row`, on what it actually put
-    there: all of it once Completed, what came back before that. A Pending
-    lot has credited nothing, so it can't leave a bucket short."""
-    credited = row["color_breakdown"]
-    if not lot_receipts.is_completed(row["status"]):
-        receipts = lot_receipts.load_receipts(cur, [row["id"]]).get(row["id"])
-        if not receipts:
-            return None
-        by_colour: dict = {}
-        for receipt in receipts:
-            for line in receipt["lines"]:
-                by_colour[line["color"]] = by_colour.get(line["color"], 0) + line["qty"]
-        credited = [{"color": c, "qty": q} for c, q in by_colour.items()]
-    return warehouse_service._check_pool_credit_removal_warning(
-        cur, row["output_item_name"], credited, qty
-    )
-
-
 @rpc_method("deleteProduction", mutation=True)
 @database.transactional
 def delete_production(conn, cur, row_idx, expected_product_id=None, expected_qty=None):
@@ -1778,7 +1785,7 @@ def delete_production(conn, cur, row_idx, expected_product_id=None, expected_qty
     )
 
     cur.execute(
-        "SELECT id, status, product_id, qty, output_item_name, color_breakdown, lot_number FROM erp.production WHERE id = %s AND deleted_at IS NULL",
+        "SELECT product_id, qty, lot_number FROM erp.production WHERE id = %s AND deleted_at IS NULL",
         (target_id,),
     )
     row = cur.fetchone()
@@ -1793,16 +1800,14 @@ def delete_production(conn, cur, row_idx, expected_product_id=None, expected_qty
             "Data mismatch: The record has been modified or shifted. Please refresh."
         )
 
-    pool_credit_warning = None
-    if not product_id:
-        pool_credit_warning = _pool_credit_warning(cur, row, qty)
-
+    pool_before = warehouse_service.pool_balances(cur)
     cur.execute(
         "UPDATE erp.production SET deleted_at = NOW(), updated_by = %s WHERE id = %s",
         (get_current_user_id(), target_id),
     )
 
     warehouse_service._recalculate_warehouse_pool(cur)
+    pool_credit_warning = warehouse_service.credit_removal_warning(cur, pool_before)
 
     message = f"Lot #{row['lot_number']} deleted."
     if pool_credit_warning:
@@ -1833,14 +1838,13 @@ def delete_production_bulk(conn, cur, row_idxs, expected_rows=None):
                 continue
 
     cur.execute(
-        "SELECT id, status, product_id, qty, output_item_name, color_breakdown FROM erp.production WHERE deleted_at IS NULL AND id = ANY(%s)",
+        "SELECT id, product_id, qty FROM erp.production WHERE deleted_at IS NULL AND id = ANY(%s)",
         (target_ids,),
     )
     rows_by_id = {row["id"]: row for row in cur.fetchall()}
 
     deletable_ids = []
     skipped_mismatch = 0
-    pool_credit_warnings = []
     for target_id in target_ids:
         row = rows_by_id.get(target_id)
         if row is None:
@@ -1858,11 +1862,6 @@ def delete_production_bulk(conn, cur, row_idxs, expected_rows=None):
             skipped_mismatch += 1
             continue
 
-        if not product_id:
-            warning = _pool_credit_warning(cur, row, qty)
-            if warning:
-                pool_credit_warnings.append(warning)
-
         deletable_ids.append(target_id)
 
     if not deletable_ids:
@@ -1872,6 +1871,7 @@ def delete_production_bulk(conn, cur, row_idxs, expected_rows=None):
             "Data mismatch: the selected record(s) have been modified or shifted. Please refresh.",
         )
 
+    pool_before = warehouse_service.pool_balances(cur)
     user_id = get_current_user_id()
     cur.execute(
         "UPDATE erp.production SET deleted_at = NOW(), updated_by = %s WHERE id = ANY(%s)",
@@ -1880,6 +1880,7 @@ def delete_production_bulk(conn, cur, row_idxs, expected_rows=None):
     rows_deleted = cur.rowcount
 
     warehouse_service._recalculate_warehouse_pool(cur)
+    pool_credit_warning = warehouse_service.credit_removal_warning(cur, pool_before)
 
     if skipped_mismatch > 0:
         message = (
@@ -1888,8 +1889,8 @@ def delete_production_bulk(conn, cur, row_idxs, expected_rows=None):
         )
     else:
         message = f"Deleted {rows_deleted} production record(s)."
-    if pool_credit_warnings:
-        message = f"{message} " + " ".join(pool_credit_warnings)
+    if pool_credit_warning:
+        message = f"{message} {pool_credit_warning}"
 
     return build_response(True, None, message)
 

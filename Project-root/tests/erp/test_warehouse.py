@@ -1286,6 +1286,9 @@ def test_a_color_used_as_primary_elsewhere_stays_units(erp_client):
     landed there. A color can be a sub-group on one lot and the primary
     axis on another; marking the shared bucket as not-units because of the
     first would erase real output recorded by the second.
+
+    It holds the 5 that lot counted. The 10 noted on the other lot are
+    already in the pool, under the frame colour that lot counted.
     """
     payload, process_id = _save_process(erp_client)
     breakdown = _sub_group_breakdown(10, 10, 10)
@@ -1311,7 +1314,7 @@ def test_a_color_used_as_primary_elsewhere_stays_units(erp_client):
         for b in pool
         if b["outputItemName"] == payload["outputItemName"] and b["color"] == kit_color
     )
-    assert kit["producedQty"] == 15
+    assert kit["producedQty"] == 5
     assert kit["countsTowardTotal"] is True
 
 
@@ -2421,8 +2424,9 @@ def _finished_product(erp_app, lots, dispatches):
     return out, proc, tag
 
 
-def _add_finished_lot_now(erp_app, out, proc, tag, color, qty):
-    """A lot of this product booked now -- after any count already taken."""
+def _add_finished_lot_now(erp_app, out, proc, tag, color, qty, noted=()):
+    """A lot of this product booked now -- after any count already taken.
+    `noted` colours are recorded on the same units without being counted."""
     import psycopg2.extras
 
     with (
@@ -2444,7 +2448,15 @@ def _add_finished_lot_now(erp_app, out, proc, tag, color, qty):
                 proc,
                 f"{proc}-{color}",
                 out,
-                psycopg2.extras.Json([{"color": color, "qty": qty}]),
+                psycopg2.extras.Json(
+                    [
+                        {"color": color, "qty": qty},
+                        *(
+                            {"color": c, "qty": qty, "countsTowardTotal": False}
+                            for c in noted
+                        ),
+                    ]
+                ),
             ),
         )
         warehouse_service._recalculate_warehouse_pool(cur)
@@ -2530,3 +2542,65 @@ def test_a_dispatch_dated_before_any_stock_still_counts_against_the_product(
     )
 
     assert _finished_available(erp_client, out, tag) == {"Blue": 10}
+
+
+# ── The same cycle is never counted twice ─────────────────────────────────
+# Read off the live pool on 2026-12-23: 74 packed Zara 24 inch cycles showed
+# as 222 ready to dispatch, and 18,985 of all products as 19,243.
+
+
+def _ready(client, tag):
+    records = _rpc(client, "getReadyToDispatchData").get_json()["data"]
+    return sum(r["readyQty"] for r in records if r["productId"] == tag)
+
+
+def test_a_part_noted_in_a_frame_colour_does_not_add_cycles_to_it(erp_app, erp_client):
+    """Four Grey cycles, then six Blue-White ones with parts noted as Grey and
+    as Pink. The Grey row holds real cycles, so the note must not be added to
+    it; nobody made a Pink cycle, so that row keeps the note and is no stock."""
+    out, proc, tag = _finished_product(erp_app, [("Grey", 4, date.today())], [])
+    _add_finished_lot_now(
+        erp_app, out, proc, tag, "Blue-White", 6, noted=("Grey", "Pink")
+    )
+
+    assert _finished_available(erp_client, out, tag) == {
+        "Grey": 4,
+        "Blue-White": 6,
+        "Pink": 6,
+    }
+    assert _ready(erp_client, tag) == 10
+
+
+def test_counting_the_kits_by_hand_does_not_make_them_cycles(erp_client):
+    """Typing a figure on a row says it holds goods, for a colour. A kit bag
+    is in the carton of a cycle already counted, until somebody marks its row
+    as stock."""
+    payload, process_id = _save_process(erp_client)
+    name = payload["outputItemName"]
+    breakdown = _sub_group_breakdown(10, 10, 10)
+    kit = breakdown[1]["color"]
+    _save_sub_group_lot(erp_client, process_id, breakdown)
+
+    _count_colour(erp_client, name, process_id, kit, 20)
+    row = _pool_by_color(erp_client, name)[kit]
+    assert (row["availableQty"], row["countsTowardTotal"]) == (20, False)
+
+    _rpc(
+        erp_client,
+        "setWarehousePoolBucketCountsTowardTotal",
+        [name, process_id, "", kit, True],
+        mutation=True,
+    )
+    assert _pool_by_color(erp_client, name)[kit]["countsTowardTotal"] is True
+
+
+def test_what_an_uncoloured_draw_can_use_leaves_out_rows_not_in_stock(erp_client):
+    """The drain never takes such a draw from a row marked "Not stock", so
+    the figure offered for it can't include one."""
+    payload, process_id = _save_process(erp_client)
+    _save_sub_group_lot(erp_client, process_id, _sub_group_breakdown(10, 10, 10))
+
+    available = _rpc(
+        erp_client, "getPoolAvailableQty", [payload["outputItemName"]]
+    ).get_json()
+    assert available == 10

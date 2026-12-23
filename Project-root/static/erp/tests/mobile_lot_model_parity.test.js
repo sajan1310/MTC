@@ -63,7 +63,12 @@ const ITEMS = [
   { name: 'Paint Blue', size: 'GENERAL', narration: '', baseUnit: 'Kg' },
   { name: 'Thinner', size: 'GENERAL', narration: '', baseUnit: 'Ltr' },
   { name: 'MS Tube', size: '1 inch', narration: '', baseUnit: 'Mtr' },
-  { name: 'Weld Rod', size: 'GENERAL', narration: '', baseUnit: 'Kg' }
+  { name: 'Weld Rod', size: 'GENERAL', narration: '', baseUnit: 'Kg' },
+  { name: 'Maharaja-SEAT---BLUE-WHITE', size: '14 inch', narration: '', baseUnit: 'Pcs' },
+  { name: 'Maharaja-SEAT---PINK-WHITE', size: '14 inch', narration: '', baseUnit: 'Pcs' },
+  { name: 'Grip Small BLUE-WHITE', size: 'GENERAL', narration: '', baseUnit: 'Pcs' },
+  { name: 'Crysta Sticker BLUE-WHITE', size: 'GENERAL', narration: '', baseUnit: 'Pcs' },
+  { name: 'Crysta Sticker 2026 BLUE-WHITE', size: 'GENERAL', narration: '', baseUnit: 'Pcs' }
 ];
 
 const comp = (itemName, colorGroup, qtyPerUnit, extra = {}) => ({
@@ -267,6 +272,67 @@ const PROCESSES = {
       pool('Mudguard 14', 'Blue', 50), pool('Mudguard 14', 'Red', 50)
     ]
   }
+};
+
+// Packing 14 inch Crysta Megwheel (PRC-1218), whose mudguards are painted to
+// match. No Blue-White frame was ever recorded as fitted, so the pool has no
+// row for one; the section offers it because the recipe and the lots name it.
+// Orange-White is on no list but the process's own.
+PROCESSES['PRC-CRY'] = {
+  process: { processId: 'PRC-CRY', processName: 'Packing Crysta 14', processType: 'Packing', outputItemName: '14 inch Crysta Megwheel', sequence: 5, active: true, isFinalStage: false },
+  colors: ['Blue', 'Blue-White', 'Orange-White', 'Pink', 'Pink-White', 'Purple', 'Purple-White'],
+  axes: {
+    axes: [
+      { key: 'pool:mudguard rib 14', label: 'Mudguard Rib 14', colors: ['Blue', 'Pink', 'Purple'], source: 'pool' },
+      { key: 'pool:fitted frame 14 crysta', label: 'Fitted Frame 14 Crysta', colors: ['Blue-White', 'Pink-White', 'Purple-White'], source: 'pool' }
+    ],
+    primaryAxisKey: 'pool:fitted frame 14 crysta', primaryIsDefault: false
+  },
+  recipe: [
+    comp('Mudguard Rib 14', 'COMMON', 1, { sourceType: 'POOL' }),
+    comp('Fitted Frame 14 Crysta', 'COMMON', 1, { sourceType: 'POOL' }),
+    comp('Carton', 'COMMON', 1)
+  ],
+  pool: [
+    pool('Mudguard Rib 14', 'Blue', 90), pool('Mudguard Rib 14', 'Pink', 90), pool('Mudguard Rib 14', 'Purple', 90),
+    pool('Fitted Frame 14 Crysta', 'Pink-White', 20), pool('Fitted Frame 14 Crysta', 'Purple-White', 20)
+  ]
+};
+
+// The same cycle with parts of its own for each frame colour. One seat serves
+// two of them, and the recipe's Blue-White sticker is newer than the lots.
+PROCESSES['PRC-CRYP'] = {
+  ...PROCESSES['PRC-CRY'],
+  process: { ...PROCESSES['PRC-CRY'].process, processId: 'PRC-CRYP' },
+  recipe: [
+    ...PROCESSES['PRC-CRY'].recipe,
+    comp('Maharaja-SEAT---BLUE-WHITE', 'Blue-White', 1, { size: '14 inch' }),
+    comp('Maharaja-SEAT---BLUE-WHITE', 'Blue-Sky Blue', 1, { size: '14 inch' }),
+    comp('Grip Small BLUE-WHITE', 'Blue-White', 2),
+    comp('Maharaja-SEAT---PINK-WHITE', 'Pink-White', 1, { size: '14 inch' }),
+    comp('Crysta Sticker 2026 BLUE-WHITE', 'Blue-White', 1)
+  ],
+  pool: []
+};
+
+// Packing 24 inch Ferari (PRC-1202): the kit bag and small kit rows carry the
+// frame's own label, so they are an axis too, which the server marks.
+PROCESSES['PRC-FER'] = {
+  process: { processId: 'PRC-FER', processName: 'Packing Ferari 24', processType: 'Packing', outputItemName: '24 inch Ferari IBC', sequence: 5, active: true, isFinalStage: false },
+  colors: ['Black-SeaGreen', 'Red-GREY', 'Kit Bag 24"', 'Small Kit 24"'],
+  axes: {
+    axes: [
+      { key: 'pool:painted frame ferari 24', label: 'Painted Frame Ferari 24', colors: ['Black-SeaGreen', 'Red-GREY'], source: 'pool' },
+      { key: 'tag:painted frame ferari 24', label: 'Painted Frame Ferari 24', colors: ['Kit Bag 24"', 'Small Kit 24"'], source: 'tag', kitsOnly: true }
+    ],
+    primaryAxisKey: 'pool:painted frame ferari 24', primaryIsDefault: false
+  },
+  recipe: [
+    comp('Painted Frame Ferari 24', 'COMMON', 1, { sourceType: 'POOL' }),
+    comp('Poly Bag', 'Kit Bag 24"', 1, { colorAxis: 'Painted Frame Ferari 24' }),
+    comp('Small Poly', 'Small Kit 24"', 1, { colorAxis: 'Painted Frame Ferari 24' })
+  ],
+  pool: [pool('Painted Frame Ferari 24', 'Black-SeaGreen', 30), pool('Painted Frame Ferari 24', 'Red-GREY', 30)]
 };
 
 // PRC-SRIM before any lot had shown the rim apart from the frame colour.
@@ -948,6 +1014,302 @@ describe('editing a lot', () => {
     const groups = new Set(p.model.payloadLines().map(l => l.colorGroup));
     expect(groups.has('Red')).toBe(false);
     expect(p.model.payloadLines().find(l => l.itemName === 'Frame---Blue').qty).toBe(9);
+  });
+});
+
+// 2026-12-23. The sections follow what the Warehouse Pool holds today, and a
+// saved colour used to go to whichever row had its name: 30 lots opened with
+// another quantity, and re-saving one would have kept it. 36 opened as 72
+// where a mudguard colour had become a frame colour too; LOT-PC1IDM-0001's 30
+// opened as 20, its Blue-White frames under "Other".
+describe('a saved colour goes back where the lot counted it', () => {
+  const FRAME = 'pool:fitted frame 14 crysta';
+  const MUDGUARD = 'pool:mudguard rib 14';
+  const entry = (color, qty, axisKey, countsTowardTotal) =>
+    ({ color, qty, size: '', axisKey, isCustom: false, countsTowardTotal });
+  const draw = (itemName, colorGroup, qty, poolColor = '') =>
+    ({ itemName, size: 'GENERAL', narration: '', color: '', sourceType: 'POOL', qty, colorGroup, poolColor, unit: '' });
+  const lotOf = (processId, colorBreakdown, componentsConsumed = []) => ({
+    rowIdx: 7, processId, lotNumber: 'LOT-T-0002', qty: 0, date: '14/09/2026', dateRaw: '2026-09-14',
+    status: 'Completed', assignedTo: 'rakesh', outputItemName: PROCESSES[processId].process.outputItemName,
+    colorBreakdown, color: '', componentsConsumed
+  });
+  const forms = async lot => [await desktopOpen(lot.processId, lot), phoneOpen(lot.processId, lot)];
+  const checked = (s, counts) => s.result().colorBreakdown
+    .filter(c => (c.countsTowardTotal !== false) === counts)
+    .map(c => `${c.color} ${c.qty} ${c.axisKey}`).sort();
+  // What each pool row is asked for, whichever line asks.
+  const drawn = s => {
+    const by = {};
+    s.result().componentsConsumed.filter(l => l.sourceType === 'POOL').forEach(l => {
+      const key = `${l.itemName} ${l.poolColor || l.colorGroup}`;
+      by[key] = (by[key] || 0) + l.qty;
+    });
+    return by;
+  };
+  const addColour = async (s, color, group) => {
+    if (s.model) { expect(s.model.addCustomColor(color, group)).toBe(''); return; }
+    const name = document.getElementById('productionCustomColorInput');
+    name.innerHTML = `<option value="${color}">${color}</option>`;
+    name.value = color;
+    document.getElementById('productionCustomColorGroupSelect').value = group;
+    App.Production.addCustomColorRow();
+    await new Promise(r => setTimeout(r, 0));
+  };
+
+  test('a frame counted under "Other" opens in the frame section, still counted', async () => {
+    const lot = lotOf('PRC-CRY', [
+      entry('Blue', 10, MUDGUARD, false), entry('Pink', 10, MUDGUARD, false),
+      entry('Pink-White', 10, FRAME, true), entry('Purple-White', 10, FRAME, true),
+      entry('Blue-White', 10, 'other', true)
+    ]);
+    for (const s of await forms(lot)) {
+      expect(checked(s, true)).toEqual([`Blue-White 10 ${FRAME}`, `Pink-White 10 ${FRAME}`, `Purple-White 10 ${FRAME}`]);
+      expect(checked(s, false)).toEqual([`Blue 10 ${MUDGUARD}`, `Pink 10 ${MUDGUARD}`]);
+      expect(s.groups().filter(g => g.color === 'Blue-White')).toHaveLength(1);
+    }
+  });
+
+  test('a colour only noted stays a note, though the frame section lists it too', async () => {
+    const lot = lotOf('PRC-CRY', [entry('Pink-White', 12, FRAME, true), entry('Blue-White', 6, 'other', false)]);
+    for (const s of await forms(lot)) {
+      expect(checked(s, true)).toEqual([`Pink-White 12 ${FRAME}`]);
+      expect(checked(s, false)).toEqual(['Blue-White 6 other']);
+    }
+  });
+
+  test('ticking it in the frame section moves it there, with its quantity', async () => {
+    const lot = lotOf('PRC-CRY', [entry('Pink-White', 12, FRAME, true), entry('Blue-White', 6, 'other', false)]);
+    for (const s of await forms(lot)) {
+      await s.check('Blue-White', FRAME);
+      expect(checked(s, true)).toEqual([`Blue-White 6 ${FRAME}`, `Pink-White 12 ${FRAME}`]);
+      expect(checked(s, false).filter(c => c.startsWith('Blue-White'))).toEqual([]);
+      expect(s.groups().filter(g => g.color === 'Blue-White')).toHaveLength(1);
+    }
+  });
+
+  // LOT-PC1IDM-0001's Blue-White had its seat, stickers and grips under
+  // "Other". Moved to the frames, each was added a second time: its row is
+  // headed "Maharaja SEAT", and the recipe looked for the item's own name.
+  describe('a noted colour with parts of its own', () => {
+    const part = (itemName, colorGroup, qty, size = 'GENERAL') =>
+      ({ itemName, size, narration: '', color: '', sourceType: 'ITEM', qty, colorGroup, poolColor: '', unit: '' });
+    const lot = lotOf('PRC-CRYP', [entry('Pink-White', 12, FRAME, true), entry('Blue-White', 6, 'other', false)], [
+      part('Maharaja-SEAT---BLUE-WHITE', 'Blue-White', 6, '14 inch'),
+      part('Maharaja-SEAT---PINK-WHITE', 'Pink-White', 12, '14 inch'),
+      part('Grip Small BLUE-WHITE', 'Blue-White', 12),
+      part('Crysta Sticker BLUE-WHITE', 'Blue-White', 6),
+      draw('Fitted Frame 14 Crysta', 'Pink-White', 12)
+    ]);
+    const parts = s => s.result().componentsConsumed
+      .filter(l => l.sourceType === 'ITEM').map(l => `${l.itemName} ${l.qty}`).sort();
+    const recipeParts = names => names.filter(p => !p.includes('Sticker'));
+    // The sticker is the one the lot was packed with, not the recipe's newer one.
+    const SAVED = ['Crysta Sticker BLUE-WHITE 6', 'Grip Small BLUE-WHITE 12',
+      'Maharaja-SEAT---BLUE-WHITE 6', 'Maharaja-SEAT---PINK-WHITE 12'];
+
+    test('keeps each of them once when it is moved to the frames', async () => {
+      for (const s of await forms(lot)) {
+        expect(parts(s)).toEqual(SAVED);
+        await s.check('Blue-White', FRAME);
+        expect(parts(s)).toEqual(SAVED);
+        expect(drawn(s)).toMatchObject({ 'Fitted Frame 14 Crysta Blue-White': 6, 'Fitted Frame 14 Crysta Pink-White': 12 });
+      }
+    });
+
+    test('and they follow its quantity from then on', async () => {
+      for (const s of await forms(lot)) {
+        await s.check('Blue-White', FRAME);
+        s.type('Blue-White', 8, FRAME);
+        expect(recipeParts(parts(s))).toEqual([
+          'Grip Small BLUE-WHITE 16', 'Maharaja-SEAT---BLUE-WHITE 8', 'Maharaja-SEAT---PINK-WHITE 12'
+        ]);
+      }
+    });
+
+    test('the same through "Select all"', async () => {
+      for (const s of await forms(lot)) {
+        await s.all(FRAME);
+        expect(parts(s)).toEqual(SAVED);
+      }
+    });
+
+    test('and changing Primary and back adds none of them twice', async () => {
+      for (const s of await forms(lot)) {
+        await s.primary(MUDGUARD);
+        await s.primary(FRAME);
+        expect(recipeParts(parts(s))).toEqual(recipeParts(SAVED));
+      }
+    });
+  });
+
+  test('a colour only "Other" lists can be put in the frame section by hand', async () => {
+    for (const s of [await desktopOpen('PRC-CRY'), phoneOpen('PRC-CRY')]) {
+      expect(s.groups().find(g => g.color === 'Orange-White').group).toBe('other');
+      await addColour(s, 'Orange-White', FRAME);
+      s.type('Orange-White', 8);
+      expect(checked(s, true)).toEqual([`Orange-White 8 ${FRAME}`]);
+      expect(s.groups().filter(g => g.color === 'Orange-White')).toEqual([
+        { color: 'Orange-White', group: FRAME, primary: 'true' }
+      ]);
+    }
+  });
+
+  test('but one the section already lists is refused, as before', async () => {
+    const d = await desktopOpen('PRC-CRY');
+    await addColour(d, 'Pink-White', MUDGUARD);
+    expect(App.Utils.showToast).toHaveBeenCalledWith('"Pink-White" is already in this lot\'s checklist.', true);
+    expect(phoneOpen('PRC-CRY').model.addCustomColor('Pink-White', MUDGUARD)).toContain('already in this lot');
+  });
+
+  test('frames counted under their mudguards\' colours still count', async () => {
+    // LOT-PKG008-0001: July's form counted its 40 as Blue, Pink and so on,
+    // drawn from the Blue-White and Pink-White frames. It opened at 0 and
+    // could not be saved.
+    const lot = lotOf('PRC-CRY', [entry('Blue', 7, 'group_1', true), entry('Pink', 10, 'group_1', true)], [
+      draw('Fitted Frame 14 Crysta', 'Blue', 7, 'Blue-White'), draw('Fitted Frame 14 Crysta', 'Pink', 10, 'Pink-White')
+    ]);
+    for (const s of await forms(lot)) {
+      expect(checked(s, true)).toEqual([`Blue 7 ${FRAME}`, `Pink 10 ${FRAME}`]);
+      expect(drawn(s)).toEqual({ 'Fitted Frame 14 Crysta Blue-White': 7, 'Fitted Frame 14 Crysta Pink-White': 10 });
+    }
+  });
+
+  test('frames counted under a name the pool has since made longer keep their draw', async () => {
+    // LOT-PKG010-0001: 12 frames logged as "Pink-White", which the pool now
+    // holds as "Pink-White / Black". Saved again, it used none.
+    const key = 'pool:painted frame 26';
+    const lot = lotOf('PRC-CMP', [entry('Pink-White', 12, key, true)],
+      [draw('Painted Frame 26', 'Pink-White', 12, 'Pink-White / BCP')]);
+    for (const s of await forms(lot)) {
+      expect(checked(s, true)).toEqual([`Pink-White 12 ${key}`]);
+      expect(drawn(s)).toEqual({ 'Painted Frame 26 Pink-White / BCP': 12 });
+    }
+  });
+
+  test('every pool line is put back whole, whatever colour it is under', async () => {
+    // LOT-PC1IDM-0001's frames are half under the frame's colour and half
+    // under the mudguard's, all from the frame's row. Opening a lot and
+    // saving it untouched dropped such lines from 35 of 1,497 lots.
+    const lot = lotOf('PRC-CRY', [
+      entry('Pink', 10, MUDGUARD, false), entry('Pink-White', 10, FRAME, true), entry('Purple-White', 10, FRAME, true)
+    ], [
+      draw('Fitted Frame 14 Crysta', 'Pink-White', 5), draw('Fitted Frame 14 Crysta', 'Pink', 5, 'Pink-White'),
+      draw('Fitted Frame 14 Crysta', 'Purple-White', 5), draw('Fitted Frame 14 Crysta', 'Purple', 5, 'Purple-White'),
+      draw('Fitted Frame 14 Crysta', 'Orange-White', 3), draw('Mudguard Rib 14', 'Pink', 10)
+    ]);
+    for (const s of await forms(lot)) {
+      expect(drawn(s)).toEqual({
+        'Fitted Frame 14 Crysta Pink-White': 10, 'Fitted Frame 14 Crysta Purple-White': 10,
+        'Fitted Frame 14 Crysta Orange-White': 3, 'Mudguard Rib 14 Pink': 10
+      });
+    }
+  });
+
+  test('a line saved for the whole lot is divided by what each colour made', async () => {
+    // Desktop's table has a column a colour. In equal parts, LOT-PKG007-0001's
+    // 54 frames read 10.8 each, for colours of 7 to 15.
+    const lot = lotOf('PRC-CRY', [entry('Pink-White', 9, FRAME, true), entry('Purple-White', 3, FRAME, true)],
+      [draw('Fitted Frame 14 Crysta', 'COMMON', 12)]);
+    const d = await desktopOpen('PRC-CRY', lot);
+    expect(drawn(d)).toEqual({ 'Fitted Frame 14 Crysta Pink-White': 9, 'Fitted Frame 14 Crysta Purple-White': 3 });
+  });
+});
+
+describe('what a line naming no colour can draw on', () => {
+  test('leaves out the rows marked "Not stock", on both', () => {
+    // Packing Holiday IBC 16 inch offered 560 fitted frames when there were 0:
+    // every one was in a row no draw without a colour can be paid from.
+    const rows = [
+      pool('Fitted Frame 16', 'Blue-White', 25, { countsTowardTotal: true }),
+      pool('Fitted Frame 16', 'Blue', 560, { countsTowardTotal: false }),
+      pool('Fitted Frame 16', 'Red-White', 9, { countsTowardTotal: true, productTag: 'PRD-1' })
+    ];
+    loadDesktop();
+    const poolAvail = App.Production._poolAvailByItemColor(rows);
+    const desktop = bucket => App.Production._onHandFor({ pool: true, name: 'Fitted Frame 16', bucket }, { poolAvail }).qty;
+    const def = PROCESSES['PRC-PKG'];
+    const m = MApp.LotModel.using({
+      process: def.process, outputItemName: def.process.outputItemName, colors: def.colors, axesData: def.axes,
+      recipe: def.recipe, poolRows: rows, items: ITEMS, colorMaster: COLORS, stock: []
+    });
+    const phone = poolColor => m.lineAvailability({ sourceType: 'POOL', itemName: 'Fitted Frame 16', colorGroup: 'COMMON', poolColor });
+
+    expect([desktop(''), phone('')]).toEqual([25, 25]);
+    // A line that names the row itself still can.
+    expect([desktop('Blue'), phone('Blue')]).toEqual([560, 560]);
+  });
+});
+
+// The owner's rule: a kit bag and a small kit go in the same carton as the
+// cycle, so 20 cycles with 20 of each are 20, not 60.
+describe('kit bags and small kits', () => {
+  const FRAME = 'pool:painted frame ferari 24';
+  const KITS = 'tag:painted frame ferari 24';
+  const total = s => s.result().colorBreakdown
+    .filter(c => c.countsTowardTotal !== false).reduce((sum, c) => sum + c.qty, 0);
+
+  test('are recorded, and never add to the lot', async () => {
+    for (const s of [await desktopOpen('PRC-FER'), phoneOpen('PRC-FER')]) {
+      await s.check('Red-GREY');
+      s.type('Red-GREY', 20);
+      await s.all(KITS);
+      const kits = s.result().colorBreakdown.filter(c => c.axisKey === KITS);
+      expect(kits.map(c => [c.color, c.qty, c.countsTowardTotal])).toEqual([
+        ['Kit Bag 24"', 20, false], ['Small Kit 24"', 20, false]
+      ]);
+      expect(total(s)).toBe(20);
+    }
+  });
+
+  test('never divide the frames between them, on both', async () => {
+    // Two small kits short: the forms asked how the 20 frames divide between
+    // the kit bag and the small kit, and no answer adds up.
+    const d = await desktopOpen('PRC-FER');
+    const p = phoneOpen('PRC-FER');
+    for (const s of [d, p]) {
+      await s.check('Black-SeaGreen'); s.type('Black-SeaGreen', 12);
+      await s.check('Red-GREY'); s.type('Red-GREY', 8);
+      await s.all(KITS);
+      s.type('Small Kit 24"', 18);
+      expect(s.result().colorBreakdown.map(c => c.qty)).toEqual([12, 8, 20, 18]);
+      expect(s.result().colorBreakdown.some(c => c.splits)).toBe(false);
+    }
+    expect(App.Production.allocationBlockingError()).toBe('');
+    expect(p.model.allocationError()).toBe('');
+  });
+
+  test('one of them alone is no part of the colour produced, on both', async () => {
+    const d = await desktopOpen('PRC-FER');
+    const p = phoneOpen('PRC-FER');
+    for (const s of [d, p]) {
+      await s.check('Red-GREY'); s.type('Red-GREY', 20);
+      await s.check('Kit Bag 24"');
+    }
+    App.Production._updateColorCombinationPreview();
+    expect(document.getElementById('productionColorCombinationPreview').innerText).toBe('Now producing: Red-GREY');
+    expect(p.model.combinationPreview()).toBe('Now producing: Red-GREY');
+  });
+
+  test('are no choice of Primary', async () => {
+    await desktopOpen('PRC-FER');
+    expect($$('#productionColorChecklist input[name="productionPrimaryAxisPick"]').map(r => r.value)).toEqual([FRAME]);
+    const p = phoneOpen('PRC-FER');
+    expect(p.model.groups.filter(g => g.radio).map(g => g.key)).toEqual([FRAME]);
+  });
+
+  test('saved as the lot\'s quantity, they open uncounted', async () => {
+    // LOT-PFI2IT-0017: 5 cycles, saved as 10 because only its kits counted.
+    const lot = {
+      rowIdx: 7, processId: 'PRC-FER', lotNumber: 'LOT-T-0003', qty: 10, date: '14/09/2026', dateRaw: '2026-09-14',
+      status: 'Completed', assignedTo: 'rakesh', outputItemName: '24 inch Ferari IBC', color: '', componentsConsumed: [],
+      colorBreakdown: ['Kit Bag 24"', 'Small Kit 24"'].map(color =>
+        ({ color, qty: 5, size: '', axisKey: KITS, isCustom: false, countsTowardTotal: true }))
+    };
+    for (const s of [await desktopOpen('PRC-FER', lot), phoneOpen('PRC-FER', lot)]) {
+      expect(total(s)).toBe(0);
+      expect(s.result().colorBreakdown.map(c => c.qty)).toEqual([5, 5]);
+    }
   });
 });
 

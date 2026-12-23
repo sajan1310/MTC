@@ -3123,3 +3123,123 @@ def test_a_lot_re_saved_gets_back_what_it_drew_in_the_pools_unit(erp_client):
 
     assert again["success"] is True, again["message"]
     assert "Warning" not in again["message"]
+
+
+# ── A kit bag is in the same carton as its cycle ──────────────────────────
+# 20 cycles with 20 kit bags and 20 small kits are 20. LOT-PFI2IT-0017, five
+# cycles, was saved as 10 with its kits picked as Primary.
+
+
+def _packing_process(client):
+    """Cycles packed from a pool frame of two colours, their kits tagged with
+    the frame's own label as the live recipes have them.
+    Returns (process id, frame section, kits section)."""
+    frame_payload, frame_id = _save_process(client)
+    _seed_pool(client, frame_id, 50, color="Black")
+    _seed_pool(client, frame_id, 50, color="Blue")
+    frame = frame_payload["outputItemName"]
+    _payload, process_id = _save_process(
+        client,
+        primaryColorAxis=frame,
+        components=[
+            {
+                "itemName": frame,
+                "qtyPerUnit": 1,
+                "sourceType": "POOL",
+                "colorGroup": "COMMON",
+            },
+            *(
+                {
+                    "itemName": _unique_name("Kit"),
+                    "qtyPerUnit": 1,
+                    "sourceType": "ITEM",
+                    "colorGroup": kit,
+                    "colorAxis": frame,
+                }
+                for kit in ('Kit Bag 24"', 'Small Kit 24"')
+            ),
+        ],
+    )
+    axes = _rpc(client, "getProcessColorAxes", [process_id]).get_json()["data"]["axes"]
+    assert [a["label"] for a in axes] == [frame, frame]
+    return process_id, axes[0], axes[1]
+
+
+def _packed_lot(process_id, primary, rows):
+    return {
+        "processId": process_id,
+        "assignedTo": "Worker A",
+        "primaryColorAxis": primary["label"],
+        "primaryColorAxisKey": primary["key"],
+        "colorBreakdown": [
+            {"color": color, "qty": qty, "axisKey": key, "countsTowardTotal": True}
+            for color, qty, key in rows
+        ],
+        "componentsConsumed": [_item_component()],
+    }
+
+
+def test_twenty_cycles_with_their_kits_are_twenty(erp_client):
+    """Whichever section a kit is filed under, and whatever the form says."""
+    process_id, frames, kits = _packing_process(erp_client)
+    lot = _packed_lot(
+        process_id,
+        frames,
+        [
+            ("Blue", 20, frames["key"]),
+            ('Kit Bag 24"', 20, kits["key"]),
+            ('Small Kit 24"', 20, "other"),
+        ],
+    )
+
+    body = _rpc(erp_client, "saveProduction", [lot], mutation=True).get_json()
+    assert body["success"] is True, body["message"]
+    row = body["data"]["row"]
+    assert row["qty"] == 20
+    assert [c["countsTowardTotal"] for c in row["colorBreakdown"]] == [
+        True,
+        False,
+        False,
+    ]
+
+
+def test_kits_cannot_be_picked_as_the_quantity(erp_client):
+    process_id, frames, kits = _packing_process(erp_client)
+    rows = [('Kit Bag 24"', 5, kits["key"]), ('Small Kit 24"', 5, kits["key"])]
+
+    picked = _rpc(
+        erp_client, "saveProduction", [_packed_lot(process_id, kits, rows)], True
+    ).get_json()
+    assert picked["success"] is False
+    assert "same carton" in picked["message"]
+
+    # Nor do they stand in for a frame colour nobody ticked.
+    alone = _rpc(
+        erp_client, "saveProduction", [_packed_lot(process_id, frames, rows)], True
+    ).get_json()
+    assert alone["success"] is False
+    assert "is required for this lot" in alone["message"]
+
+
+def test_a_process_that_makes_only_kits_counts_them(erp_client):
+    _payload, process_id = _save_process(
+        erp_client,
+        components=[
+            {
+                "itemName": _unique_name("Kit"),
+                "qtyPerUnit": 1,
+                "sourceType": "ITEM",
+                "colorGroup": kit,
+                "colorAxis": "Kits",
+            }
+            for kit in ('Kit Bag 24"', 'Kit Bag 26"')
+        ],
+    )
+    [kits] = _rpc(erp_client, "getProcessColorAxes", [process_id]).get_json()["data"][
+        "axes"
+    ]
+    lot = _packed_lot(process_id, kits, [('Kit Bag 24"', 12, kits["key"])])
+
+    body = _rpc(erp_client, "saveProduction", [lot], mutation=True).get_json()
+    assert body["success"] is True, body["message"]
+    assert body["data"]["row"]["qty"] == 12

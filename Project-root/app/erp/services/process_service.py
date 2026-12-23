@@ -640,8 +640,10 @@ def save_process(conn, cur, form_data):
     # (one helper, _color_axes_for_form_recipe), so its Primary Axis picker
     # is on screen exactly when the check below would refuse a blank one.
     if not primary_color_axis:
-        axes = _color_axes_for_form_recipe(
-            cur, str(form_data.get("processId") or "").strip(), components
+        axes = set_kits_apart(
+            _color_axes_for_form_recipe(
+                cur, str(form_data.get("processId") or "").strip(), components
+            )
         )
         # 2+ independent axes (this process pool-sources 2+ upstream
         # processes/items that each carry their own color history, and/or
@@ -2404,11 +2406,15 @@ def _default_primary_color_axis_label(
     A process with NO axes at all -- no colorAxis-tagged recipe rows and
     no multi-color POOL input -- has nothing for "primary" to mean, so this
     returns "" and that process keeps its unchanged single-list behavior.
+
+    An axis of kits is passed over -- see set_kits_apart.
     """
     if not components:
         return ""
-    axes = _compute_color_axes_for_process(
-        process_id or "", components, pool_rows, color_links
+    axes = set_kits_apart(
+        _compute_color_axes_for_process(
+            process_id or "", components, pool_rows, color_links
+        )
     )
     return str(axes[0].get("label") or "").strip() if axes else ""
 
@@ -2560,8 +2566,8 @@ def preview_process_color_axes(process_id, components=None):
     of a Primary Axis -- reported 2026-12-06 as "the Primary Axis dropdown
     doesn't appear", for new and existing processes alike.
 
-    `primaryRequired` mirrors save_process's own rule: 2+ axes means a
-    blank Primary Axis is refused.
+    `primaryRequired` mirrors save_process's own rule: 2+ axes to choose
+    between means a blank Primary Axis is refused.
     """
     parsed = _parse_json_array(components, "Invalid component data format.")
     with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
@@ -2569,7 +2575,175 @@ def preview_process_color_axes(process_id, components=None):
         cur,
     ):
         axes = _color_axes_for_form_recipe(cur, str(process_id or "").strip(), parsed)
-    return build_response(True, {"axes": axes, "primaryRequired": len(axes) >= 2})
+    countable = set_kits_apart(axes)
+    return build_response(True, {"axes": axes, "primaryRequired": len(countable) >= 2})
+
+
+def is_kit_name(name) -> bool:
+    """A packing set ('Kit Bag 24"', 'Small Kit 24"') rather than a colour.
+
+    By its own name, and not as "anything Color Master lacks": a colour
+    nobody has added there yet must never be taken for a kit.
+    """
+    return bool(re.search(r"\bkits?\b", str(name or ""), re.IGNORECASE))
+
+
+def set_kits_apart(axes: list) -> list:
+    """Keeps kits out of what a lot's quantity can be read from, and returns
+    the axes it can.
+
+    A kit bag and a small kit go in the same carton as the cycle, so 20
+    cycles with 20 of each are 20 units. Most recipes give the kits the
+    frame's own label, which makes them an axis: one of nothing else is
+    marked `kitsOnly` and is no choice of Primary (LOT-PFI2IT-0017, 5 cycles,
+    was saved as 10 with it). Kits listed among the frame colours are taken
+    off that axis, and the form shows them under "Other", which never counts.
+
+    A process with nothing else to count keeps its axes as they are.
+    """
+    counted = {
+        a["key"]: [c for c in a.get("colors") or [] if not is_kit_name(c)] for a in axes
+    }
+    has_colors = any(counted.values())
+    for axis in axes:
+        axis["kitsOnly"] = has_colors and not counted[axis["key"]]
+        if has_colors and counted[axis["key"]]:
+            axis["colors"] = counted[axis["key"]]
+    return [a for a in axes if not a["kitsOnly"]]
+
+
+def color_words(color_names: list) -> list:
+    """Every Color Master name and the colours it is made of, longest first,
+    for is_color_name. "Green" is one though only "Green-White" is listed.
+    """
+    words = set()
+    for name in color_names or []:
+        lowered = str(name or "").strip().lower()
+        words.update([lowered, *(part.strip() for part in lowered.split("-"))])
+    return sorted(words - {""}, key=len, reverse=True)
+
+
+def is_color_name(name, words: list) -> bool:
+    """Is this name made of colours and nothing else? "Blue-White / BCP" is,
+    'Kit Bag 24"' is not. `words` is color_words(Color Master); with none,
+    nothing can be told apart and every name passes.
+    """
+    rest = str(name or "").strip().lower()
+    if not rest or _is_common_color_group(rest):
+        return False
+    if not words:
+        return True
+    while rest:
+        hit = next((w for w in words if rest.startswith(w)), None)
+        if hit is None:
+            return False
+        rest = rest[len(hit) :].lstrip("-/ ")
+    return True
+
+
+def _section_holds_color(color, section_colors) -> bool:
+    """Does a section already offer this colour in some form?
+
+    Itself, inside a longer name ("Blue" in "Blue-White", "Blue-White" in
+    "Blue-White / BCP"), or with its parts the other way round ("Blue-Red"
+    for "Red-Blue"). Compared one "/" segment at a time: "Red-Black" is a
+    frame of its own beside "Red-White / Black", not part of it.
+    """
+
+    def segments(name):
+        return [
+            words
+            for words in (
+                set(re.split(r"[-\s]+", s.strip().lower())) - {""}
+                for s in str(name or "").split(config_maps.COLOR_COMBO_DELIMITER)
+            )
+            if words
+        ]
+
+    wanted = segments(color)
+    return any(
+        all(any(w <= have for have in segments(offered)) for w in wanted)
+        for offered in section_colors
+    )
+
+
+def _offer_unlisted_frame_colors(
+    axes: list, components: list, breakdowns: list, color_names: list
+) -> None:
+    """Adds to a pool section the frame colours this process uses that the
+    Warehouse Pool has no row for yet.
+
+    A pool section lists the colours the pool holds of that item, so a frame
+    colour nobody had recorded making was missing from it. The form then
+    filed it under "Other", which never counts: 10 Blue-White frames of
+    LOT-PC1IDM-0001 were left out of its quantity.
+
+    Two things show that a colour is this section's:
+      - the recipe names it, among colours the section mostly lists already
+        (seats, baskets and stickers are matched to the frame); or
+      - one of this process's own lots counted it beside the section's
+        colours.
+
+    What a section already holds in some form stays where it is -- "Blue"
+    beside "Blue-White" is the mudguard's -- and so does anything that is not
+    a colour. Only a section of 2+ colours is widened: with fewer, the form
+    lists the lot's own colours as a group of their own.
+    """
+    sections = [
+        a
+        for a in axes
+        if a.get("source") in ("pool", "merged") and len(a.get("colors") or []) > 1
+    ]
+    if not sections:
+        return
+    words = color_words(color_names)
+
+    def unlisted(names):
+        return [
+            n
+            for n in names
+            if is_color_name(n, words)
+            and not any(_section_holds_color(n, a["colors"]) for a in axes)
+        ]
+
+    named: dict = {}
+    for c in components:
+        group = str(c.get("colorGroup") or "").strip()
+        if group and not _is_common_color_group(group) and not c.get("colorAxis"):
+            if is_color_name(group, words):
+                _add_unique_case_insensitive(named, group)
+
+    found: list = []  # (section, colour)
+    if named:
+        held = [
+            sum(_section_holds_color(n, a["colors"]) for n in named.values())
+            for a in sections
+        ]
+        best = max(range(len(sections)), key=lambda i: held[i])
+        if held[best] * 2 > len(named):
+            found += [(sections[best], n) for n in unlisted(named.values())]
+
+    for breakdown in breakdowns:
+        counted = [
+            str(e.get("color") or "").strip()
+            for e in breakdown or []
+            if e and e.get("countsTowardTotal") is not False
+        ]
+        if len(counted) < 2:
+            continue
+        lowered = {c.lower() for c in counted}
+        section = next(
+            (a for a in sections if lowered & {c.lower() for c in a["colors"]}), None
+        )
+        if section is not None:
+            found += [(section, n) for n in unlisted(counted)]
+
+    # Whole names before their parts, so a recipe that names "Blue-White"
+    # seats and a "Blue" mudguard adds the frame colour alone.
+    found.sort(key=lambda f: (-len(re.split(r"[-\s/]+", f[1])), f[1].lower()))
+    for section, name in found:
+        if not _section_holds_color(name, section["colors"]):
+            section["colors"] = sorted([*section["colors"], name], key=str.lower)
 
 
 @rpc_method("getProcessColorAxes")
@@ -2593,6 +2767,8 @@ def get_process_color_axes(process_id):
             None,
         )
         independent_axis_keys = _independent_axis_keys(cur, process_id)
+        color_names = _get_color_master_names(cur)
+        breakdowns = _get_lot_color_breakdowns(cur, process_id)
 
     saved_primary_color_axis = str(
         (process or {}).get("primaryColorAxis") or ""
@@ -2600,11 +2776,17 @@ def get_process_color_axes(process_id):
     axes = _compute_color_axes_for_process(
         process_id, components, pool_rows, color_links
     )
+    _offer_unlisted_frame_colors(axes, components, breakdowns, color_names)
+    countable = set_kits_apart(axes)
 
     saved_axis = None
     if saved_primary_color_axis:
         saved_axis = next(
-            (a for a in axes if a["label"].lower() == saved_primary_color_axis.lower()),
+            (
+                a
+                for a in countable
+                if a["label"].lower() == saved_primary_color_axis.lower()
+            ),
             None,
         )
 
@@ -2619,7 +2801,7 @@ def get_process_color_axes(process_id):
     # already persist this same default going forward, so this mainly
     # covers processes saved before that existed and not yet re-saved or
     # backfilled via refresh_process_primary_color_axes.
-    primary_axis = saved_axis or (axes[0] if axes else None)
+    primary_axis = saved_axis or (countable[0] if countable else None)
     primary_color_axis = primary_axis["label"] if primary_axis else ""
     primary_axis_key = primary_axis["key"] if primary_axis else ""
 
@@ -2637,8 +2819,10 @@ def get_process_color_axes(process_id):
             # True when the primary above is the fallback rather than this
             # process's own saved choice -- the Process editor uses it to
             # know it's showing a default the operator has never explicitly
-            # confirmed.
-            "primaryIsDefault": saved_axis is None and primary_axis is not None,
+            # confirmed. With only kits beside it, there is nothing to choose.
+            "primaryIsDefault": saved_axis is None
+            and primary_axis is not None
+            and (len(countable) > 1 or len(axes) == 1),
             "dispatchDifferentiator": str(
                 (process or {}).get("dispatchDifferentiator") or ""
             ).strip(),
@@ -2649,6 +2833,20 @@ def get_process_color_axes(process_id):
             "independentAxisKeys": independent_axis_keys,
         },
     )
+
+
+def _get_lot_color_breakdowns(cur, process_id) -> list:
+    """The colour breakdown of every lot logged on one process."""
+    table = config_maps.TABLE_NAMES.get("PRODUCTION")
+    key = str(process_id or "").strip()
+    if not table or not key:
+        return []
+    cur.execute(
+        f"SELECT color_breakdown FROM {table} "
+        "WHERE deleted_at IS NULL AND lower(process_id) = lower(%s)",
+        (key,),
+    )
+    return [row["color_breakdown"] or [] for row in cur.fetchall()]
 
 
 def _independent_axis_keys(cur, process_id) -> list:

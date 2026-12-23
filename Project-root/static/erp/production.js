@@ -2484,7 +2484,7 @@ App.Production = {
     // starts the picker afresh, as it always has.
     const previous = keepSelection ? sel.value : '';
     sel.innerHTML = '<option value="">Independent extra color (recorded separately — does not add to the lot total)</option>'
-      + options.map(o => `<option value="${escapeHtml(o.key)}">${escapeHtml(o.label)}${o.isPrimary ? ' (Primary)' : ''}</option>`).join('');
+      + options.map(o => `<option value="${escapeHtml(o.key)}">${escapeHtml(o.kitsOnly ? 'Kits' : o.label)}${o.isPrimary ? ' (Primary)' : ''}</option>`).join('');
     if (previous && options.some(o => o.key === previous)) sel.value = previous;
   },
 
@@ -2513,17 +2513,21 @@ App.Production = {
   // pool-availability map is keyed: untagged (intermediate WIP) rows only
   // -- a tagged bucket is already committed to a packed product and can't
   // be drawn on by a new lot -- summed per item name, then per color
-  // bucket within it. Map<itemNameLower, Map<colorLower, qty>>.
+  // bucket within it. Map<itemNameLower, Map<colorLower, qty>>, each inner
+  // Map also carrying `inStock`: its rows' total without the ones marked
+  // "Not stock", which is all a line naming no color can draw on.
   _poolAvailByItemColor(poolRows) {
     const byItem = new Map();
     (poolRows || []).forEach(r => {
       if (r.productTag) return;
       const item = String(r.outputItemName || '').trim().toLowerCase();
       if (!item) return;
-      if (!byItem.has(item)) byItem.set(item, new Map());
+      if (!byItem.has(item)) byItem.set(item, Object.assign(new Map(), { inStock: 0 }));
       const colors = byItem.get(item);
       const color = String(r.color || '').trim().toLowerCase();
-      colors.set(color, (colors.get(color) || 0) + (Number(r.availableQty) || 0));
+      const qty = Number(r.availableQty) || 0;
+      colors.set(color, (colors.get(color) || 0) + qty);
+      if (r.countsTowardTotal !== false) colors.inStock += qty;
     });
     return byItem;
   },
@@ -2714,6 +2718,12 @@ App.Production = {
     return new RegExp(`(^|[-/\\s])${escaped}($|[-/\\s])`).test(longer);
   },
 
+  // A packing set ('Kit Bag 24"', 'Small Kit 24"'), not a colour: it goes in
+  // the same carton as its cycle. process_service.is_kit_name.
+  _isKitName(name) {
+    return /\bkits?\b/i.test(String(name || ''));
+  },
+
   // The non-counting axes that restate the counting colour -- a mirror,
   // folded away rather than combined -- by warehouse_service Pass 1's own
   // reading, so the preview and the allocation grid show what the pool
@@ -2831,19 +2841,25 @@ App.Production = {
     const checklistEl = document.getElementById('productionColorChecklist');
     if (!checklistEl) return;
 
-    const exists = $$('#productionColorChecklist .production-color-row')
-      .some(row => (row.dataset.color || '').toLowerCase() === name.toLowerCase());
-    if (exists) {
-      App.Utils.showToast(`"${name}" is already in this lot's checklist.`, true);
-      return;
-    }
-
     const groupSelect = document.getElementById('productionCustomColorGroupSelect');
     const selectedKey = (groupSelect && groupSelect.style.display !== 'none') ? groupSelect.value : '';
     let targetGroup = selectedKey ? (this._customColorGroupOptions || []).find(o => o.key === selectedKey) : null;
 
     if (!targetGroup && (this._customColorGroupOptions || []).length === 1) {
       targetGroup = this._customColorGroupOptions[0];
+    }
+
+    // A colour that is only under "Other" can still be put where it belongs:
+    // picking a section for it moves it there. Refusing it as "already in
+    // the checklist" left no way to count a frame colour the form had filed
+    // under "Other" (LOT-PC1IDM-0001's Blue-White).
+    const sameName = $$('#productionColorChecklist .production-color-row')
+      .filter(row => (row.dataset.color || '').toLowerCase() === name.toLowerCase());
+    const movable = targetGroup && sameName.every(row =>
+      this._isNoteGroup(row.dataset.group) && row.dataset.group !== targetGroup.key);
+    if (sameName.length > 0 && !movable) {
+      App.Utils.showToast(`"${name}" is already in this lot's checklist.`, true);
+      return;
     }
 
     // A custom color assigned to (or defaulting to, when there's only
@@ -2896,12 +2912,113 @@ App.Production = {
 
     const row = $$('#productionColorChecklist .production-color-row')
       .find(r => r.dataset.group === groupKey && App.Utils.sameColor(r.dataset.color, name));
+    if (sameName.length > 0) this._takeOverNote(row);
     const checkbox = row?.querySelector('.production-color-check');
     if (checkbox) {
       checkbox.checked = true;
       this.handleColorCheckToggle(checkbox);
     }
     this._syncColorGroupMasterCheckbox(groupKey);
+  },
+
+  // "Other" and "Custom": colours noted on the lot, never part of a section.
+  _isNoteGroup(groupKey) {
+    return groupKey === 'other' || groupKey === 'custom';
+  },
+
+  // `row` takes the place of the same colour noted under "Other": its
+  // quantity comes along and the note goes. A form offers a colour in one of
+  // the two only, so both are on screen just when a saved lot had it noted,
+  // and ticking the section's row is the operator moving it. The parts the
+  // note had stay in its column (see _wasNoted).
+  _takeOverNote(row) {
+    if (!row) return;
+    const qtyInput = row.querySelector('.production-color-qty');
+    $$('#productionColorChecklist .production-color-row')
+      .filter(r => r !== row && this._isNoteGroup(r.dataset.group) && App.Utils.sameColor(r.dataset.color, row.dataset.color))
+      .forEach(note => {
+        const isTicked = !!note.querySelector('.production-color-check')?.checked;
+        const noted = isTicked ? note.querySelector('.production-color-qty')?.value : '';
+        if (qtyInput && noted && qtyInput.value === '') qtyInput.value = noted;
+        if (isTicked) row.dataset.wasNoted = 'true';
+        const groupKey = note.dataset.group;
+        note.remove();
+        if (!$$('#productionColorChecklist .production-color-row').some(r => r.dataset.group === groupKey)) {
+          $$('#productionColorChecklist [data-group-master]')
+            .find(m => m.dataset.groupMaster === groupKey)?.parentElement.remove();
+          this._customColorGroupOptions = (this._customColorGroupOptions || []).filter(o => o.key !== groupKey);
+          this._refreshCustomColorGroupSelect({ keepSelection: true });
+        } else {
+          this._syncColorGroupMasterCheckbox(groupKey);
+        }
+      });
+  },
+
+  // Has `row` just taken over a ticked note? Its column then already has the
+  // parts the lot recorded for that colour. Asked once, by the tick itself.
+  _wasNoted(row) {
+    const moved = row?.dataset.wasNoted === 'true';
+    if (moved) delete row.dataset.wasNoted;
+    return moved;
+  },
+
+  // Puts one saved colour back on the checklist: the row to restore it into.
+  //
+  // What a lot counted is part of its record, and the sections a colour is
+  // listed under are not: they follow what the Warehouse Pool holds today.
+  // Matching a saved colour to whichever row had its name recounted 30 lots
+  // on opening -- 36 became 72 where a mudguard colour had since become a
+  // frame colour too, and 40 became 0 where the frames are now stored as
+  // "Blue-White / Black" (2026-12-23). So the row must also count, or not
+  // count, as it was saved. `free` are the rows no other saved colour has.
+  _rowForSavedColor(entry, free) {
+    const counts = entry.countsTowardTotal !== false;
+    const named = free.filter(r => App.Utils.sameColor(r.dataset.color, entry.color));
+    const axisKey = String(entry.axisKey || '').toLowerCase();
+    const options = this._customColorGroupOptions || [];
+    // A real axis answers for its own rows: the server decides whether they
+    // count by the axis, not by the flag.
+    const axis = /^(pool|tag|merged|own):/.test(axisKey)
+      ? options.find(g => String(g.key || '').toLowerCase() === axisKey) : null;
+    if (axis) {
+      return named.find(r => r.dataset.group === axis.key)
+        || this._addSavedColorRow(entry.color, axis.key, !!axis.isPrimary, named.length === 0);
+    }
+    const same = named.find(r => (r.dataset.primary !== 'false') === counts);
+    if (same) return same;
+
+    const main = options.find(g => g.isPrimary);
+    if (counts && main) {
+      const noted = named.find(r => this._isNoteGroup(r.dataset.group));
+      const row = this._addSavedColorRow(entry.color, main.key, true, named.length === 0);
+      if (noted) this._takeOverNote(row);
+      return row;
+    }
+    if (!counts) return this._addSavedColorRow(entry.color, 'other', false, named.length === 0);
+    // Nothing on the form counts yet (Primary still to be picked), or nothing
+    // on it is divided into sections.
+    return named[0] || this._addSavedColorRow(entry.color, 'custom', true, true);
+  },
+
+  // A row for a saved colour the checklist does not list where it belongs,
+  // last in its section. `isNew` colours are on no list at all; marked
+  // custom, they are accepted on save although nothing configures them.
+  _addSavedColorRow(color, groupKey, isPrimary, isNew) {
+    const checklistEl = document.getElementById('productionColorChecklist');
+    if (!checklistEl) return null;
+    const rowsOf = () => $$('#productionColorChecklist .production-color-row').filter(r => r.dataset.group === groupKey);
+    const hasHeader = $$('#productionColorChecklist [data-group-master]').some(m => m.dataset.groupMaster === groupKey);
+    if (groupKey === 'other' && !hasHeader) {
+      this._renderSubGroupBucket(checklistEl, [color]);
+      this._refreshCustomColorGroupSelect({ keepSelection: true });
+    } else {
+      if (!hasHeader) checklistEl.insertAdjacentHTML('beforeend', this._buildColorGroupHeader(groupKey, 'Custom'));
+      const html = this._colorRowHtml(color, groupKey, isNew && this._isColorGroupName(color), isPrimary);
+      const last = rowsOf().pop();
+      if (last) last.insertAdjacentHTML('afterend', html);
+      else checklistEl.insertAdjacentHTML('beforeend', html);
+    }
+    return rowsOf().filter(r => App.Utils.sameColor(r.dataset.color, color)).pop() || null;
   },
 
   // Fired by a group's "Select all" checkbox -- checks/unchecks every
@@ -2912,11 +3029,14 @@ App.Production = {
     const rows = $$('#productionColorChecklist .production-color-row').filter(row => row.dataset.group === groupKey);
     const toggledColors = [];
     const toggledPrimaryColors = [];
+    const movedColors = [];
 
     rows.forEach(row => {
       const chk = row.querySelector('.production-color-check');
       if (!chk || chk.checked === checked) return;
       chk.checked = checked;
+      if (checked && row.dataset.primary === 'true') this._takeOverNote(row);
+      if (this._wasNoted(row)) movedColors.push(row.dataset.color);
       const qtyInput = row.querySelector('.production-color-qty');
       if (qtyInput) {
         qtyInput.disabled = !checked;
@@ -2949,7 +3069,7 @@ App.Production = {
     if (checked) {
       toggledColors.forEach(color => this.addMatrixColorColumn(color));
       this.syncPoolColorGroupColumns();
-      if (processId) await this.populateColorMatrixForColors(processId, toggledColors, seq, groupKey);
+      if (processId) await this.populateColorMatrixForColors(processId, toggledColors, seq, groupKey, movedColors);
     } else {
       toggledColors.forEach(color => {
         this.removeMatrixColorColumn(color);
@@ -3182,7 +3302,7 @@ App.Production = {
           checklistEl.insertAdjacentHTML('beforeend',
             this._buildColorAxisGroupHeader(axis, primaryAxisKey ? isPrimary : null));
           this.renderColorChecklistRows(axis.colors, axis.key, false, isPrimary);
-          this._customColorGroupOptions.push({ key: axis.key, label: axis.label, isPrimary, source: axis.source });
+          this._customColorGroupOptions.push({ key: axis.key, label: axis.label, isPrimary, source: axis.source, kitsOnly: !!axis.kitsOnly });
         });
         // This branch used to render ONLY axis.colors and discard `colors`
         // entirely, so on a 2+-axis process a sub-group the operator had
@@ -3312,7 +3432,12 @@ App.Production = {
     return isPrimary ? `${label} — Color Group (Primary)` : `${label} — Sub-Group`;
   },
 
+  // A kit bag and a small kit go in the same carton as their cycle: 20
+  // cycles with 20 of each are 20 units. Their section has no Primary choice.
+  KITS_GROUP_LABEL: 'Kits (packed in the same carton as the cycle — never added to the lot total)',
+
   _buildColorAxisGroupHeader(axis, isPrimary) {
+    if (axis.kitsOnly) return this._buildColorGroupHeader(axis.key, this.KITS_GROUP_LABEL);
     return `
       <div class="d-flex align-items-center gap-2 mt-2 mb-1" style="flex: 1 0 100%;">
         <input type="checkbox" class="form-check-input" data-group-master="${escapeHtml(axis.key)}" onchange="App.Production.toggleColorGroup(this, '${escapeHtml(axis.key)}')" title="Select all colors in this group">
@@ -3532,6 +3657,8 @@ App.Production = {
     const row = checkboxEl.closest('.production-color-row');
     const color = row?.dataset.color;
     const qtyInput = row?.querySelector('.production-color-qty');
+    if (checkboxEl.checked && row?.dataset.primary === 'true') this._takeOverNote(row);
+    const movedColors = this._wasNoted(row) ? [color] : [];
     if (qtyInput) {
       qtyInput.disabled = !checkboxEl.checked;
       if (!checkboxEl.checked) {
@@ -3549,7 +3676,7 @@ App.Production = {
     const processId = document.getElementById('productionProcessId')?.value;
     if (checkboxEl.checked) {
       this.addMatrixColorColumn(color);
-      if (processId) await this.populateColorMatrixForColors(processId, [color], seq, row?.dataset.group);
+      if (processId) await this.populateColorMatrixForColors(processId, [color], seq, row?.dataset.group, movedColors);
     } else {
       this.removeMatrixColorColumn(color);
       this.refreshPoolColorGroupCells(row?.dataset.group);
@@ -3770,8 +3897,12 @@ App.Production = {
     if (primaries.length === 0) return null;
     const primaryColors = primaries.map(p => p.color);
 
+    // Every cycle has its kits, so frames are never divided between them.
+    // With 20 kit bags and 18 small kits to 20 frames, the grid asked for a
+    // division that could not add up and blocked the save.
+    const others = checked.filter(c => !c.countsTowardTotal && !this._isKitName(c.color));
     const byAxis = new Map();
-    checked.filter(c => !c.countsTowardTotal).forEach(c => {
+    others.forEach(c => {
       const key = c.axisKey || '';
       if (!byAxis.has(key)) byAxis.set(key, []);
       byAxis.get(key).push(c);
@@ -3784,7 +3915,7 @@ App.Production = {
     // as warehouse_service Pass 1, deliberately (see _mirrorAxisKeys) -- a
     // grid over an axis the server then folds would collect numbers that
     // go nowhere.
-    const mirrorAxes = this._mirrorAxisKeys(primaryColors, checked.filter(c => !c.countsTowardTotal));
+    const mirrorAxes = this._mirrorAxisKeys(primaryColors, others);
     const independent = [...byAxis.entries()].filter(([key]) =>
       !mirrorAxes.has(String(key || '').trim().toLowerCase()));
 
@@ -4950,10 +5081,11 @@ App.Production = {
     });
 
     let groupIdx = 0;
-    groups.forEach(({ colors, groupRows }) => {
+    groups.forEach(({ colors: poolColors, groupRows }) => {
       groupIdx++;
       const tableId = `productionPoolColorGroup_${groupIdx}`;
       const axisKey = this._axisKeyForPoolItemNames(groupRows.map(r => r.itemName));
+      const colors = this._withSectionColors(poolColors, axisKey);
       this._poolColorGroupDefs.push({ tableId, colors, rows: groupRows, mode, axisKey });
       // Strictly checked-only in BOTH modes: on the Edit path this is what
       // stops a previously-saved-but-now-unchecked color from keeping its
@@ -4993,6 +5125,26 @@ App.Production = {
     const opt = (this._customColorGroupOptions || []).find(o => this._isPoolBackedGroupSource(o.source) &&
       o.label.split(',').map(s => s.trim().toLowerCase()).some(l => namesLower.includes(l)));
     return opt ? opt.key : '';
+  },
+
+  // The colours a pool table can show: the pool's own, and any other its
+  // checklist section lists that no column stands for -- a colour a saved
+  // lot counted there, which the pool now stores under a fuller name. One
+  // the pool holds a part of ("Blue-White / BCP" over plain "Blue-White")
+  // has that column already.
+  _withSectionColors(colors, axisKey) {
+    if (!axisKey) return colors;
+    const known = new Set(colors.map(c => c.trim().toLowerCase()));
+    const added = [];
+    $$('#productionColorChecklist .production-color-row')
+      .filter(r => r.dataset.group === axisKey)
+      .forEach(r => {
+        const name = r.dataset.color.trim().toLowerCase();
+        if (known.has(name) || name.split(' / ').some(part => known.has(part.trim()))) return;
+        known.add(name);
+        added.push(r.dataset.color);
+      });
+    return added.length === 0 ? colors : [...colors, ...added].sort((a, b) => a.localeCompare(b));
   },
 
   _axisScopedCheckedColorQtys(axisKey) {
@@ -5088,6 +5240,14 @@ App.Production = {
     return perColor !== undefined ? perColor : row.qtyPerUnit;
   },
 
+  // A saved cell drawn from another pool row than its column names
+  // ("B/T GREEN" frames taken from "B/T GREEN / Black") says so, and
+  // serializePoolColorGroups sends that row back.
+  _poolCellDrawnFromAttr(row, color) {
+    const from = row && row.colorsPool ? row.colorsPool[String(color || '').toLowerCase()] : '';
+    return from ? ` data-pool-color="${escapeHtml(from)}" title="Taken from ${escapeHtml(from)} in the Warehouse Pool"` : '';
+  },
+
   _poolGroupCellValue(mode, row, color, axisKey) {
     if (mode === 'edit') {
       return row.colorsQty ? row.colorsQty[color.toLowerCase()] : undefined;
@@ -5107,7 +5267,7 @@ App.Production = {
         const display = (qty !== undefined && qty !== null) ? this.formatQty(qty) : '';
         const cellQtyPerUnit = this._poolCellQtyPerUnit(r, col);
         const qtyPerUnitAttr = (cellQtyPerUnit !== undefined) ? ` data-qty-per-unit="${cellQtyPerUnit}"` : '';
-        return `<td><input type="number" class="form-control text-end matrix-qty pool-group-qty" data-color="${escapeHtml(col)}"${qtyPerUnitAttr} min="0" step="any" value="${display}"></td>`;
+        return `<td><input type="number" class="form-control text-end matrix-qty pool-group-qty" data-color="${escapeHtml(col)}"${this._poolCellDrawnFromAttr(r, col)}${qtyPerUnitAttr} min="0" step="any" value="${display}"></td>`;
       }).join('');
       const unitAttr = r.unit ? ` data-unit="${escapeHtml(r.unit)}"` : '';
       return `
@@ -5234,7 +5394,7 @@ App.Production = {
           const cellQtyPerUnit = rowObj ? this._poolCellQtyPerUnit(rowObj, matchColor) : undefined;
           const qtyPerUnitAttr = (cellQtyPerUnit !== undefined) ? ` data-qty-per-unit="${cellQtyPerUnit}"` : '';
           const td = document.createElement('td');
-          td.innerHTML = `<input type="number" class="form-control text-end matrix-qty pool-group-qty" data-color="${escapeHtml(matchColor)}"${qtyPerUnitAttr} min="0" step="any" value="${display}">`;
+          td.innerHTML = `<input type="number" class="form-control text-end matrix-qty pool-group-qty" data-color="${escapeHtml(matchColor)}"${this._poolCellDrawnFromAttr(rowObj, matchColor)}${qtyPerUnitAttr} min="0" step="any" value="${display}">`;
           tr.insertBefore(td, tr.children[insertIdx] || null);
         });
       });
@@ -5418,8 +5578,9 @@ App.Production = {
         const k = String(e.axisKey || '').trim().toLowerCase();
         return axisPos.has(k) ? axisPos.get(k) : Number.MAX_SAFE_INTEGER;
       };
+      const named = independent.filter(e => !this._isKitName(e.color));
       const combos = primaryEntries.map(pe =>
-        [pe].concat(independent).sort((a, b) => posOf(a) - posOf(b))
+        [pe].concat(named).sort((a, b) => posOf(a) - posOf(b))
           .map(e => e.color).join(' / '));
       el.innerText = `Now producing: ${combos.join(', ')}`;
     }
@@ -6560,7 +6721,33 @@ App.Production = {
     await this.refreshPoolAvailability();
   },
 
-  async populateColorMatrixForColors(processId, colors, seq, axisKey) {
+  // The parts a saved lot already records in one colour's column.
+  //
+  // Rows put back from a saved lot carry their parts' common name ("Maharaja
+  // SEAT", see _rowDisplayName), a recipe row the item's own ("Maharaja-SEAT
+  // ---BLUE-WHITE"). Looked up by name, the saved row was never found and the
+  // part was added a second time: LOT-PC1IDM-0001's Blue-White took two seats
+  // a cycle once it was moved from "Other" to the frames, and a lot's coloured
+  // megwheels doubled when its Primary was changed and changed back
+  // (2026-12-23). Cells the recipe filled are stamped, and still found by name.
+  _recordedPartsInColumn(colIndex) {
+    const parts = new Set();
+    $$('#productionColorMatrixBody tr').forEach(row => {
+      const cell = row.children[colIndex];
+      if (!cell || cell.dataset.recipeCell || !(toNumber(cell.querySelector('.matrix-qty')?.value) > 0)) return;
+      const holder = row.dataset.merged === 'true' ? cell : row;
+      const picked = this._pickedItemOf(holder.querySelector('.prod-comp-item-select'));
+      if (picked) parts.add(this._itemSlotKey(picked.name, picked.size));
+    });
+    return parts;
+  },
+
+  // `movedColors` are those of `colors` the lot already had, noted under
+  // "Other". They keep the parts it recorded: a part the recipe has gained
+  // since, or one the operator took out, is not put in -- the phone's rule
+  // (MApp.LotModel.baseLines). Only the common parts, which a noted colour
+  // does not take, are added.
+  async populateColorMatrixForColors(processId, colors, seq, axisKey, movedColors = []) {
     if (!processId || !colors || colors.length === 0) return;
 
     try {
@@ -6601,8 +6788,12 @@ App.Production = {
                 : this._stripColorSubstring(comp.itemName || '', token)
             }));
 
+          const recorded = this._recordedPartsInColumn(colIndex);
+          const hasItsParts = movedColors.some(m => App.Utils.sameColor(m, color));
           colorComps.forEach(c => {
+            if (recorded.has(this._itemSlotKey(c.itemName, c.size))) return;
             let row = this.findMatrixRowByDisplayName(c.displayName, c.size || '');
+            if (hasItsParts && !row?.children[colIndex]?.dataset.recipeCell) return;
             // Live from Items Master, looked up against the LITERAL item
             // name/size (c.itemName), not the color-stripped c.displayName
             // used as the row's own key -- see _resolveDisplayNarration.
@@ -6619,7 +6810,8 @@ App.Production = {
 
           const overriddenKeys = new Set(colorComps.map(c => this._itemSlotKey(c.displayName, c.size)));
           (secondaryOnly ? [] : commonOverrideComps).forEach(c => {
-            if (overriddenKeys.has(this._itemSlotKey(c.itemName, c.size))) return;
+            const slot = this._itemSlotKey(c.itemName, c.size);
+            if (overriddenKeys.has(slot) || recorded.has(slot)) return;
             let row = this.findMatrixRowByDisplayName(c.itemName, c.size || '');
             // Live from Items Master -- see _resolveDisplayNarration.
             if (!row) row = this.addMergedMatrixRow({ itemName: c.itemName, size: c.size, sourceType: c.sourceType, narration: this._resolveDisplayNarration(c.itemName, c.size, c.narration) });
@@ -6749,7 +6941,8 @@ App.Production = {
         if (qty <= 0) return;
         const color = input.dataset.color || '';
         if (!color) return;
-        components.push({ itemName, size, narration, color: '', sourceType: 'POOL', qty, colorGroup: color, unit });
+        const poolColor = input.dataset.poolColor || '';
+        components.push({ itemName, size, narration, color: '', sourceType: 'POOL', qty, colorGroup: color, unit, ...(poolColor ? { poolColor } : {}) });
       });
     });
     return components;
@@ -6808,8 +7001,14 @@ App.Production = {
   // logged, even after it was corrected there since. A legacy lot saved
   // before this item was recognized as pool-color-aware (one combined
   // Common-tagged row) is upgraded on the fly: its quantity is split
-  // evenly across this lot's colors as a starting point, with a toast
-  // telling the operator to adjust and re-save.
+  // across this lot's colors, by how many of each it made, as a starting
+  // point, with a toast telling the operator to adjust and re-save.
+  //
+  // Whatever a line says is put back, whole. Opening a lot and saving it
+  // untouched used to drop frames from 35 of 1,497 lots, because a pool
+  // line was stored under its colour and only the colours ticked for its
+  // table were drawn (2026-12-23). A line no column can hold goes into
+  // the Common table instead, where it can be seen and removed.
 
   async populateComponentsConsumedDirect(components, breakdown) {
     // `breakdown` is a colorBreakdown array -- {color, qty} objects, NOT
@@ -6833,6 +7032,51 @@ App.Production = {
     let upgradedAny = false;
     let upgradedCommonOverride = false;
     const poolGroupAccum = new Map();
+
+    // The columns each pool item's table will show, from the checklist just
+    // restored -- the same reading _renderPoolColorGroups makes below.
+    const poolColumns = new Map();
+    const poolColumnsOf = itemName => {
+      const key = (itemName || '').trim().toLowerCase();
+      if (!poolColumns.has(key)) {
+        const axisKey = this._axisKeyForPoolItemNames([itemName]);
+        poolColumns.set(key, this._checkedPoolGroupColors(
+          this._withSectionColors(poolColorMap.get(key) || [], axisKey), axisKey));
+      }
+      return poolColumns.get(key);
+    };
+    const itemSizeKey = c => `${(c.itemName || '').toLowerCase()}|${(c.size || '').toLowerCase()}`;
+    // Pool items with a line that already names a colour. A combined line
+    // beside those is a draw of its own, not one waiting to be divided.
+    const itemsWithColorLines = new Set((components || [])
+      .filter(c => c.sourceType === 'POOL' && (c.poolColor || !App.Utils.isCommonColorGroup(c.colorGroup || 'COMMON')))
+      .map(itemSizeKey));
+
+    // One saved line as a row of the Common Components table.
+    const addCommonRow = (c, colorGroup, qtyPerUnit) => {
+      const isLockedPoolColor = c.sourceType === 'POOL' && !App.Utils.isCommonColorGroup(colorGroup);
+      this.addComponentRow({
+        itemName: c.itemName,
+        size: c.size,
+        narration: this._resolveDisplayNarration(c.itemName, c.size, c.narration),
+        sourceType: c.sourceType,
+        qty: c.qty,
+        qtyPerUnit,
+        color: isLockedPoolColor ? colorGroup : c.color,
+        colorScope: isLockedPoolColor ? colorGroup : undefined,
+        // The bucket this row drew from has to survive the round trip --
+        // without it, reopening a lot and pressing Save with no edits
+        // rebuilds the item <option> with no data-pool-color and silently
+        // re-attributes the debit (see _buildItemPreselectOption). Every
+        // component written before poolColor existed has none, and is
+        // unaffected. isLockedPoolColor above is the LEGACY shape, where
+        // the bucket was (wrongly) stored as colorGroup; it keeps reading
+        // exactly as it did, so no already-saved lot is re-attributed.
+        poolColor: c.poolColor,
+        poolScope: (!isLockedPoolColor && c.sourceType === 'POOL' && c.poolColor) ? c.poolColor : undefined,
+        unit: c.unit
+      });
+    };
 
     const commonOverrideComps = this._getCommonItemsWithColorOverride(components || []);
     // Per-color, non-pool-aware, non-override components are collected
@@ -6863,8 +7107,28 @@ App.Production = {
         && (poolColorMap.get((c.itemName || '').trim().toLowerCase()) || []).length > 1;
 
       if (isPoolColorAware) {
-        const key = `${(c.itemName || '').toLowerCase()}|${(c.size || '').toLowerCase()}`;
-        let entry = poolGroupAccum.get(key);
+        const isCommon = App.Utils.isCommonColorGroup(colorGroup);
+        const columns = poolColumnsOf(c.itemName);
+        const drawnFrom = String(c.poolColor || '').trim() || (isCommon ? '' : colorGroup);
+        const isUndivided = isCommon && !drawnFrom && !itemsWithColorLines.has(itemSizeKey(c));
+        // Its own colour's column, else the one named for the row it was
+        // drawn from, else every column its colour is part of ("Blue-White"
+        // frames under "Blue-White / BCP").
+        const named = name => (name ? columns.filter(col => App.Utils.sameColor(col, name)) : []);
+        let into = isUndivided ? columns : named(isCommon ? '' : colorGroup);
+        if (into.length === 0) into = named(drawnFrom);
+        if (into.length === 0 && drawnFrom) into = columns.filter(col => this._matchedColorToken(drawnFrom, col));
+        const held = poolGroupAccum.get(itemSizeKey(c));
+        const fromFor = col => (drawnFrom && !App.Utils.sameColor(col, drawnFrom) ? drawnFrom : '');
+        const taken = held && into.some(col => held.colorsQty[col.toLowerCase()] !== undefined
+          && (held.colorsPool[col.toLowerCase()] || '') !== fromFor(col));
+        if (into.length === 0 || taken) {
+          addCommonRow(c, colorGroup, lotTotalQty > 0 ? c.qty / lotTotalQty : undefined);
+          return;
+        }
+
+        const key = itemSizeKey(c);
+        let entry = held;
         if (!entry) {
           // colorsQtyPerUnit holds each color's OWN derived ratio (see
           // _poolCellQtyPerUnit) -- the shared `qtyPerUnit` alongside it is
@@ -6875,34 +7139,34 @@ App.Production = {
           // `unit` is the saved line's own, carried back out unchanged by
           // serializePoolColorGroups -- reopening and re-saving a lot must not
           // rewrite what its recorded quantities are measured in.
-          entry = { itemName: c.itemName, size: c.size, narration: this._resolveDisplayNarration(c.itemName, c.size, c.narration), sourceType: c.sourceType, colorsQty: {}, colorsQtyPerUnit: {}, qtyPerUnit: derivedQtyPerUnit, unit: c.unit || '' };
+          entry = { itemName: c.itemName, size: c.size, narration: this._resolveDisplayNarration(c.itemName, c.size, c.narration), sourceType: c.sourceType, colorsQty: {}, colorsPool: {}, colorsQtyPerUnit: {}, qtyPerUnit: derivedQtyPerUnit, unit: c.unit || '' };
           poolGroupAccum.set(key, entry);
         } else if (entry.qtyPerUnit === undefined) {
           entry.qtyPerUnit = derivedQtyPerUnit;
         }
-        // null, not undefined, for a colour whose rate cannot be derived: it
-        // tells _poolCellQtyPerUnit "keep this figure as saved" rather than
-        // "no history, fall back to the row's rate".
-        const colorRate = derivedQtyPerUnit === undefined ? null : derivedQtyPerUnit;
-
-        if (App.Utils.isCommonColorGroup(colorGroup)) {
+        if (isUndivided) {
           upgradedAny = true;
-          const perColorQty = colors.length > 0 ? c.qty / colors.length : c.qty;
-          colors.forEach(color => {
-            entry.colorsQty[color.toLowerCase()] = perColorQty;
-            entry.colorsQtyPerUnit[color.toLowerCase()] = colorRate;
-          });
           entry.qtyPerUnit = derivedQtyPerUnit;
-        } else {
-          entry.colorsQty[colorGroup.toLowerCase()] = c.qty;
-          // This color's OWN ratio (c.qty / this color's own breakdown qty),
+        }
+        const shareOf = this._shareAcrossColumns(c.qty, into, breakdown);
+        into.forEach(col => {
+          const colKey = col.toLowerCase();
+          const qty = (entry.colorsQty[colKey] || 0) + shareOf(col);
+          entry.colorsQty[colKey] = qty;
+          entry.colorsPool[colKey] = fromFor(col);
+          // This color's OWN ratio (its qty / this color's own breakdown qty),
           // not whichever color happened to create `entry` first -- two
           // colors of the same pool item can legitimately have been
           // consumed at different rates (rounding, partial batches), and a
           // shared row-level ratio previously made editing one color's
           // checklist Qty silently recompute using a DIFFERENT color's rate.
-          entry.colorsQtyPerUnit[colorGroup.toLowerCase()] = colorRate;
-        }
+          //
+          // null, not undefined, for a colour whose rate cannot be derived: it
+          // tells _poolCellQtyPerUnit "keep this figure as saved" rather than
+          // "no history, fall back to the row's rate".
+          const made = this._breakdownQtyForColorGroup(breakdown, col);
+          entry.colorsQtyPerUnit[colKey] = made > 0 ? qty / made : null;
+        });
         return;
       }
 
@@ -6940,31 +7204,16 @@ App.Production = {
       // Per-Color Components table look like it never loaded at all, even
       // though the same lot's fresh-create path
       // (populateColorMatrixForColors) rendered it correctly.
-      const matchedColors = colors.filter(col => this._matchedColorToken(colorGroup, col));
+      //
+      // A column of the line's own name takes it whole, ahead of any it is
+      // only part of: a "B/T GREEN" mudguard belongs to the lot's own
+      // "B/T GREEN", not half to its "B/T GREEN / Black" frames.
+      const ownColumn = colors.filter(col => App.Utils.sameColor(col, colorGroup));
+      const matchedColors = ownColumn.length > 0
+        ? ownColumn : colors.filter(col => this._matchedColorToken(colorGroup, col));
 
       if (App.Utils.isCommonColorGroup(colorGroup) || matchedColors.length === 0) {
-        const isLockedPoolColor = c.sourceType === 'POOL' && !App.Utils.isCommonColorGroup(colorGroup);
-        this.addComponentRow({
-          itemName: c.itemName,
-          size: c.size,
-          narration: this._resolveDisplayNarration(c.itemName, c.size, c.narration),
-          sourceType: c.sourceType,
-          qty: c.qty,
-          qtyPerUnit: derivedQtyPerUnit,
-          color: isLockedPoolColor ? colorGroup : c.color,
-          colorScope: isLockedPoolColor ? colorGroup : undefined,
-          // The bucket this row drew from has to survive the round trip --
-          // without it, reopening a lot and pressing Save with no edits
-          // rebuilds the item <option> with no data-pool-color and silently
-          // re-attributes the debit (see _buildItemPreselectOption). Every
-          // component written before poolColor existed has none, and is
-          // unaffected. isLockedPoolColor above is the LEGACY shape, where
-          // the bucket was (wrongly) stored as colorGroup; it keeps reading
-          // exactly as it did, so no already-saved lot is re-attributed.
-          poolColor: c.poolColor,
-          poolScope: (!isLockedPoolColor && c.sourceType === 'POOL' && c.poolColor) ? c.poolColor : undefined,
-          unit: c.unit
-        });
+        addCommonRow(c, colorGroup, derivedQtyPerUnit);
         return;
       }
       // Explicitly color-tagged, not pool-color-aware: a genuinely
@@ -7042,7 +7291,7 @@ App.Production = {
             // starting estimate via _poolCellQtyPerUnit's row-level
             // fallback, instead of staying permanently blank until the
             // operator types directly into the pool cell.
-            poolGroupAccum.set(key, { itemName: c.itemName, size: c.size, narration: this._resolveDisplayNarration(c.itemName, c.size, c.narration), sourceType: c.sourceType, colorsQty: {}, colorsQtyPerUnit: {}, qtyPerUnit: c.qtyPerUnit, unit: c.unit || '' });
+            poolGroupAccum.set(key, { itemName: c.itemName, size: c.size, narration: this._resolveDisplayNarration(c.itemName, c.size, c.narration), sourceType: c.sourceType, colorsQty: {}, colorsPool: {}, colorsQtyPerUnit: {}, qtyPerUnit: c.qtyPerUnit, unit: c.unit || '' });
           } else {
             // A saved item whose own lines gave no usable rate still needs
             // one for a colour ticked mid-edit -- the recipe's, as above.
@@ -7056,9 +7305,9 @@ App.Production = {
     this._refreshMatrixColumns();
 
     if (upgradedAny && upgradedCommonOverride) {
-      App.Utils.showToast('This lot had a pool item and a Common item now tracked per-color, both split evenly across colors as a starting point — adjust each color\'s quantity to match what was actually used, then save.', false);
+      App.Utils.showToast('This lot had a pool item and a Common item now tracked per-color, both split across its colors as a starting point — adjust each color\'s quantity to match what was actually used, then save.', false);
     } else if (upgradedAny) {
-      App.Utils.showToast('This lot had a pool item now tracked per-color split evenly across colors as a starting point — adjust each color\'s quantity to match what was actually used, then save.', false);
+      App.Utils.showToast('This lot had a pool item now tracked per-color, split across its colors as a starting point — adjust each color\'s quantity to match what was actually used, then save.', false);
     } else if (upgradedCommonOverride) {
       App.Utils.showToast('This lot had a Common item that\'s really the same part as one of its per-color siblings — merged into one row, split evenly across colors as a starting point; adjust each color\'s quantity to match what was actually used, then save.', false);
     }
@@ -7563,11 +7812,7 @@ App.Production = {
       // No bucket of it anywhere means nothing to draw on, which is what the
       // save reads too.
       if (!colorMap) return { qty: 0 };
-      if (!src.bucket) {
-        let total = 0;
-        colorMap.forEach(q => { total += q; });
-        return { qty: total };
-      }
+      if (!src.bucket) return { qty: colorMap.inStock };
       return { qty: this._poolAvailForColor(colorMap, src.bucket) || 0 };
     }
     if (!data.stock) return { missing: 'unloaded' };
@@ -8180,58 +8425,19 @@ App.Production = {
       this._restoreLotPrimaryAxis(breakdown);
 
       const claimedRows = new Set();
-      const touchedGroups = new Set();
-      const findChecklistRow = (color, axisKey) => {
-        const rows = $$('#productionColorChecklist .production-color-row').filter(r => !claimedRows.has(r));
-        let row = axisKey ? rows.find(r => r.dataset.group === axisKey && App.Utils.sameColor(r.dataset.color, color)) : null;
-        if (!row) row = rows.find(r => App.Utils.sameColor(r.dataset.color, color));
-        return row || null;
-      };
-
       breakdown.forEach(entry => {
-        const color = entry.color;
-        const qty = entry.qty;
-        let colorRow = findChecklistRow(color, entry.axisKey);
-
-        if (!colorRow) {
-          // This saved entry's axis/color has no live checklist row to
-          // land on (the process's color/axis config has since drifted)
-          // -- but if its axisKey still names a REAL group this process
-          // currently has, re-render it under THAT group with that
-          // group's own current isPrimary, rather than a disconnected
-          // "custom" bucket carrying whatever countsTowardTotal happened
-          // to be saved on it. save_production's own qty calc
-          // (_is_primary_axis_row) always decides a REAL axis's rows by
-          // axis-key identity, never by the submitted flag -- landing a
-          // real-axis entry in "custom" here made this form scale the
-          // Common Components table (refreshCommonSuggestedQty) against
-          // a total that could disagree with what the server would
-          // independently recompute, letting a lot's saved qty and its
-          // components_consumed silently drift apart on the next save.
-          const realGroup = (this._customColorGroupOptions || [])
-            .find(g => String(g.key || '').toLowerCase() === String(entry.axisKey || '').toLowerCase());
-          const groupKey = realGroup ? realGroup.key : 'custom';
-          const isPrimaryFlag = realGroup ? !!realGroup.isPrimary : (entry.countsTowardTotal !== false);
-
-          const checklistEl = document.getElementById('productionColorChecklist');
-          if (checklistEl) {
-            if (!realGroup && !checklistEl.querySelector('[data-group-master="custom"]')) {
-              checklistEl.insertAdjacentHTML('beforeend', this._buildColorGroupHeader('custom', 'Custom'));
-            }
-            checklistEl.insertAdjacentHTML('beforeend', this._colorRowHtml(color, groupKey, !realGroup, isPrimaryFlag));
-            colorRow = $$('#productionColorChecklist .production-color-row')
-              .find(r => r.dataset.group === groupKey && App.Utils.sameColor(r.dataset.color, color) && !claimedRows.has(r));
-          }
-          touchedGroups.add(groupKey);
-        }
-
-        if (colorRow) claimedRows.add(colorRow);
-        const chk = colorRow?.querySelector('.production-color-check');
-        const qtyInput = colorRow?.querySelector('.production-color-qty');
+        if (!entry || !entry.color) return;
+        const free = $$('#productionColorChecklist .production-color-row').filter(r => !claimedRows.has(r));
+        const colorRow = this._rowForSavedColor(entry, free);
+        if (!colorRow) return;
+        claimedRows.add(colorRow);
+        const chk = colorRow.querySelector('.production-color-check');
+        const qtyInput = colorRow.querySelector('.production-color-qty');
         if (chk) chk.checked = true;
-        if (qtyInput) { qtyInput.disabled = false; qtyInput.value = qty; }
+        if (qtyInput) { qtyInput.disabled = false; qtyInput.value = entry.qty; }
       });
-      touchedGroups.forEach(groupKey => this._syncColorGroupMasterCheckbox(groupKey));
+      new Set(Array.from(claimedRows, r => r.dataset.group || ''))
+        .forEach(groupKey => this._syncColorGroupMasterCheckbox(groupKey));
       // A secondary row (a mudguard, a rim) saved at exactly what it would
       // have followed was following the lot, and goes on following it; one
       // saved at anything else was typed, and stays as typed. The rows above

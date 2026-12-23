@@ -117,12 +117,18 @@ def _bucket_counts_as_units(bucket: dict) -> bool:
     bucket reached only by a debit (Pass 2/3) is units too: real
     consumption of a real item is not an annotation.
 
+    A kit bag or small kit stays an annotation even once somebody has typed
+    a figure on its row: it is in the carton of a cycle already counted, so
+    20 kit bags entered by hand made 20 packed cycles read as 40 more.
+
     Stored on the row as counts_toward_total (migration 043) because
     nothing downstream can recover it from a bucket's color string alone.
     """
     override = bucket.get("countsOverride")
     if override is not None:
         return bool(override)  # the operator has answered; stop inferring
+    if bucket.get("isKit"):
+        return False
     return not (bucket.get("sawSubGroupCredit") and not bucket.get("sawCountingCredit"))
 
 
@@ -965,6 +971,10 @@ def _build_warehouse_pool_buckets(
                 # item is not an annotation.
                 "sawCountingCredit": False,
                 "sawSubGroupCredit": False,
+                # A kit no lot counted as its quantity; set once every lot has
+                # been read. See _bucket_counts_as_units.
+                "sawLotCredit": False,
+                "isKit": False,
                 # None = no explicit answer, fall back to the credits above.
                 "countsOverride": count_overrides.get(key),
                 # The newest recount for this bucket (migration 045): when it
@@ -1208,6 +1218,11 @@ def _build_warehouse_pool_buckets(
             cur, completed_rows, received_but_not_completed
         )
 
+        # Every credit, in lot order, entered once all lots have been read:
+        # whether a colour a lot only noted may be credited depends on what
+        # the other lots, and the counts, say its row holds. See below.
+        lot_credits: list = []
+
         for row in completed_lots:
             lot_ref = str(row["lot_number"] or "")
             lot_date = row["production_date"]
@@ -1270,23 +1285,20 @@ def _build_warehouse_pool_buckets(
                     )
                     if counts:
                         bucket["sawCountingCredit"] = True
+                        bucket["sawLotCredit"] = True
                     else:
                         bucket["sawSubGroupCredit"] = True
-                    note_credit(bucket, lot_at)
-                    enter(bucket, freeze_at, lot_date, float(qty or 0))
-                    if frozen(bucket, freeze_at):
-                        # Already on the shelf when this bucket was counted.
-                        return
-                    bucket["producedQty"] += float(qty or 0)
-                    bucket["credits"].append((lot_at or datetime.min, float(qty or 0)))
-                    record(
-                        bucket,
-                        lot_date,
-                        "Production Credit",
-                        lot_ref,
-                        lot_remarks,
-                        float(qty or 0),
-                        at=freeze_at,
+                    lot_credits.append(
+                        (
+                            bucket,
+                            counts,
+                            float(qty or 0),
+                            lot_at,
+                            freeze_at,
+                            lot_date,
+                            lot_ref,
+                            lot_remarks,
+                        )
                     )
 
                 primary_entries = [
@@ -1387,6 +1399,14 @@ def _build_warehouse_pool_buckets(
                         return axis_key not in mirror_axis_keys
 
                     independent = [e for e in other_entries if _is_independent(e)]
+                    # A kit is packed beside the cycle, not part of what
+                    # colour it is: it never names a combination, and keeps a
+                    # row of its own when the rest combine.
+                    kits = [
+                        e
+                        for e in independent
+                        if process_service.is_kit_name(e.get("color"))
+                    ]
 
                     # Each distinct axis among the independent entries must
                     # contribute exactly one. Entries carrying a real axisKey
@@ -1424,7 +1444,8 @@ def _build_warehouse_pool_buckets(
                         fixed = [
                             e
                             for e in independent
-                            if (
+                            if e not in kits
+                            and (
                                 str(e.get("axisKey") or "").strip().lower()
                                 or "__no_axis_key__"
                             )
@@ -1469,15 +1490,22 @@ def _build_warehouse_pool_buckets(
                             # Black on all 40 units) pairs with every primary
                             # color -- which goes with which is not in question
                             # when that axis only has one.
+                            named = [e for e in independent if e not in kits]
                             for primary_entry in primary_entries:
                                 credit_color(
                                     _compose_lot_color_key(
-                                        primary_entry, independent, axis_order
+                                        primary_entry, named, axis_order
                                     ),
                                     primary_entry.get("qty"),
                                     source=primary_entry,
                                 )
                             combined = True
+
+                    if combined:
+                        for kit in kits:
+                            credit_color(
+                                kit["color"], kit.get("qty"), counts=False, source=kit
+                            )
 
                 if not combined:
                     # No inferable cross-axis pairing, so each entry is
@@ -1507,19 +1535,62 @@ def _build_warehouse_pool_buckets(
                     if not qty:
                         continue
                 bucket = get_bucket(output_item_name, process_id, product_tag, "")
-                note_credit(bucket, lot_at)
-                if not frozen(bucket, freeze_at):
-                    bucket["producedQty"] += qty
-                    bucket["credits"].append((lot_at or datetime.min, qty))
-                    record(
+                lot_credits.append(
+                    (
                         bucket,
+                        True,
+                        qty,
+                        lot_at,
+                        freeze_at,
                         lot_date,
-                        "Production Credit",
                         lot_ref,
                         lot_remarks,
-                        qty,
-                        at=freeze_at,
                     )
+                )
+
+        for bucket in buckets.values():
+            bucket["isKit"] = not bucket[
+                "sawLotCredit"
+            ] and process_service.is_kit_name(bucket["color"])
+
+        for (
+            bucket,
+            counts,
+            qty,
+            lot_at,
+            freeze_at,
+            lot_date,
+            lot_ref,
+            lot_remarks,
+        ) in lot_credits:
+            if (
+                not counts
+                and bucket["sawCountingCredit"]
+                and _bucket_counts_as_units(bucket)
+            ):
+                # Seats noted "Grey" on frames of other colours, where "Grey"
+                # is a frame colour too: the row holds goods, and these units
+                # are in the pool already, under the colour the lot counted.
+                # Adding the note as well read 300 packed Jungle King 14 inch
+                # cycles as 342 (2026-12-23).
+                continue
+            note_credit(bucket, lot_at)
+            if bucket["color"]:
+                enter(bucket, freeze_at, lot_date, qty)
+            if frozen(bucket, freeze_at):
+                # Already on the shelf when this bucket was counted.
+                continue
+            bucket["producedQty"] += qty
+            bucket["credits"].append((lot_at or datetime.min, qty))
+            record(
+                bucket,
+                lot_date,
+                "Production Credit",
+                lot_ref,
+                lot_remarks,
+                qty,
+                at=freeze_at,
+            )
 
         # Pass 2: debit POOL-sourced components consumed by Completed lots
         # from the (untagged, intermediate) bucket of the upstream item. A
@@ -2430,10 +2501,14 @@ def _get_pool_available_qty_map(cur) -> dict:
     draw from `total`; one scoped to a specific color draws from
     `byColor[colorLower]`. Internal batch-read helper, not RPC-exposed --
     see module docstring.
+
+    `total` leaves out a row marked "Not stock" (migration 043), as the
+    colour-agnostic drain does: such a draw can never be paid from one.
     """
     result: dict = {}
     cur.execute(
-        "SELECT output_item_name, product_tag, color, available_qty FROM erp.warehouse_pool"
+        "SELECT output_item_name, product_tag, color, available_qty, counts_toward_total "
+        "FROM erp.warehouse_pool"
     )
     for row in cur.fetchall():
         item_name = str(row["output_item_name"] or "").strip().lower()
@@ -2444,7 +2519,8 @@ def _get_pool_available_qty_map(cur) -> dict:
         available_qty = float(row["available_qty"] or 0)
 
         entry = result.setdefault(item_name, {"total": 0.0, "byColor": {}})
-        entry["total"] += available_qty
+        if row["counts_toward_total"]:
+            entry["total"] += available_qty
         entry["byColor"][color] = entry["byColor"].get(color, 0.0) + available_qty
     return result
 
@@ -2493,52 +2569,47 @@ def pool_component_qty(cur, comp: dict, qty: float, unit_maps: dict) -> float:
         return qty
 
 
-def _check_pool_credit_removal_warning(
-    cur, output_item_name: str, color_breakdown, flat_qty
-) -> str | None:
-    """Warns (never blocks) when removing a Completed lot's own credit to
-    the Warehouse Pool -- via un-completing its status or deleting it
-    outright -- would leave a bucket negative, i.e. a downstream lot
-    already consumed this credit. Mirrors _validate_pool_availability's
-    informational-only pattern for the opposite direction (a lot's own
-    POOL-sourced consumption). `color_breakdown` is None/empty for a flat
-    (non-color) lot, in which case `flat_qty` is used instead.
+def pool_balances(cur) -> dict:
+    """{(item, colour): (label, available)} of the untagged rows, as the pool
+    stands: what credit_removal_warning compares with afterwards."""
+    cur.execute(
+        "SELECT output_item_name, color, available_qty FROM erp.warehouse_pool "
+        "WHERE btrim(COALESCE(product_tag, '')) = ''"
+    )
+    balances = {}
+    for row in cur.fetchall():
+        name, color = row["output_item_name"] or "", row["color"] or ""
+        balances[(name.strip().lower(), color.strip().lower())] = (
+            f'"{name}"' + (f" ({color})" if color else ""),
+            float(row["available_qty"] or 0),
+        )
+    return balances
+
+
+def credit_removal_warning(cur, before: dict) -> str | None:
+    """Warns (never blocks) when goods just taken back out of the Warehouse
+    Pool -- a lot or a Labor bill deleted -- had already been used: a row the
+    rebuild left below zero, and lower than in `before` (pool_balances, read
+    ahead of the delete).
+
+    Read off the pool rather than worked out from the lot. A lot's goods are
+    under its colours combined ("Red-White / Black") and its process's own
+    item name, and a guess by the lot's plain colours warned about rows it
+    never touched and missed the ones it had.
     """
-    name = str(output_item_name or "").strip()
-    if not name:
+    short = []
+    for key, (label, now) in pool_balances(cur).items():
+        if now < -0.0001 and now < before.get(key, ("", 0.0))[1] - 0.0001:
+            short.append(f"{label}: {now:.2f}")
+    if not short:
         return None
-
-    pool_map = _get_pool_available_qty_map(cur)
-    entry = pool_map.get(name.lower())
-    if not entry:
-        return None
-
-    if color_breakdown:
-        credits = [
-            {
-                "color": str((e or {}).get("color") or "").strip(),
-                "qty": float((e or {}).get("qty") or 0),
-            }
-            for e in color_breakdown
-        ]
-    else:
-        credits = [{"color": "", "qty": float(flat_qty or 0)}]
-
-    shortfalls = []
-    for c in credits:
-        if c["qty"] <= 0:
-            continue
-        current_available = entry["byColor"].get(c["color"].lower(), 0)
-        would_be = current_available - c["qty"]
-        if would_be < -0.0001:
-            label = f'"{name}"' + (f" ({c['color']})" if c["color"] else "")
-            shortfalls.append(f"{label}: {would_be:.2f}")
-
-    if not shortfalls:
-        return None
+    short.sort()
+    listed = ", ".join(short[:5])
+    if len(short) > 5:
+        listed += f" and {len(short) - 5} more"
     return (
-        f"Warning: this leaves the Warehouse Pool negative for {', '.join(shortfalls)} "
-        "-- a downstream lot already consumed this credit. The pool balance will show negative until corrected."
+        f"Warning: this leaves the Warehouse Pool negative for {listed} "
+        "-- these goods had already been used. The pool balance will show negative until corrected."
     )
 
 
@@ -2700,30 +2771,15 @@ def set_bill_pool_entries(
 def drop_bill_pool_entries(cur, header_id: int) -> str | None:
     """Takes a deleted bill's goods back out of the pool. Returns the warning
     deleting a lot gives when they have already been used, or None."""
-    cur.execute(
-        "SELECT output_item_name, color, SUM(qty) AS qty "
-        "FROM erp.warehouse_pool_opening WHERE bill_header_id = %s "
-        "GROUP BY output_item_name, color",
-        (header_id,),
-    )
-    rows = cur.fetchall()
-    if not rows:
-        return None
-    by_output: dict = {}
-    for row in rows:
-        by_output.setdefault(row["output_item_name"], []).append(
-            {"color": row["color"] or "", "qty": float(row["qty"])}
-        )
-    warnings = [
-        _check_pool_credit_removal_warning(cur, name, credits, 0)
-        for name, credits in by_output.items()
-    ]
+    before = pool_balances(cur)
     cur.execute(
         "DELETE FROM erp.warehouse_pool_opening WHERE bill_header_id = %s",
         (header_id,),
     )
+    if not cur.rowcount:
+        return None
     _recalculate_warehouse_pool(cur)
-    return " ".join(w for w in warnings if w) or None
+    return credit_removal_warning(cur, before)
 
 
 @rpc_method("saveWarehousePoolOpening", mutation=True)

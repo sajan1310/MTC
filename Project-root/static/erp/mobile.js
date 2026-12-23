@@ -5066,6 +5066,7 @@ MApp.Stock = {
 // ================================================================
 MApp.LotModel = {
   SUB_GROUP_BUCKET_LABEL: 'Other (recorded per color — does not add to the lot total)',
+  KITS_GROUP_LABEL: 'Kits (packed in the same carton as the cycle — never added to the lot total)',
 
   // ctx: { process, outputItemName, colors (getProcessColorGroups),
   //        axesData (getProcessColorAxes), recipe (getProcessComponentsData),
@@ -5101,6 +5102,11 @@ MApp.LotModel = {
   // ── shared text rules (core.js / api.js) ────────────────────────────
   sameText(a, b) {
     return String(a == null ? '' : a).trim().toLowerCase() === String(b == null ? '' : b).trim().toLowerCase();
+  },
+
+  // production.js#_isKitName
+  isKitName(name) {
+    return /\bkits?\b/i.test(String(name || ''));
   },
 
   isCommon(colorGroup) {
@@ -5242,9 +5248,11 @@ MApp.LotModel = {
       const primaryAxisKey = data.primaryIsDefault ? '' : (data.primaryAxisKey || '');
       axes.forEach(axis => {
         const isPrimary = !!primaryAxisKey && axis.key === primaryAxisKey;
-        this.groups.push({ key: axis.key, label: axis.label, radio: true, source: axis.source });
+        // Kits have no Primary choice (production.js#_buildColorAxisGroupHeader).
+        const kitsOnly = !!axis.kitsOnly;
+        this.groups.push({ key: axis.key, label: kitsOnly ? this.KITS_GROUP_LABEL : axis.label, radio: !kitsOnly, source: axis.source });
         this._addRows(axis.colors || [], axis.key, false, isPrimary);
-        this.options.push({ key: axis.key, label: axis.label, isPrimary, source: axis.source });
+        this.options.push({ key: axis.key, label: axis.label, isPrimary, source: axis.source, kitsOnly });
       });
       this.primaryKey = primaryAxisKey;
       this._subGroupBucket(this._nonAxisSubGroupColors(colors, axes));
@@ -5452,6 +5460,7 @@ MApp.LotModel = {
   },
 
   _setChecked(row, checked) {
+    if (checked && row.isPrimary === true) this._takeOverNote(row);
     row.checked = checked;
     if (!checked) {
       row.qty = '';
@@ -5461,6 +5470,26 @@ MApp.LotModel = {
     row.seq = ++this.seq;
     if (row.isPrimary === false) row.autoSynced = true;
     this._colorComps(row.color);
+  },
+
+  // production.js#_isNoteGroup
+  _isNoteGroup(groupKey) {
+    return groupKey === 'other' || groupKey === 'custom';
+  },
+
+  // production.js#_takeOverNote
+  _takeOverNote(row) {
+    this.rows
+      .filter(r => r !== row && this._isNoteGroup(r.group) && this.sameText(r.color, row.color))
+      .forEach(note => {
+        const noted = note.checked ? this.rowQtyText(note) : '';
+        if (noted && row.qty === '') row.qty = noted;
+        this.rows.splice(this.rows.indexOf(note), 1);
+        if (!this.rows.some(r => r.group === note.group)) {
+          this.groups = this.groups.filter(g => g.key !== note.group);
+          this.options = this.options.filter(o => o.key !== note.group);
+        }
+      });
   },
 
   _syncMatchingNonPrimaryRows(primaryColor, checked) {
@@ -5514,29 +5543,20 @@ MApp.LotModel = {
   addCustomColor(name, groupKey) {
     const color = String(name || '').trim();
     if (!color) return 'Type a colour name first.';
-    if (this.rows.some(r => String(r.color || '').toLowerCase() === color.toLowerCase())) {
-      return `"${color}" is already in this lot's checklist.`;
-    }
     let target = groupKey ? this.options.find(o => o.key === groupKey) : null;
     if (!target && !groupKey && this.options.length === 1) target = this.options[0];
 
-    const poolDef = this._poolDefForCustomColor(target);
-    if (poolDef && !poolDef.colors.some(c => c.toLowerCase() === color.toLowerCase())) {
-      poolDef.colors.push(color);
-      poolDef.colors.sort((a, b) => a.localeCompare(b));
-    }
+    // A colour that is only under "Other" moves to the section picked for it.
+    const sameName = this.rows.filter(r => String(r.color || '').toLowerCase() === color.toLowerCase());
+    const movable = target && sameName.every(r => this._isNoteGroup(r.group) && r.group !== target.key);
+    if (sameName.length > 0 && !movable) return `"${color}" is already in this lot's checklist.`;
+
+    this._offerPoolColor(color, target);
 
     let row;
     if (target) {
-      // The group's CURRENT role, not the one recorded when the checklist
-      // was drawn: desktop reads the stale one, so a colour filed into a
-      // group picked as Primary after the fact never counted.
-      const sibling = this.rowsIn(target.key)[0];
-      const isPrimary = sibling ? sibling.isPrimary : target.isPrimary;
-      row = this._newRow(color, target.key, true, isPrimary);
-      const siblings = this.rowsIn(target.key);
-      const at = siblings.length ? this.rows.indexOf(siblings[siblings.length - 1]) + 1 : this.rows.length;
-      this.rows.splice(at, 0, row);
+      row = this._insertRow(color, target, true);
+      if (sameName.length > 0) this._takeOverNote(row);
     } else {
       if (!this.groups.some(g => g.key === 'custom')) this.groups.push({ key: 'custom', label: 'Custom', radio: false });
       const structured = this.rows.some(r => r.isPrimary !== undefined);
@@ -5545,6 +5565,76 @@ MApp.LotModel = {
     }
     this.toggle(row, true);
     return '';
+  },
+
+  // Gives a colour added to a pool section its column in that item's table.
+  _offerPoolColor(color, target) {
+    const poolDef = this._poolDefForCustomColor(target);
+    if (poolDef && !poolDef.colors.some(c => c.toLowerCase() === color.toLowerCase())) {
+      poolDef.colors.push(color);
+      poolDef.colors.sort((a, b) => a.localeCompare(b));
+    }
+  },
+
+  // The same for a colour a saved lot counted, unless the pool already holds
+  // a part of it (production.js#_withSectionColors).
+  _offerSavedColor(color, target) {
+    const poolDef = this._poolDefForCustomColor(target);
+    const parts = String(color).toLowerCase().split(' / ').map(t => t.trim());
+    if (poolDef && !poolDef.colors.some(c => parts.includes(c.trim().toLowerCase()))) this._offerPoolColor(color, target);
+  },
+
+  // A row for one more colour, last in the section `target`.
+  _insertRow(color, target, isCustom) {
+    // The group's CURRENT role, not the one recorded when the checklist
+    // was drawn: desktop reads the stale one, so a colour filed into a
+    // group picked as Primary after the fact never counted.
+    const siblings = this.rowsIn(target.key);
+    const isPrimary = siblings.length ? siblings[0].isPrimary : target.isPrimary;
+    const row = this._newRow(color, target.key, isCustom, isPrimary);
+    const at = siblings.length ? this.rows.indexOf(siblings[siblings.length - 1]) + 1 : this.rows.length;
+    this.rows.splice(at, 0, row);
+    return row;
+  },
+
+  // production.js#_rowForSavedColor -- the row a saved colour goes back
+  // into: one that counts, or doesn't, as the lot recorded it.
+  _rowForSavedColor(entry, free) {
+    const counts = entry.countsTowardTotal !== false;
+    const named = free.filter(r => this.sameText(r.color, entry.color));
+    const isCustom = named.length === 0 && this.G._isColorGroupName(entry.color);
+    const axisKey = String(entry.axisKey || '').toLowerCase();
+    const axis = /^(pool|tag|merged|own):/.test(axisKey)
+      ? this.options.find(o => String(o.key || '').toLowerCase() === axisKey) : null;
+    if (axis) {
+      const own = named.find(r => r.group === axis.key);
+      if (own) return own;
+      this._offerSavedColor(entry.color, axis);
+      return this._insertRow(entry.color, axis, isCustom);
+    }
+    const same = named.find(r => (r.isPrimary !== false) === counts);
+    if (same) return same;
+
+    // The section that counts: a Primary picked by hand, or the one group
+    // drawn as counting.
+    const main = this.options.find(o => (this.primaryKey ? o.key === this.primaryKey : o.isPrimary));
+    if (counts && main) {
+      this._offerSavedColor(entry.color, main);
+      const row = this._insertRow(entry.color, main, isCustom);
+      if (named.some(r => this._isNoteGroup(r.group))) this._takeOverNote(row);
+      return row;
+    }
+    if (!counts) {
+      const other = this.options.find(o => o.key === 'other');
+      if (other) return this._insertRow(entry.color, other, isCustom);
+      this._subGroupBucket([entry.color]);
+      return this.rows[this.rows.length - 1];
+    }
+    if (named.length > 0) return named[0];
+    if (!this.groups.some(g => g.key === 'custom')) this.groups.push({ key: 'custom', label: 'Custom', radio: false });
+    const row = this._newRow(entry.color, 'custom', true, true);
+    this.rows.push(row);
+    return row;
   },
 
   // production.js#_poolDefForCustomColor
@@ -5588,7 +5678,8 @@ MApp.LotModel = {
       const k = String(e.axisKey || '').trim().toLowerCase();
       return axisPos.has(k) ? axisPos.get(k) : Number.MAX_SAFE_INTEGER;
     };
-    const combos = primaryEntries.map(pe => [pe].concat(independent).sort((a, b) => posOf(a) - posOf(b)).map(e => e.color).join(' / '));
+    const named = independent.filter(e => !this.isKitName(e.color));
+    const combos = primaryEntries.map(pe => [pe].concat(named).sort((a, b) => posOf(a) - posOf(b)).map(e => e.color).join(' / '));
     return `Now producing: ${combos.join(', ')}`;
   },
 
@@ -5598,13 +5689,15 @@ MApp.LotModel = {
     const primaries = checked.filter(c => c.countsTowardTotal);
     if (primaries.length === 0) return null;
     const primaryColors = primaries.map(p => p.color);
+    // Frames are never divided between their kits.
+    const others = checked.filter(c => !c.countsTowardTotal && !this.isKitName(c.color));
     const byAxis = new Map();
-    checked.filter(c => !c.countsTowardTotal).forEach(c => {
+    others.forEach(c => {
       const key = c.axisKey || '';
       if (!byAxis.has(key)) byAxis.set(key, []);
       byAxis.get(key).push(c);
     });
-    const mirrorAxes = this.mirrorAxisKeys(primaryColors, checked.filter(c => !c.countsTowardTotal));
+    const mirrorAxes = this.mirrorAxisKeys(primaryColors, others);
     const independent = [...byAxis.entries()].filter(([key]) =>
       !mirrorAxes.has(String(key || '').trim().toLowerCase()));
     const lotTotal = primaries.reduce((s, p) => s + p.qty, 0);
@@ -5668,6 +5761,8 @@ MApp.LotModel = {
   },
 
   // ── availability hints (production.js#_colorRowAvailability) ────────
+  // Each item's Map also carries `inStock`, as desktop's does: its total
+  // without the rows marked "Not stock".
   poolAvailByItemColor() {
     if (this._poolAvail) return this._poolAvail;
     const byItem = new Map();
@@ -5675,10 +5770,12 @@ MApp.LotModel = {
       if (r.productTag) return;
       const item = String(r.outputItemName || '').trim().toLowerCase();
       if (!item) return;
-      if (!byItem.has(item)) byItem.set(item, new Map());
+      if (!byItem.has(item)) byItem.set(item, Object.assign(new Map(), { inStock: 0 }));
       const colors = byItem.get(item);
       const color = String(r.color || '').trim().toLowerCase();
-      colors.set(color, (colors.get(color) || 0) + (Number(r.availableQty) || 0));
+      const qty = Number(r.availableQty) || 0;
+      colors.set(color, (colors.get(color) || 0) + qty);
+      if (r.countsTowardTotal !== false) colors.inStock += qty;
     });
     this._poolAvail = byItem;
     return byItem;
@@ -5729,17 +5826,14 @@ MApp.LotModel = {
   },
 
   // What one consumption line can draw on: Stock for an item, the pool
-  // bucket it names for a pool line (the item's whole untagged balance
-  // for a line that names none). Null when nothing is known.
+  // bucket it names for a pool line (the item's whole untagged stock for a
+  // line that names none). Null when nothing is known.
   lineAvailability(line) {
     if (line.sourceType !== 'POOL') return this.stockFor(line.itemName, line.size);
     const colorMap = this.poolAvailByItemColor().get(String(line.itemName || '').trim().toLowerCase());
     if (!colorMap) return 0;
     const bucket = String(line.poolColor || '').trim() || (this.isCommon(line.colorGroup) ? '' : String(line.colorGroup || '').trim());
-    if (bucket) return this.poolAvailForColor(colorMap, bucket);
-    let total = 0;
-    colorMap.forEach(q => { total += q; });
-    return total;
+    return bucket ? this.poolAvailForColor(colorMap, bucket) : colorMap.inStock;
   },
 
   // ── components consumed ─────────────────────────────────────────────
@@ -6086,18 +6180,7 @@ MApp.LotModel = {
       const claimed = new Set();
       breakdown.forEach(entry => {
         if (!entry || !entry.color) return;
-        const free = this.rows.filter(r => !claimed.has(r));
-        let row = entry.axisKey ? free.find(r => r.group === entry.axisKey && this.sameText(r.color, entry.color)) : null;
-        if (!row) row = free.find(r => this.sameText(r.color, entry.color));
-        if (!row) {
-          const real = this.options.find(o => String(o.key || '').toLowerCase() === String(entry.axisKey || '').toLowerCase());
-          const groupKey = real ? real.key : 'custom';
-          if (!real && !this.groups.some(g => g.key === 'custom')) this.groups.push({ key: 'custom', label: 'Custom', radio: false });
-          const sibling = real ? this.rowsIn(real.key)[0] : null;
-          const isPrimary = real ? (sibling ? sibling.isPrimary : !!real.isPrimary) : (entry.countsTowardTotal !== false);
-          row = this._newRow(entry.color, groupKey, !real, isPrimary);
-          this.rows.push(row);
-        }
+        const row = this._rowForSavedColor(entry, this.rows.filter(r => !claimed.has(r)));
         claimed.add(row);
         row.checked = true;
         row.seq = ++this.seq;
@@ -8018,7 +8101,9 @@ MApp.Production = {
   async addCustomColor() {
     const m = this.model;
     if (!m) return;
-    const have = new Set(m.rows.map(r => String(r.color || '').toLowerCase()));
+    // A colour noted under "Other" is still offered: choosing its section
+    // moves it there.
+    const have = new Set(m.rows.filter(r => !m._isNoteGroup(r.group)).map(r => String(r.color || '').toLowerCase()));
     const items = (this.colorMaster || []).map(c => c.name).filter(n => n && !have.has(n.toLowerCase()))
       .map(n => ({ value: n, label: n }));
     const picked = await MApp.Picker.open({ title: 'Add a colour', items, allowCustom: true });
@@ -8033,7 +8118,7 @@ MApp.Production = {
           ...m.options.map(o => {
             const sibling = m.rowsIn(o.key)[0];
             const counts = sibling ? sibling.isPrimary === true : o.isPrimary;
-            return { value: o.key, label: o.label, sublabel: counts ? 'Primary — adds to the lot total' : 'Recorded per colour' };
+            return { value: o.key, label: o.kitsOnly ? 'Kits' : o.label, sublabel: counts ? 'Primary — adds to the lot total' : 'Recorded per colour' };
           })
         ]
       });
