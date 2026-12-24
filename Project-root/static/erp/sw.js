@@ -653,7 +653,13 @@
 // running balance follows the order of its rows, and its bulk print and the
 // stock list print the right totals. production.js and print-templates.js
 // are precached.
-const CACHE_NAME = 'erp-shell-v138';
+// v139: an edit keeps what its form could not load or no longer offers, and a
+// save over a record someone else has changed since is refused. A save sent
+// again after a lost reply is stored once. A filled-in size, rate, unit or
+// narration goes when its item or vendor does. The Warehouse Pool counts
+// pieces, and Merge Duplicates merges only the pairs that are ticked.
+// api.js, core.js and most of the tab scripts are precached.
+const CACHE_NAME = 'erp-shell-v139';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

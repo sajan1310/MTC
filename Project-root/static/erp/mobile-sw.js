@@ -331,7 +331,12 @@
 // colour under "Other" can be put in the frame section, kits are never a
 // lot's quantity, and the Vendor Ledger's running balance follows the order
 // of its rows. mobile.js and print-templates.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v127';
+// v128: an edit keeps what its form doesn't show, could not load or no longer
+// offers (a Labor Job bill stays one, a dispatch keeps its rates), and a save
+// over a record someone else has changed since is refused. A save sent again
+// after a lost reply is stored once. A filled-in size goes with the item it
+// was filled in for. mobile.js, api.js and offline-cache.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v128';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so
