@@ -901,8 +901,12 @@ App.Bill = {
     const selectEl = row?.querySelector('.b-process-select');
     if (!selectEl) return;
 
+    // A process switched off since this line was saved stays on offer to the
+    // line that has it. Left out, the line opened with nothing chosen, and
+    // the save dropped it from the bill -- and its goods from the pool.
     const currentProcessName = (row.dataset.processName || '').trim().toLowerCase();
-    const processes = (App.State.globalProcesses || []).filter(p => p.active);
+    const processes = (App.State.globalProcesses || []).filter(p =>
+      p.active || (currentProcessName && App.Utils.sameText(p.processName, currentProcessName)));
     let selectedId = '';
     const optionsHtml = processes.map(p => {
       const isSelected = currentProcessName && p.processName.trim().toLowerCase() === currentProcessName;
@@ -947,6 +951,12 @@ App.Bill = {
   async populateRowColorSelect(row, processId, preselectColor) {
     const selectEl = row?.querySelector('.b-color-select');
     if (!selectEl) return;
+
+    // The saved colour is there from the start. It used to arrive with the
+    // list, so a bill saved while that was still loading lost the colour.
+    if (preselectColor) {
+      selectEl.innerHTML = `<option value="${escapeHtml(preselectColor)}" selected>${escapeHtml(preselectColor)}</option>`;
+    }
 
     let colors = [];
     if (processId) {
@@ -1139,6 +1149,11 @@ App.Bill = {
       priceInput.value = rate;
       priceInput.dataset.autoRate = '1';
     }
+  },
+
+  laborRowsWithoutProcess() {
+    if (!this.isLaborMode()) return [];
+    return $$('#billItemsBody tr').filter(row => !$('.b-process-select', row)?.value);
   },
 
   serializeForm() {
@@ -1476,6 +1491,13 @@ document.addEventListener('DOMContentLoaded', () => {
       setDisabled('billSubmitBtn', false);
     }
     const { formData, items } = App.Bill.serializeForm();
+    // serializeForm leaves out a Labor row with nothing chosen, so it has to
+    // be stopped here: the row may be a saved line whose process has been
+    // deleted, and it would go from the bill without a word.
+    if (App.Bill.laborRowsWithoutProcess().length) {
+      App.Utils.showToast('Choose a Processed Item on every line, or remove the line.', true);
+      return;
+    }
     if (!items.length) {
       App.Utils.showToast('Please add at least one item to the bill.', true);
       return;

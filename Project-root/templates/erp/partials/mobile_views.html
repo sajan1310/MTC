@@ -1493,12 +1493,14 @@
 </div>
 
 <!-- ═══════════════════════════════════════════════════════════════════
-     SHEET — BILL FORM (Phase 3 mobile-parity) — Add/Edit, GOODS bills
-     only for v1 (Labor Job bills, which tie each line to an active
-     Process and force the item name to that process's output, stay a
-     desktop task — same "defer the heaviest variant" call already made
-     for Items' merge flow and Processes/BOM). Body rendered dynamically
-     since line rows are a variable-length list.
+     SHEET — BILL FORM (Phase 3 mobile-parity) — Add/Edit. A new bill
+     here is a GOODS bill: a Labor Job bill ties each line to an active
+     Process and forces the item name to that process's output, so
+     entering one stays a desktop task — same "defer the heaviest
+     variant" call already made for Items' merge flow and Processes/BOM.
+     A saved one opens here with its processes and colours shown but
+     fixed (MApp.Bill.labor). Body rendered dynamically since line rows
+     are a variable-length list.
      ═══════════════════════════════════════════════════════════════════ -->
 <div class="mb-sheet" id="sheet-bill-form" role="dialog" aria-modal="true">
   <div class="mb-sheet-header">

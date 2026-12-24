@@ -278,6 +278,162 @@ def test_turning_a_bill_back_to_goods_takes_the_goods_out(erp_client):
     assert _in_pool(process, "Red") == 0
 
 
+def _in_stock(client, process):
+    listed = _ok(_rpc(client, "getStockData"))["data"]
+    return sum(
+        r["currentStock"] for r in listed if r["name"] == process["outputItemName"]
+    )
+
+
+def test_an_edit_that_does_not_say_leaves_it_a_labor_bill(erp_client):
+    """The phone's form never sent the bill's type, and a missing one read as
+    Goods: a changed remark took the frames out of the pool, put them in
+    Items Stock and wiped both names."""
+    process = _process(erp_client, ("Red",))
+    payload = _form(
+        process,
+        [("Red", 40)],
+        issuingParty="Ravi",
+        manufacturingVendor="Heato Works",
+        contact="98140",
+        remarks="first",
+    )
+    _save(erp_client, payload)
+
+    edit = {
+        k: v
+        for k, v in payload.items()
+        if k
+        not in (
+            "billType",
+            "addToPool",
+            "issuingParty",
+            "manufacturingVendor",
+            "contact",
+        )
+    }
+    _edit(erp_client, edit, remarks="corrected")
+
+    bill = _bill(erp_client, payload)
+    assert bill["billType"] == "LABOR"
+    assert bill["addToPool"] is True
+    assert bill["remarks"] == "corrected"
+    assert (bill["issuingParty"], bill["manufacturingVendor"]) == (
+        "Ravi",
+        "Heato Works",
+    )
+    assert bill["contact"] == "98140"
+    assert _in_pool(process, "Red") == 40
+    assert _in_stock(erp_client, process) == 0
+
+
+def test_an_edit_sent_blank_still_clears(erp_client):
+    process = _process(erp_client, ("Red",))
+    payload = _form(process, [("Red", 4)], issuingParty="Ravi", remarks="first")
+    _save(erp_client, payload)
+
+    _edit(erp_client, payload, issuingParty="", remarks="")
+
+    bill = _bill(erp_client, payload)
+    assert (bill["issuingParty"], bill["remarks"]) == ("", "")
+
+
+def test_a_ledger_only_bill_stays_ledger_only_when_the_edit_does_not_say(erp_client):
+    process = _process(erp_client, ("Red",))
+    payload = _form(process, [("Red", 40)], add=False)
+    _save(erp_client, payload)
+
+    del payload["addToPool"]
+    _edit(erp_client, payload, remarks="corrected")
+
+    assert _bill(erp_client, payload)["addToPool"] is False
+    assert _in_pool(process, "Red") == 0
+
+
+def test_a_phone_that_cannot_show_the_processes_changes_nothing(erp_client):
+    """A phone still running the version that knew only Goods bills sends the
+    item, and no process. Nothing it sends says which bucket a line is in."""
+    process = _process(erp_client, ("Red", "Black"))
+    payload = _form(process, [("Red", 40), ("Black", 25)])
+    _save(erp_client, payload)
+
+    old_phone = {
+        "billNumber": payload["billNumber"],
+        "existingBillNumber": payload["billNumber"],
+        "vendor": payload["vendor"],
+        "existingVendor": payload["vendor"],
+        "billDate": payload["billDate"],
+        "contact": "",
+        "remarks": "corrected",
+        "excludeFromStockKeys": "[]",
+        "items": [
+            {
+                "name": process["outputItemName"],
+                "size": "",
+                "narration": "",
+                "unit": "Pcs",
+                "price": 915,
+                "gst": 18,
+                "qty": qty,
+                "po": "DIRECT",
+            }
+            for qty in (40, 25)
+        ],
+    }
+    body = _rpc(erp_client, "saveBill", [old_phone], mutation=True).get_json()
+
+    assert body["success"] is False
+    assert "is a Labor Job bill" in body["message"]
+    assert "Nothing was changed" in body["message"]
+    bill = _bill(erp_client, payload)
+    assert (bill["billType"], bill["remarks"]) == ("LABOR", "")
+    assert [i["processName"] for i in bill["items"]] == [process["processName"]] * 2
+    assert (_in_pool(process, "Red"), _in_pool(process, "Black")) == (40, 25)
+
+
+def _switch_off(client, process):
+    _ok(
+        _rpc(
+            client,
+            "saveProcess",
+            [{**process, "existingProcessId": process["processId"], "active": False}],
+            mutation=True,
+        )
+    )
+
+
+def test_a_process_switched_off_since_stays_good_for_the_bill_that_has_it(erp_client):
+    kept, off = _process(erp_client), _process(erp_client)
+    payload = _form(kept, [("", 40)])
+    payload["items"].append(
+        {"processName": off["processName"], "color": "", "qty": 25, "price": 20}
+    )
+    _save(erp_client, payload)
+    _switch_off(erp_client, off)
+
+    _edit(erp_client, payload, remarks="corrected")
+
+    bill = _bill(erp_client, payload)
+    assert bill["remarks"] == "corrected"
+    assert [(i["processName"], i["qty"]) for i in bill["items"]] == [
+        (kept["processName"], 40),
+        (off["processName"], 25),
+    ]
+    assert (_in_pool(kept), _in_pool(off)) == (40, 25)
+
+
+def test_a_process_switched_off_takes_no_new_bill(erp_client):
+    process = _process(erp_client)
+    _switch_off(erp_client, process)
+
+    body = _rpc(
+        erp_client, "saveBill", [_form(process, [("", 5)])], mutation=True
+    ).get_json()
+
+    assert body["success"] is False
+    assert "not a recognized active Process" in body["message"]
+
+
 def test_two_lines_of_one_colour_are_one_entry(erp_client):
     process = _process(erp_client, ("Red",))
 

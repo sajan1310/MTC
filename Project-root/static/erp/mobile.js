@@ -10904,19 +10904,27 @@ MApp.Bill = {
   bills: [],
   filtered: [],
   searchTerm: '',
-  // Phase 3: New/Edit form state. GOODS bills only for v1 -- see
-  // sheet-bill-form's own comment in mobile_views.html for why Labor Job
-  // bills stay a desktop task. `editingBillVendor` is the ORIGINAL vendor
-  // (kept separate from the editable `selection.vendor`) since saveBill's
-  // identity lookup is (existingVendor, existingBillNumber), not just the
-  // bill number -- same "old identity preserved separately" pattern as
-  // Items' originalName/originalSize.
+  // Phase 3: New/Edit form state. `editingBillVendor` is the ORIGINAL
+  // vendor (kept separate from the editable `selection.vendor`) since
+  // saveBill's identity lookup is (existingVendor, existingBillNumber), not
+  // just the bill number -- same "old identity preserved separately"
+  // pattern as Items' originalName/originalSize.
   vendors: [],
   items: [],
   selection: { vendor: '', contact: '' },
   lines: [],
   editingBillNumber: null,
   editingBillVendor: null,
+  // The Labor Job bill being edited, or null for a Goods bill. A new one,
+  // or another process or colour on a line, stays a desktop task; here its
+  // date, contractor, remarks, quantities and rates can be corrected.
+  //
+  // The form used to open one as if it were a Goods bill and send it back
+  // as one: a changed remark took its frames out of the Warehouse Pool, put
+  // them into Items Stock, and lost the process on every line. What it
+  // can't change it now shows, and sends back with the line it belongs to;
+  // what it doesn't show it leaves out, and the server keeps (saveBill).
+  labor: null,
   _formSeq: 0,
 
   // Opened again while it is open -- a bill saved, deleted or bulk-deleted
@@ -11049,6 +11057,7 @@ MApp.Bill = {
     const mySeq = ++this._formSeq;
     this.editingBillNumber = bill ? bill.billNumber : null;
     this.editingBillVendor = bill ? bill.vendor : null;
+    this.labor = bill && bill.billType === 'LABOR' ? { addToPool: !!bill.addToPool } : null;
     this.selection = { vendor: bill ? bill.vendor : '', contact: bill ? bill.contact : '' };
     clearTimeout(this._matchTimer);
     this._matchSeq++;
@@ -11065,6 +11074,7 @@ MApp.Bill = {
             ...this._blankLine(),
             name: it.name, size: it.size || '', unit: it.unit || 'Pcs', qty: it.qty, price: it.price,
             gst: it.gstRatePct, narration: it.narration || '',
+            processName: it.processName || '', color: it.color || '',
             allocs: linked ? [{ poNumber: po, qty: it.qty }] : [],
             savedLink: true
           };
@@ -11085,15 +11095,17 @@ MApp.Bill = {
     if (saveBtn) saveBtn.disabled = true;
 
     try {
+      // A Labor Job bill's vendor is a contractor, as on the desktop's form.
       const [vendorsRes, itemsRes, history] = await Promise.all([
-        MApp.Api.call('getVendorsData'),
+        MApp.Api.call(this.labor ? 'getContractorsData' : 'getVendorsData'),
         MApp.Api.call('getItemsData'),
         MApp.PurchaseHints.load()
       ]);
       // A newer openForm() call superseded this one while we were awaiting --
       // don't let this stale response repaint the (now different) form.
       if (mySeq !== this._formSeq) return;
-      this.vendors = (vendorsRes && vendorsRes.success) ? (vendorsRes.data || []) : [];
+      this.vendors = ((vendorsRes && vendorsRes.success && vendorsRes.data) || [])
+        .map(v => (this.labor ? { name: v.contractorName, contact: v.contact } : v));
       this.items = (itemsRes && itemsRes.success) ? (itemsRes.data || []) : [];
       this.history = history;
       // A saved bill's narrations and rates stay as saved: choices and
@@ -11122,6 +11134,7 @@ MApp.Bill = {
 
   _billFormHtml(bill) {
     return `
+      ${this.labor ? `<div class="mb-text-sm mb-text-steel mb-mb-4">Labor Job bill. ${this.labor.addToPool ? 'Its goods are in the Warehouse Pool.' : 'Ledger only: its goods are not added to the Warehouse Pool.'}</div>` : ''}
       <div class="mb-field">
         <label for="bill-form-number">Bill Number</label>
         <input type="text" id="bill-form-number" value="${MApp.Util.escapeHtml(bill ? bill.billNumber : '')}" ${bill ? 'readonly' : ''}>
@@ -11133,8 +11146,8 @@ MApp.Bill = {
       </div>
 
       <div class="mb-field">
-        <label>Vendor</label>
-        <button type="button" class="mb-picker-field mb-placeholder" id="bill-form-vendor-field" onclick="MApp.Bill.pickVendor()">Choose a vendor...</button>
+        <label>${this.labor ? 'Contractor' : 'Vendor'}</label>
+        <button type="button" class="mb-picker-field mb-placeholder" id="bill-form-vendor-field" onclick="MApp.Bill.pickVendor()">Choose a ${this.labor ? 'contractor' : 'vendor'}...</button>
       </div>
 
       <div class="mb-field">
@@ -11142,9 +11155,11 @@ MApp.Bill = {
         <input type="text" id="bill-form-contact" value="${MApp.Util.escapeHtml(bill ? bill.contact : '')}">
       </div>
 
-      <div class="mapp-section-label">Items</div>
+      <div class="mapp-section-label">${this.labor ? 'Labor Job lines' : 'Items'}</div>
       <div id="bill-form-lines">${this._linesHtml()}</div>
-      <button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Bill.addLine()">+ Add Item</button>
+      ${this.labor
+        ? '<div class="mb-text-sm mb-text-steel mb-mt-2 mb-mb-4">To add a line, or change a process or a colour, edit this bill on a computer.</div>'
+        : '<button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Bill.addLine()">+ Add Item</button>'}
 
       <div class="mb-field">
         <label for="bill-form-remarks">Remarks (optional)</label>
@@ -11155,7 +11170,8 @@ MApp.Bill = {
 
   async pickVendor() {
     const items = (this.vendors || []).map(v => ({ value: v.name, label: MApp.Util.formatNameCase(v.name) }));
-    const picked = await MApp.Picker.open({ title: 'Choose a vendor', items, selectedValue: this.selection.vendor, allowCustom: true });
+    const title = this.labor ? 'Choose a contractor' : 'Choose a vendor';
+    const picked = await MApp.Picker.open({ title, items, selectedValue: this.selection.vendor, allowCustom: true });
     if (!picked) return;
     this.selection.vendor = picked.value;
     const el = document.getElementById('bill-form-vendor-field');
@@ -11188,6 +11204,7 @@ MApp.Bill = {
   _blankLine() {
     return {
       name: '', size: '', unit: 'Pcs', qty: '', price: '', gst: 18, narration: '',
+      processName: '', color: '',
       narrationOptions: [], narrationAuto: false, priceAuto: false, rateHint: null,
       allocs: [], poManual: false, savedLink: false, keptRate: ''
     };
@@ -11295,10 +11312,11 @@ MApp.Bill = {
     if (this.lines.length === 0) return '<div class="mb-text-sm mb-text-steel mb-mb-2">No items added yet.</div>';
     return this.lines.map((line, i) => `
       <div class="mb-card" style="padding:var(--mb-sp-3);">
+        ${this.labor ? this._laborLineHtml(line) : `
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Item</label>
           <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.Bill.pickLineItem(${i})">${line.name ? MApp.Util.escapeHtml(line.name) + (line.size ? ` (${MApp.Util.escapeHtml(line.size)})` : '') : 'Choose an item...'}</button>
-        </div>
+        </div>`}
         ${MApp.PurchaseHints.fieldHtml('MApp.Bill', 'bill-form-line', i, line)}
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Quantity</label>
@@ -11313,10 +11331,21 @@ MApp.Bill = {
           <label>GST %</label>
           <input type="number" inputmode="decimal" min="0" step="0.01" value="${line.gst != null ? line.gst : 18}" oninput="MApp.Bill.updateLine(${i}, 'gst', this.value)">
         </div>
-        <div id="bill-form-line-po-${i}">${this._poBadgeHtml(line, i)}</div>
+        ${this.labor ? '' : `<div id="bill-form-line-po-${i}">${this._poBadgeHtml(line, i)}</div>`}
         ${this.lines.length > 1 ? `<button type="button" class="mb-btn-text mb-mt-2" style="padding:0;min-height:auto;color:var(--mb-enamel-red-ink);" onclick="MApp.Bill.removeLine(${i})">Remove</button>` : ''}
       </div>
     `).join('');
+  },
+
+  // What the contractor made and in which colour: the bucket the line's
+  // goods sit in, so it is shown and not offered for change.
+  _laborLineHtml(line) {
+    const esc = v => MApp.Util.escapeHtml(v || '');
+    return `
+        <div style="margin-bottom:var(--mb-sp-3);">
+          <div class="mb-card-title">${esc(line.name)}</div>
+          <div class="mb-card-sub">${[line.processName, line.color].filter(Boolean).map(esc).join(' · ')}</div>
+        </div>`;
   },
 
   // Which PO this line draws down, and a tap to unlink it. Desktop shows
@@ -11398,6 +11427,7 @@ MApp.Bill = {
     clearTimeout(this._matchTimer);
     this._matchTimer = null;
     const seq = ++this._matchSeq;
+    if (this.labor) return; // no PO orders job work
     const vendor = this.selection.vendor;
     const lines = this.lines.filter(l => l.name && l.qty > 0 && !l.poManual && !l.savedLink);
     if (!vendor || !lines.length) return;
@@ -11533,7 +11563,7 @@ MApp.Bill = {
 
   async saveBill() {
     if (!this.selection.vendor) {
-      MApp.Toast.error('Choose a vendor first.');
+      MApp.Toast.error(`Choose a ${this.labor ? 'contractor' : 'vendor'} first.`);
       return;
     }
     const billNumber = (document.getElementById('bill-form-number')?.value || '').trim();
@@ -11558,6 +11588,7 @@ MApp.Bill = {
       vendor: this.selection.vendor,
       contact: (document.getElementById('bill-form-contact')?.value || '').trim(),
       remarks: (document.getElementById('bill-form-remarks')?.value || '').trim(),
+      billType: this.labor ? 'LABOR' : 'GOODS',
       // A line allocated across several POs stays ONE line on screen but
       // saveBill links one PO per item, so it is expanded into one item
       // per allocation here, at save time -- the same place desktop
@@ -11567,7 +11598,8 @@ MApp.Bill = {
       items: JSON.stringify(validLines.flatMap(l => {
         const base = {
           name: l.name, size: l.size || '', narration: String(l.narration || '').trim(), unit: l.unit || 'Pcs',
-          price: l.price || 0, gst: l.gst != null ? l.gst : 18
+          price: l.price || 0, gst: l.gst != null ? l.gst : 18,
+          ...(this.labor && { processName: l.processName, color: l.color })
         };
         const allocs = l.poManual ? [] : (l.allocs || []);
         if (allocs.length > 1) return allocs.map(a => ({ ...base, qty: a.qty, po: a.poNumber }));

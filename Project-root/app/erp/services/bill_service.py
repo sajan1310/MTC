@@ -24,6 +24,7 @@ import json
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import items_service
 from . import process_service
 from . import units_service
@@ -601,17 +602,38 @@ def save_bill(conn, cur, form_data):
         )
 
     header_id = None
+    # What the bill says now, for whatever this edit doesn't mention
+    # (edit_guard). Empty for a new bill.
+    saved: dict = {}
+    saved_lines: dict = {}
     if is_edit:
         cur.execute(
-            "SELECT id FROM erp.bill_headers WHERE lower(vendor) = lower(%s) AND lower(bill_number) = lower(%s) AND deleted_at IS NULL",
+            "SELECT id, contact, remarks, issuing_party, manufacturing_vendor "
+            "FROM erp.bill_headers "
+            "WHERE lower(vendor) = lower(%s) AND lower(bill_number) = lower(%s) "
+            "AND deleted_at IS NULL FOR UPDATE",
             (old_vendor, old_bill_number),
         )
-        old_header = cur.fetchone()
-        if old_header is None:
+        saved = cur.fetchone()
+        if saved is None:
             raise ValueError(
                 f'Original Bill #{old_bill_number} for vendor "{old_vendor}" not found in sheet. Edit aborted to prevent data corruption.'
             )
-        header_id = old_header["id"]
+        header_id = saved["id"]
+        cur.execute(
+            """
+            SELECT bool_or(labor) AS labor,
+                   bool_or(adds_to_pool) AS adds_to_pool,
+                   bool_or(labor AND affects_stock) AS labor_counts_toward_stock,
+                   array_agg(DISTINCT process) AS processes
+              FROM (SELECT adds_to_pool, affects_stock,
+                           upper(btrim(COALESCE(bill_type, ''))) = 'LABOR' AS labor,
+                           lower(btrim(COALESCE(process_name, ''))) AS process
+                      FROM erp.bill_lines WHERE header_id = %s) l
+            """,
+            (header_id,),
+        )
+        saved_lines = cur.fetchone()
 
     # poNumbers array (multi-PO support), falling back to the legacy
     # singular poNumber field. There's no mandatory top-level PO selection
@@ -643,29 +665,40 @@ def save_bill(conn, cur, form_data):
             "Invalid bill date. Accepted formats: DD/MM/YYYY or YYYY-MM-DD."
         )
 
-    contact = str(form_data.get("contact") or "").strip()
-    remarks = str(form_data.get("remarks") or "").strip()
+    contact = edit_guard.kept_text(form_data, "contact", saved.get("contact"))
+    remarks = edit_guard.kept_text(form_data, "remarks", saved.get("remarks"))
 
     # Labor Job bills only -- optional free text, blank on Goods bills.
     # Header-level: one value per bill, like vendor/contact.
-    issuing_party = str(form_data.get("issuingParty") or "").strip()
-    manufacturing_vendor = str(form_data.get("manufacturingVendor") or "").strip()
-
-    bill_type = (
-        "LABOR"
-        if str(form_data.get("billType") or "GOODS").strip().upper() == "LABOR"
-        else "GOODS"
+    issuing_party = edit_guard.kept_text(
+        form_data, "issuingParty", saved.get("issuing_party")
     )
+    manufacturing_vendor = edit_guard.kept_text(
+        form_data, "manufacturingVendor", saved.get("manufacturing_vendor")
+    )
+
+    # An edit that doesn't say which kind of bill it is leaves it the kind it
+    # was. The phone's form never said, and reading that as Goods turned a
+    # Labor Job bill into one: a changed remark moved its 40 frames out of
+    # the Warehouse Pool and into Items Stock.
+    sent_type = str(form_data.get("billType") or "").strip().upper()
+    is_labor = sent_type == "LABOR" if sent_type else bool(saved_lines.get("labor"))
+    bill_type = "LABOR" if is_labor else "GOODS"
 
     # Labor Job bills carry a Process per line (item_name is then forced to
     # that process's Output Item Name, not whatever the client sent) -- build
     # the lookup once, keyed by Process Name, so every line below can
     # validate/resolve against it instead of trusting client-supplied text.
+    #
+    # A process switched off since the bill was saved stays good for the bill
+    # that already has it: correcting a remark is not new work for it.
     process_by_name = {}
     if bill_type == "LABOR":
+        already_on_bill = saved_lines.get("processes") or []
         for p in process_service._get_all_processes(cur):
-            if p["active"]:
-                process_by_name[p["processName"].strip().lower()] = p
+            process_key = p["processName"].strip().lower()
+            if p["active"] or process_key in already_on_bill:
+                process_by_name[process_key] = p
 
     # A Labor Job bill pays a contractor for work done on goods that are
     # already ours. Those goods come back through the process's Production
@@ -682,20 +715,22 @@ def save_bill(conn, cur, form_data):
     # Whether the goods reach the pool without a lot is for whoever saves the
     # bill to say. A maker bills a finished frame, so no lot of ours will
     # ever record it; a job worker's goods come back through a lot, and adding
-    # them here as well would count them twice. Absent means Ledger only.
-    add_to_pool = bill_type == "LABOR" and str(
-        form_data.get("addToPool") or ""
-    ).strip().lower() in ("1", "true", "yes")
+    # them here as well would count them twice. A new bill that doesn't say is
+    # Ledger only; an edit that doesn't say leaves the answer the bill has.
+    if "addToPool" in form_data:
+        wants_pool = str(form_data["addToPool"] or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+    else:
+        wants_pool = bool(saved_lines.get("adds_to_pool"))
+    add_to_pool = bill_type == "LABOR" and wants_pool
     pool_entries: list = []
     known_pool_colors: dict = {}
-    labor_counts_toward_stock = False
-    if bill_type == "LABOR" and is_edit:
-        cur.execute(
-            "SELECT bool_or(affects_stock) AS counted FROM erp.bill_lines "
-            "WHERE header_id = %s AND bill_type = 'LABOR'",
-            (header_id,),
-        )
-        labor_counts_toward_stock = bool(cur.fetchone()["counted"])
+    labor_counts_toward_stock = bill_type == "LABOR" and bool(
+        saved_lines.get("labor_counts_toward_stock")
+    )
 
     # Items the user chose "Ledger only" for in the checkStockAdjustmentConflicts
     # warning flow -- still saved and shown in the ledger, but excluded from
@@ -783,6 +818,17 @@ def save_bill(conn, cur, form_data):
                 if raw_process_name
                 else None
             )
+            if not process and not raw_process_name and not sent_type:
+                # A phone still running the version that knew only Goods
+                # bills: it shows none of the lines' processes, so it can't
+                # send them back. Refused whole -- a guess at which line was
+                # which would be a guess at what is in the pool.
+                raise ValueError(
+                    f"Bill #{old_bill_number} is a Labor Job bill, and this "
+                    "version of the app can't edit one. Nothing was changed. "
+                    "Close the app and open it again to update it, or edit the "
+                    "bill on a computer."
+                )
             if not process:
                 raise ValueError(
                     f'"{raw_process_name or "(blank)"}" is not a recognized active Process. '
