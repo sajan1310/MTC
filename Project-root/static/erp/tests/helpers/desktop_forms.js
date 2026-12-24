@@ -35,7 +35,6 @@ function loadDesktop() {
   });
   try {
     global.modulesLoading = false;
-    // eslint-disable-next-line no-eval
     eval([
       read('api.js'), read('print-templates.js'), read('core.js'), 'global.modulesLoading = true;',
       ...SCRIPTS.map(read), 'global.App = App; global.Api = Api;'

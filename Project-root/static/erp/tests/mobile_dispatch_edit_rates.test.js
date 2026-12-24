@@ -15,14 +15,12 @@ const path = require('path');
 const read = rel => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
 
 function loadMobile() {
-  // eslint-disable-next-line no-eval
   eval([
     read('api.js').replace(/^const Api = /m, 'global.Api = '),
     'global.escapeHtml = escapeHtml;',
     'global.toNumber = toNumber;',
     'global.dateToInputValue = dateToInputValue;'
   ].join('\n'));
-  // eslint-disable-next-line no-eval
   eval(read('mobile.js').replace(/^const MApp = /m, 'global.MApp = '));
 }
 

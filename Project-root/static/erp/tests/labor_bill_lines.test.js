@@ -21,7 +21,6 @@ const PARTIAL = f => fs.readFileSync(
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 
 function loadBill() {
-  // eslint-disable-next-line no-eval
   eval([
     read('api.js'),
     'global.escapeHtml = escapeHtml;',
@@ -30,7 +29,6 @@ function loadBill() {
     'global.formatItemsPreview = formatItemsPreview;',
     'global.formatQty = formatQty;',
   ].join('\n'));
-  // eslint-disable-next-line no-eval
   eval([
     read('core.js').replace(/^const App = /m, 'global.App = '),
     'global.$ = $;',
@@ -39,7 +37,6 @@ function loadBill() {
     'global.safeModalHide = safeModalHide;',
     'global.setDisabled = setDisabled;',
   ].join('\n'));
-  // eslint-disable-next-line no-eval
   eval(read('bill.js'));
 }
 
