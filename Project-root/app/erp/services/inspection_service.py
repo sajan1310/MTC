@@ -525,8 +525,8 @@ def attach_stock(cur, lot, items) -> None:
         if is_pool:
             color = _pool_row_color(comp, item)
             qty = production_service._pool_available_qty(pool.get(name), color)
-            info = items_service.lookup_item_unit_info(
-                unit_maps["items"], item.get("itemName"), ""
+            info = items_service.pool_unit_info(
+                unit_maps["items"], unit_maps["units"], item.get("itemName")
             )
             need = warehouse_service.pool_component_qty(
                 cur, {"itemName": item.get("itemName"), "unit": unit}, need, unit_maps

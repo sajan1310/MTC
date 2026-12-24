@@ -142,15 +142,20 @@ def _unit_maps(ctx) -> tuple:
     return maps
 
 
-def _to_base(ctx, qty, unit, name, size) -> float:
-    """`qty` in the item's Base Unit. Blank means it already is, and a unit
-    that cannot be converted stays as entered -- both as Stock reads them."""
+def _to_base(ctx, qty, unit, name, size, pool=False) -> float:
+    """`qty` in the item's Base Unit, or in pieces for a `pool` one. Blank
+    means it already is, and a unit that cannot be converted stays as entered
+    -- both as Stock and the pool read them."""
     qty = float(qty or 0)
     unit = str(unit or "").strip()
     if not unit:
         return qty
     item_units, units = _unit_maps(ctx)
-    info = items_service.lookup_item_unit_info(item_units, name, size)
+    info = (
+        items_service.pool_unit_info(item_units, units, name)
+        if pool
+        else items_service.lookup_item_unit_info(item_units, name, size)
+    )
     try:
         return units_service.convert_qty_to_base_unit(qty, unit, info, units)
     except ValueError:
@@ -784,9 +789,9 @@ def _check_lot_entries(ctx) -> list:
             if name and pool != (_k(name) in outputs):
                 wrong_source[label].append((name, pool))
             if name and pool:
-                # In the unit the pool debits: Pass 2 converts, with no size.
+                # In pieces, as the pool debits it: Pass 2 converts.
                 pool_use[name] += _to_base(
-                    ctx, comp.get("qty"), comp.get("unit"), name, ""
+                    ctx, comp.get("qty"), comp.get("unit"), name, "", pool=True
                 )
         for name, want_qty in pool_use.items():
             got = debited.get((label, _k(name)), 0.0)

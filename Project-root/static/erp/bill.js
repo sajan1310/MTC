@@ -772,13 +772,20 @@ App.Bill = {
     if (this.isLaborMode()) this.initRowProcessSelect2(tbody.lastElementChild);
   },
 
+  // What a line's quantity converts by: its item, or pieces on a Labor Job
+  // bill, whose goods go into the Warehouse Pool.
+  unitItem(name, size) {
+    const item = App.Utils.findItemRecord(name, size);
+    return App.Bill.isLaborMode() ? App.Utils.poolUnitItem(item) : item;
+  },
+
   getRowHtml(item = {}) {
     const rowUid = `bill-${++App.State.rowSeq}`;
     // A saved line keeps the unit it was billed in (see
     // App.Utils.applyDefaultBaseUnit), and shows what it comes to.
     const unitItem = item.name ? App.Utils.itemUnitKey(item.name, item.size) : '';
     const unitHint = item.name
-      ? App.Utils.unitHintText(App.Utils.findItemRecord(item.name, item.size), item.qty, item.unit || 'Pcs')
+      ? App.Utils.unitHintText(this.unitItem(item.name, item.size), item.qty, item.unit || 'Pcs')
       : '';
     return `
     <tr${unitItem ? ` data-unit-item="${escapeHtml(unitItem)}"` : ''} data-po="${escapeHtml(String(item.poNumber || ''))}" data-saved-po="${escapeHtml(String(item.poNumber || ''))}" data-row-uid="${rowUid}" data-auto-matched="${item.autoMatched ? 'auto' : ''}" data-process-name="${escapeHtml(item.processName || '')}" data-color="${escapeHtml(item.color || '')}">
@@ -1650,7 +1657,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     if (e.target.matches('.b-item-name, .b-item-size, .b-item-qty, #billItemsBody .item-unit')) {
-      App.Utils.refreshUnitHint(e.target.closest('tr'), '.b-item-name', '.b-item-size', '.b-item-qty');
+      App.Utils.refreshUnitHint(e.target.closest('tr'), '.b-item-name', '.b-item-size', '.b-item-qty', App.Bill.unitItem);
     }
 
     // Re-suggest PO matches when a row's identifying fields settle. Only

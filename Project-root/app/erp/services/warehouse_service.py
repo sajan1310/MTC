@@ -2546,10 +2546,11 @@ def pool_stock_by_color(cur, output_item_name: str) -> dict:
 
 
 def pool_component_qty(cur, comp: dict, qty: float, unit_maps: dict) -> float:
-    """`qty` of a POOL component in the unit the pool counts in. The one
-    conversion Pass 2 debits by and the availability check reads, so a 2 Dozen
-    draw is 24 out of the bucket in both. `unit_maps` is the caller's dict, so
-    a scan reads the two masters once."""
+    """`qty` of a POOL component in pieces, which is what the pool counts
+    (items_service.pool_unit_info). The one conversion Pass 2 debits by and
+    the availability check reads, so a 2 Dozen draw is 24 out of the bucket in
+    both. `unit_maps` is the caller's dict, so a scan reads the two masters
+    once."""
     unit = str(comp.get("unit") or "").strip()
     if not unit:
         return qty
@@ -2557,7 +2558,9 @@ def pool_component_qty(cur, comp: dict, qty: float, unit_maps: dict) -> float:
         unit_maps["items"] = items_service.get_item_unit_info_map(cur)
         unit_maps["units"] = units_service.get_units_map(cur)
     item_name = str(comp.get("itemName") or "").strip()
-    unit_info = items_service.lookup_item_unit_info(unit_maps["items"], item_name, "")
+    unit_info = items_service.pool_unit_info(
+        unit_maps["items"], unit_maps["units"], item_name
+    )
     try:
         return units_service.convert_qty_to_base_unit(
             qty, unit, unit_info, unit_maps["units"]

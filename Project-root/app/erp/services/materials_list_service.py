@@ -258,13 +258,17 @@ def _classify(cur, lots_rows, unit_maps) -> list[tuple[str, str]]:
 
 def _in_base_unit(row, source, unit_maps) -> tuple[float, str]:
     """The row's quantity and the unit it is then in: the item's Base Unit
-    whenever it can be. A pool item's unit is its name's alone, the way the
-    pool converts it (warehouse_service.pool_component_qty)."""
+    whenever it can be, or pieces for a pool item (items_service.
+    pool_unit_info)."""
     name = row["itemName"]
     size = row["size"] if source != "pool" else ""
     key = f"{name.lower()}|{size.lower()}"
     known = key in unit_maps["items"]
-    info = items_service.lookup_item_unit_info(unit_maps["items"], name, size)
+    info = (
+        items_service.pool_unit_info(unit_maps["items"], unit_maps["units"], name)
+        if source == "pool"
+        else items_service.lookup_item_unit_info(unit_maps["items"], name, size)
+    )
     unit = _text(row.get("unit"))
     qty = float(row.get("qty") or 0)
     if not unit:

@@ -2040,6 +2040,16 @@ _BASE_QTY_SOURCES = (
         """,
     ),
     (
+        "Labor bill",
+        "bills",
+        """
+        SELECT 'Bill ' || h.bill_number || ' (' || h.vendor || ')' AS ref, h.bill_date AS d,
+               l.item_name, COALESCE(l.size, '') AS size, l.qty, l.unit, l.base_qty
+          FROM erp.bill_lines l JOIN erp.bill_headers h ON h.id = l.header_id
+         WHERE h.deleted_at IS NULL AND l.bill_type = 'LABOR' AND l.adds_to_pool
+        """,
+    ),
+    (
         "PO",
         "pos",
         """
@@ -2096,12 +2106,14 @@ def _grouped(g: dict, ref, day, stored: float, now: float) -> None:
 def _check_stored_base_qty(ctx: _Context) -> list:
     """Bills, returns, wastage and issues move Items Stock by the base
     quantity stored on each line when it was saved, and PO pending figures
-    are built the same way. Converted again with today's Units and Items
-    Master, each line should give the same figure. Where it does not:
+    are built the same way, as is what a Labor bill put in the Warehouse Pool.
+    Converted again with today's Units and Items Master, each line should give
+    the same figure. Where it does not:
 
     - the master changed after the line was saved, or the unit could not be
       converted then (a Gross missing from Units, a PO raised before its item
-      existed): stored_base_qty_stale, off by the factor;
+      existed), or a Labor bill was counted in its item's Base Unit rather
+      than in pieces: stored_base_qty_stale, off by the factor;
     - the unit has since been DELETED from the Units master. A line saved
       before that holds the factor it had, which is not a mistake in itself
       -- but today's fallback of 1 is not a true conversion either, and
@@ -2130,8 +2142,12 @@ def _check_stored_base_qty(ctx: _Context) -> list:
             qty = float(r["qty"] or 0)
             if abs(qty) <= _EPS or not str(r["item_name"] or "").strip():
                 continue
-            info = items_service.lookup_item_unit_info(
-                item_units, r["item_name"], r["size"]
+            info = (
+                items_service.pool_unit_info(item_units, units_map, r["item_name"])
+                if doc == "Labor bill"
+                else items_service.lookup_item_unit_info(
+                    item_units, r["item_name"], r["size"]
+                )
             )
             unit = str(r["unit"] or "").strip()
             stored = float(r["base_qty"] or 0)
@@ -2181,11 +2197,10 @@ def _check_stored_base_qty(ctx: _Context) -> list:
                 _grouped(stale[key], r["ref"], r["d"], stored, now)
 
     def counts_on(doc):
-        return (
-            "The PO Ledger's pending figures count"
-            if doc == "PO"
-            else "Items Stock counts"
-        )
+        return {
+            "PO": "The PO Ledger's pending figures count",
+            "Labor bill": "The Warehouse Pool counts",
+        }.get(doc, "Items Stock counts")
 
     out = []
     for (doc, area, name, size, unit, base, was, is_now, _then), g in stale.items():
@@ -2200,7 +2215,12 @@ def _check_stored_base_qty(ctx: _Context) -> list:
                 f"Saved as {_fmt(was)} {base} per {unit or 'unit'}; today's Units and Items "
                 f"Master make it {_fmt(is_now)}. {counts_on(doc)} the saved figure: "
                 f"{_fmt(g['stored'])} {base} where today's conversion gives {_fmt(g['now'])}. "
-                f"On: {_listed(refs)}.",
+                f"On: {_listed(refs)}."
+                + (
+                    " Open each bill and save it again to put the pool right."
+                    if doc == "Labor bill"
+                    else ""
+                ),
                 item=name,
                 size=size,
                 refs=refs,

@@ -2084,7 +2084,7 @@ App.Item = {
     return `
     <tr>
       <td><input type="text"   class="form-control item-vendor-name" list="vendorList" value="${escapeHtml(vendor.vendor || '')}" placeholder="e.g. Avon Cycles"${rate !== '' ? ' required' : ''}></td>
-      <td><input type="number" class="form-control item-vendor-rate" step="0.01"        value="${escapeHtml(rate)}" placeholder="0.00" min="0">${hint}</td>
+      <td><input type="number" class="form-control item-vendor-rate" step="any"         value="${escapeHtml(rate)}" placeholder="0.00" min="0">${hint}</td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>
     </tr>`;
   },

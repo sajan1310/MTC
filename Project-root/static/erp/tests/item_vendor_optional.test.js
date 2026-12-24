@@ -131,6 +131,14 @@ describe('the desktop item dialog', () => {
     expect(form().checkValidity()).toBe(true);
   });
 
+  test('a rate worked out per piece does not block saving', () => {
+    // Rs 100 a Dozen on a Labor bill is filed as 8.3333 a piece.
+    App.State.globalItems[0].vendors[0].rate = 8.3333;
+    App.Item.openEditModal('Spoke Nipple', '14G');
+    expect(form().checkValidity()).toBe(true);
+    expect(JSON.parse(App.Item.serializeForm().formData.vendors)[0]).toEqual({ vendor: 'Hero Parts', rate: 8.3333 });
+  });
+
   test('a new item\'s blank vendor row does not block saving either', () => {
     App.Item.openCreateModal();
     document.getElementById('formItemName').value = 'Brake Shoe';

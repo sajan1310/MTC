@@ -883,18 +883,19 @@ def save_bill(conn, cur, form_data):
         ) or default_po_number
         unit = str(item.get("unit") or "Pcs").strip() or "Pcs"
 
-        # An unconvertible unit must never block saving the bill. A Labor
-        # line never counts toward Items Stock; what it adds goes into the
-        # Warehouse Pool, which counts pieces (warehouse_service.
-        # pool_component_qty), so it converts as it always has. A Goods line
-        # may introduce its item -- see unit_info_for_purchase_line.
-        unit_info = (
-            items_service.lookup_item_unit_info(item_unit_map, name, size)
-            if bill_type == "LABOR"
-            else items_service.unit_info_for_purchase_line(
+        # An unconvertible unit must never block saving the bill. A Goods
+        # line may introduce its item -- see unit_info_for_purchase_line. A
+        # Labor line is in pieces, as the Warehouse Pool its goods go into is
+        # (items_service.pool_unit_info), unless it is one of the old ones
+        # that count toward Items Stock, which are in the item's Base Unit.
+        if bill_type != "LABOR":
+            unit_info = items_service.unit_info_for_purchase_line(
                 item_unit_map, name, size, unit
             )
-        )
+        elif labor_counts_toward_stock and not add_to_pool:
+            unit_info = items_service.lookup_item_unit_info(item_unit_map, name, size)
+        else:
+            unit_info = items_service.pool_unit_info(item_unit_map, units_map, name)
         try:
             base_qty = units_service.convert_qty_to_base_unit(
                 qty, unit, unit_info, units_map
@@ -944,13 +945,20 @@ def save_bill(conn, cur, form_data):
             ),
         )
 
+        filed_unit, filed_rate = (
+            items_service.labor_rate_as_filed(
+                item_unit_map, units_map, name, size, unit, price
+            )
+            if bill_type == "LABOR"
+            else (unit, price)
+        )
         extraction_items.append(
             {
                 "name": name,
                 "size": size,
                 "narration": narration,
-                "unit": unit,
-                "price": price,
+                "unit": filed_unit,
+                "price": filed_rate,
                 "baseRate": base_rate,
                 "poNumber": item_po_number,
             }

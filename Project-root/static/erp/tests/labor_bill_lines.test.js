@@ -28,6 +28,7 @@ function loadBill() {
     'global.toNumber = toNumber;',
     'global.todayIso = todayIso;',
     'global.formatItemsPreview = formatItemsPreview;',
+    'global.formatQty = formatQty;',
   ].join('\n'));
   // eslint-disable-next-line no-eval
   eval([
@@ -104,6 +105,33 @@ describe('a Labor Job bill on the desktop', () => {
 
     const offered = [...document.querySelectorAll('.b-process-select')].map(sel => [...sel.options].map(o => o.value));
     expect(offered).toEqual([['', 'P1'], ['', 'P1', 'P2']]);
+  });
+
+  // What the line adds to the Warehouse Pool, which counts pieces. An item
+  // that a first bill in Dozen had put on file in Dozen read "= 2 Dozen" for
+  // 24 pieces, and nothing for 5 Dozen.
+  test('a quantity in another unit says how many pieces it is', async () => {
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    App.State.globalUnits = [
+      { unitName: 'Pcs', family: 'Count', factorToBase: 1 }, { unitName: 'Dozen', family: 'Count', factorToBase: 12 },
+      { unitName: 'Kg', family: 'Weight', factorToBase: 1000 }
+    ];
+    App.State.globalItems = [{ name: 'Painted Frame', size: '', baseUnit: 'Dozen', weightPerBaseUnit: 6000 }];
+    await open(BILL([line({ qty: 5, unit: 'Dozen' }), line({ qty: 24 })]));
+    App.Bill.addRow();
+
+    const rows = [...document.querySelectorAll('#billItemsBody tr')];
+    const hints = () => rows.map(row => row.querySelector('.unit-conv-hint').textContent);
+    const type = (row, what, value) => {
+      const box = row.querySelector(what);
+      box.value = value;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    expect(hints()).toEqual(['= 60 Pcs', '', '']);
+    type(rows[1], '.item-unit', 'Kg');
+    type(rows[2], '.b-item-qty', '3');
+    type(rows[2], '.item-unit', 'Dozen');
+    expect(hints()).toEqual(['= 60 Pcs', '= 48 Pcs', '= 36 Pcs']);
   });
 
   test('a saved colour is on the line before the colour list has loaded', async () => {

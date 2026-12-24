@@ -198,6 +198,26 @@ def lookup_item_unit_info(unit_map: dict, name: str, size: str) -> dict:
     }
 
 
+def pool_unit_info(unit_map: dict, units_map: dict, name: str) -> dict:
+    """What a quantity of a Warehouse Pool item converts by: always to
+    pieces. A lot, a count and a write-off are pieces with no unit at all, so
+    the Base Unit its name may have in Items Master is not the pool's. With
+    "Painted Frame" on file in Dozen, 24 frames billed came in as 2 and a lot
+    that used 36 took off 3. Only the item's weight is read from there, as
+    the weight of one piece."""
+    info = lookup_item_unit_info(unit_map, name, "")
+    pieces = {"baseUnit": "Pcs", "purchaseUnit": "Pcs", "weightPerBaseUnit": 0}
+    if not info["weightPerBaseUnit"]:
+        return pieces
+    try:
+        per_base = units_service.convert_qty_to_base_unit(
+            1, info["baseUnit"], pieces, units_map
+        )
+    except ValueError:  # An item kept by weight: a piece of it has none.
+        return pieces
+    return {**pieces, "weightPerBaseUnit": info["weightPerBaseUnit"] / per_base}
+
+
 def unit_info_for_purchase_line(
     unit_map: dict, name: str, size: str, unit: str
 ) -> dict:
@@ -399,12 +419,15 @@ _ITEM_IN_USE = (
 )
 
 
-def _get_item_keys_with_entries(cur, keys: set) -> set:
+def _get_item_keys_with_entries(cur, keys: set, in_base_unit_only: bool = False) -> set:
     """Which of `keys` ("nameLower|sizeLower") a live document or stock figure
     stands on: a bill, PO, return, issue, ITEM wastage or ITEM lot component,
     a stock adjustment, or opening stock. POOL rows name a Warehouse Pool
     bucket, not an item. Every one of these is a quantity in the item's Base
     Unit or a reason its row must stay on the Stock page.
+
+    `in_base_unit_only` leaves out the one that is not such a quantity: a
+    Labor line outside Items Stock, which is in pieces (pool_unit_info).
     """
     if not keys:
         return set()
@@ -414,6 +437,7 @@ def _get_item_keys_with_entries(cur, keys: set) -> set:
             SELECT l.item_name, l.size FROM erp.bill_lines l
               JOIN erp.bill_headers h ON h.id = l.header_id
              WHERE h.deleted_at IS NULL
+               AND NOT (%s AND l.bill_type = 'LABOR' AND NOT l.affects_stock)
             UNION ALL
             SELECT l.item_name, l.size FROM erp.po_lines l
               JOIN erp.po_headers h ON h.id = l.header_id
@@ -448,7 +472,7 @@ def _get_item_keys_with_entries(cur, keys: set) -> set:
           FROM entry
          WHERE lower(btrim(item_name)) || '|' || lower(btrim(COALESCE(size, ''))) = ANY(%s)
         """,
-        (sorted(keys),),
+        (in_base_unit_only, sorted(keys)),
     )
     return {row["key"] for row in cur.fetchall()}
 
@@ -464,7 +488,9 @@ def _refuse_base_unit_change(
     current = str(cur.fetchone()["base_unit"] or "").strip() or "Pcs"
     if current.lower() == base_unit.lower():
         return
-    if _get_item_keys_with_entries(cur, {f"{name.lower()}|{size.lower()}"}):
+    if _get_item_keys_with_entries(
+        cur, {f"{name.lower()}|{size.lower()}"}, in_base_unit_only=True
+    ):
         raise ValueError(
             f'"{name}" already has stock or entries in {current}, so its Base Unit '
             f"can't change to {base_unit}: saved quantities would stay in {current}, "
@@ -1635,6 +1661,24 @@ def _auto_extract_item(
                 "UPDATE erp.item_vendors SET rate = %s WHERE id = %s",
                 (rate, vendor_row["id"]),
             )
+
+
+def labor_rate_as_filed(
+    unit_map: dict, units_map: dict, name: str, size: str, unit: str, price: float
+) -> tuple[str, float]:
+    """The unit and rate _auto_extract_item is to file a Labor line under:
+    the unit the item already has, or Pcs for a new one, and the line's price
+    in it. A job worker charging by the dozen says nothing about the unit our
+    goods are kept in; filed as billed, it made Dozen the item's Base Unit."""
+    info = lookup_item_unit_info(unit_map, name, size)
+    filed_in = info["purchaseUnit"]
+    try:
+        rate = units_service.convert_rate_to_base_unit(
+            price, unit, info, units_map
+        ) * units_service.convert_qty_to_base_unit(1, filed_in, info, units_map)
+    except ValueError:
+        return filed_in, price
+    return filed_in, round(rate, 4)
 
 
 # ─────────────────────────────────────────────────────────────────────────

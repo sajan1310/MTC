@@ -7776,9 +7776,9 @@ App.Production = {
   },
 
   // A line's quantity in the unit its source counts in: the item's Base
-  // Unit, by the save's own rule (App.Utils.baseUnitsPer). A Pool line
-  // converts against its name alone, as warehouse_service.pool_component_qty
-  // does, and a unit that can't be converted is taken as entered, as there.
+  // Unit, by the save's own rule (App.Utils.baseUnitsPer), or pieces for a
+  // Pool line, as warehouse_service.pool_component_qty has it. A unit that
+  // can't be converted is taken as entered, as there.
   _qtyInStockUnit(line) {
     const qty = toNumber(line.qty);
     const unit = String(line.unit || '').trim();
@@ -7787,7 +7787,7 @@ App.Production = {
     const item = typeof App.Utils.findItemRecord === 'function'
       ? App.Utils.findItemRecord(line.itemName, isPool ? '' : line.size)
       : null;
-    const per = App.Utils.baseUnitsPer(unit, item);
+    const per = App.Utils.baseUnitsPer(unit, isPool ? App.Utils.poolUnitItem(item) : item);
     return (per === null || !Number.isFinite(per)) ? qty : qty * per;
   },
 

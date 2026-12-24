@@ -1481,11 +1481,16 @@ def save_production(conn, cur, form_data):
         if not unit_maps:
             unit_maps["items"] = items_service.get_item_unit_info_map(cur)
             unit_maps["units"] = units_service.get_units_map(cur)
-        # A pool bucket has no size -- the lookup warehouse_service.
-        # pool_component_qty converts a POOL row's quantity by.
-        size = "" if component["sourceType"] == "POOL" else component["size"]
-        info = items_service.lookup_item_unit_info(
-            unit_maps["items"], component["itemName"], size
+        # A POOL row's quantity as warehouse_service.pool_component_qty
+        # converts it.
+        info = (
+            items_service.pool_unit_info(
+                unit_maps["items"], unit_maps["units"], component["itemName"]
+            )
+            if component["sourceType"] == "POOL"
+            else items_service.lookup_item_unit_info(
+                unit_maps["items"], component["itemName"], component["size"]
+            )
         )
         unit = str(component.get("unit") or "").strip() or info["baseUnit"]
         return (
@@ -2384,7 +2389,9 @@ def refresh_production_components_from_items_master(conn, cur):
     and a POOL row whose name happens to be a real Items Master item is the
     same physical item, which is how the display layer resolves it too
     (contrast backfill_production_consumed_item_refs, which must skip POOL
-    rows because it rewrites item IDENTITY, not metadata).
+    rows because it rewrites item IDENTITY, not metadata). Its unit is the
+    exception: a blank one there is pieces (items_service.pool_unit_info),
+    whatever Base Unit that item has.
 
     Idempotent and safe to re-run: a component already fully in sync is
     left untouched, and a row is only written when something in it actually
@@ -2436,16 +2443,13 @@ def refresh_production_components_from_items_master(conn, cur):
                 comp["narration"] = master["narration"]
                 fields_changed += 1
             stored_unit = str(comp.get("unit") or "").strip()
-            if (
-                has_unit
-                and "unit" in comp
-                and master["baseUnit"]
-                and stored_unit != master["baseUnit"]
-            ):
-                if stored_unit and stored_unit.lower() != master["baseUnit"].lower():
+            is_pool = str(comp.get("sourceType") or "").strip().upper() == "POOL"
+            own_unit = "Pcs" if is_pool else master["baseUnit"]
+            if has_unit and "unit" in comp and own_unit and stored_unit != own_unit:
+                if stored_unit and stored_unit.lower() != own_unit.lower():
                     kept_units += 1
                 else:
-                    comp["unit"] = master["baseUnit"]
+                    comp["unit"] = own_unit
                     fields_changed += 1
         return (components if fields_changed else None), fields_changed
 

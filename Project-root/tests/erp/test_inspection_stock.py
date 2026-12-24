@@ -202,6 +202,21 @@ def test_the_need_is_converted_to_the_unit_stock_counts_in(erp_app, erp_client):
     assert _items(erp_client, not_enough)[0]["stock"]["short"] is True
 
 
+def test_a_pool_row_is_judged_in_pieces_whatever_its_base_unit(erp_app, erp_client):
+    _seat, _rim, frame = _names()
+    dozen = f"Dozen-{uuid.uuid4().hex[:6]}"
+    unit = {"unitName": dozen, "family": "Count", "factorToBase": 12}
+    _ok(_rpc(erp_client, "saveUnit", [unit], mutation=True))
+    _item(erp_app, erp_client, frame, base_unit=dozen)
+    _bucket(erp_app, frame, "", 24)
+    not_enough = _lot(erp_app, [_component(frame, 36, source="POOL", unit="Pcs")])
+    enough = _lot(erp_app, [_component(frame, 2, source="POOL", unit=dozen)])
+
+    short = _items(erp_client, not_enough)[0]["stock"]
+    assert (short["qty"], short["unit"], short["short"]) == (24, "Pcs", True)
+    assert _items(erp_client, enough)[0]["stock"]["short"] is False
+
+
 def test_a_completed_lot_is_not_judged(erp_app, erp_client):
     """Its own use is already out of Current Stock, so comparing would
     count it twice."""

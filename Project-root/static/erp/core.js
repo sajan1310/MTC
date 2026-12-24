@@ -1820,6 +1820,15 @@ const App = {
       return null;
     },
 
+    // What a quantity of a Warehouse Pool item converts by: always to pieces,
+    // whatever Base Unit its name has in Items Master, `item`. Mirrors
+    // items_service.pool_unit_info.
+    poolUnitItem(item) {
+      const weight = Number(item && item.weightPerBaseUnit) || 0;
+      const perBase = weight && App.Utils.baseUnitsPer(item.baseUnit || 'Pcs', { baseUnit: 'Pcs' });
+      return { baseUnit: 'Pcs', weightPerBaseUnit: perBase ? weight / perBase : 0 };
+    },
+
     // A suggested rate brought into the unit a line is in. `source` is
     // { rate, unit, perBase }: a figure as quoted, the unit it was quoted
     // in, and its rate per Base Unit (ratePerBaseUnit, from the server).
@@ -1877,14 +1886,14 @@ const App = {
 
     // Keeps a row's "= N Pcs" line (data-role="unit-conv-hint", under its
     // quantity) in step with its item, quantity and unit.
-    refreshUnitHint(row, nameSelector, sizeSelector, qtySelector) {
+    refreshUnitHint(row, nameSelector, sizeSelector, qtySelector, unitItem = App.Utils.findItemRecord) {
       if (!row) return;
       const qtyInput = row.querySelector(qtySelector);
       if (!qtyInput) return;
       const name = row.querySelector(nameSelector)?.value?.trim() || '';
       const size = row.querySelector(sizeSelector)?.value?.trim() || '';
       const unit = row.querySelector('.item-unit')?.value?.trim() || '';
-      const text = name ? App.Utils.unitHintText(App.Utils.findItemRecord(name, size), qtyInput.value, unit) : '';
+      const text = App.Utils.unitHintText(unitItem(name, size), qtyInput.value, unit);
       let hint = row.querySelector('[data-role="unit-conv-hint"]');
       if (!hint) {
         if (!text) return;
