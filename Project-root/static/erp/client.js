@@ -801,7 +801,7 @@ App.Client = {
     document.getElementById('orderRemarks').value = order.orderRemarks || '';
 
     this.populateClientSelect(document.getElementById('orderClientSelect'));
-    document.getElementById('orderClientSelect').value = order.clientName;
+    App.Utils.setSavedChoice(document.getElementById('orderClientSelect'), order.clientName);
 
     const tbody = document.getElementById('orderLinesBody');
     if (tbody) tbody.innerHTML = '';

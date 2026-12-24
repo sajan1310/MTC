@@ -451,6 +451,9 @@ def _normalize_lines(raw_lines) -> list:
     missing a product or with qty <= 0 is silently dropped (matches the
     reference's own line-cleaning in saveDispatch), not errored -- only a
     save with ZERO valid lines left after cleaning is rejected.
+
+    A product sent without its name is a real line: see
+    _keep_what_was_not_sent.
     """
     if isinstance(raw_lines, str):
         try:
@@ -468,7 +471,7 @@ def _normalize_lines(raw_lines) -> list:
         line = line or {}
         product_id = str(line.get("productId") or "").strip()
         product_name = str(line.get("productName") or "").strip()
-        if not product_id or not product_name:
+        if not product_id:
             continue
         qty = _validate_number(line.get("qty"), 0.001, 10000000)
         if qty <= 0:
@@ -479,7 +482,7 @@ def _normalize_lines(raw_lines) -> list:
                 "productName": product_name,
                 "qty": qty,
                 # None when none was sent: the phone's form has no rate box.
-                # See _keep_saved_rates.
+                # See _keep_what_was_not_sent.
                 "rate": _validate_number(line["rate"], 0, 10000000)
                 if "rate" in line
                 else None,
@@ -493,13 +496,19 @@ def _normalize_lines(raw_lines) -> list:
     return normalized
 
 
-def _keep_saved_rates(lines: list, saved_rows: list) -> None:
-    """Gives each line sent without a rate the one its product was saved with.
+def _keep_what_was_not_sent(cur, lines: list, saved_rows: list) -> None:
+    """Gives each line sent without a rate, or without its product's name, the
+    one it was saved with.
 
     The phone's form has no rate box, and a rate that wasn't sent used to be
     read as 0: a GR number corrected on the phone turned 12 x 4,321.75 into
     12 x 0. A product that isn't on the saved bill has no rate to keep, so 0,
     as on a new bill.
+
+    The desktop form takes the name from the Ready to Dispatch list, which
+    leaves out a product whose stage is no longer a last one. A line without
+    a name used to be dropped: a remark corrected on a dispatch of two
+    products saved it with one, and said it was updated.
     """
 
     def product(row) -> str:
@@ -511,11 +520,19 @@ def _keep_saved_rates(lines: list, saved_rows: list) -> None:
         same_item=lambda line, row: product(line) == product(row),
         unchanged=lambda line, row: abs(line["qty"] - float(row["qty"])) < 0.0001,
     )
-    any_rate = {product(row): float(row["rate"] or 0) for row in saved_rows}
+    any_row = {product(row): row for row in saved_rows}
+    names = (
+        {}
+        if all(line["productName"] for line in lines)
+        else _get_bom_product_name_map(cur)
+    )
     for line, row in zip(lines, was):
+        row = row or any_row.get(product(line)) or {}
         if line["rate"] is None:
-            line["rate"] = (
-                float(row["rate"] or 0) if row else any_rate.get(product(line), 0.0)
+            line["rate"] = float(row.get("rate") or 0)
+        if not line["productName"]:
+            line["productName"] = (
+                row.get("product_name") or names.get(product(line)) or line["productId"]
             )
 
 
@@ -943,7 +960,7 @@ def save_dispatch(conn, cur, form_data):
 
         # Newest line first, the order getDispatchData gives them in.
         cur.execute(
-            f"SELECT product_id, qty, rate FROM {lines_table} "
+            f"SELECT product_id, product_name, qty, rate FROM {lines_table} "
             "WHERE header_id = %s ORDER BY id DESC",
             (header_id,),
         )
@@ -958,7 +975,7 @@ def save_dispatch(conn, cur, form_data):
     else:
         cur.execute("SELECT nextval('erp.dispatch_number_seq') AS n")
         dispatch_number = f"DSP-{cur.fetchone()['n']}"
-    _keep_saved_rates(lines, saved_rows)
+    _keep_what_was_not_sent(cur, lines, saved_rows)
 
     # Guard #1: Ready-to-Dispatch availability, cumulative across this
     # bill's own lines -- two lines of the same product both draw down the

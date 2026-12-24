@@ -993,7 +993,7 @@ App.Production = {
 
     const $select = window.jQuery(selectEl);
     if ($select.data('select2')) $select.select2('destroy');
-    selectEl.innerHTML = '';
+    selectEl.innerHTML = '<option value=""></option>';
 
     const $parentModal = $select.closest('.modal');
     $select.select2({
@@ -2307,8 +2307,14 @@ App.Production = {
       this.handleProductChange('');
     }
 
+    // Before the new process is read, not after: Save pressed in between
+    // would store the last process's materials under this one.
+    this.clearComponentsTable();
+    this.clearColorMatrix();
     const colors = await this.populateColorChecklist(processId, seq);
     if (seq !== this._compLoadSeq) return;
+    if (this._colorLoadError)
+      App.Utils.showToast(`Could not load this process's colors: ${this._colorLoadError} Choose the process again before you save.`, true);
 
     const addColorsBtn = document.getElementById('productionAddColorsBtn');
     const revertColorsBtn = document.getElementById('productionRevertColorsBtn');
@@ -2318,8 +2324,6 @@ App.Production = {
       if (seq !== this._compLoadSeq) return;
       if (addColorsBtn) addColorsBtn.style.display = processId ? '' : 'none';
     } else {
-      this.clearComponentsTable();
-      this.clearColorMatrix();
       await this.populateCommonComponentsFromProcess(processId, seq);
       if (seq !== this._compLoadSeq) return;
       if (addColorsBtn) addColorsBtn.style.display = 'none';
@@ -2360,7 +2364,9 @@ App.Production = {
   // Populates the interactive Colors-to-Produce checklist with this
   // process's configured color sub-groups. Shows the checklist + Per-
   // Color matrix (hiding the single Qty field) only when at least one
-  // color exists. Returns the list of colors.
+  // color exists. Returns the list of colors. _colorLoadError says why, when
+  // the colors or their groups could not be read: an empty list then means
+  // "not known", not "none".
   async populateColorChecklist(processId, seq) {
     const wrapper = document.getElementById('productionColorWrapper');
     const checklistEl = document.getElementById('productionColorChecklist');
@@ -2378,15 +2384,18 @@ App.Production = {
     this.refreshAllocationGrid();
 
     let colors = [];
+    let failed = '';
     if (processId) {
       try {
         const res = await Api.call('getProcessColorGroups', processId);
-        colors = res.success ? (res.data || []) : [];
+        if (!res.success) throw new Error(res.message);
+        colors = res.data || [];
       } catch (err) {
-        colors = [];
+        failed = err?.message || 'please try again.';
       }
     }
     if (seq !== undefined && seq !== this._compLoadSeq) return colors;
+    this._colorLoadError = failed;
 
     if (colors.length === 0) {
       wrapper.style.display = 'none';
@@ -3276,6 +3285,7 @@ App.Production = {
     try {
       const axesRes = await Api.call('getProcessColorAxes', processId);
       if (seq !== undefined && seq !== this._compLoadSeq) return;
+      if (!axesRes.success) this._colorLoadError = axesRes.message || 'please try again.';
       axes = (axesRes.success && axesRes.data && Array.isArray(axesRes.data.axes)) ? axesRes.data.axes : [];
       this._independentAxisKeys = new Set(
         ((axesRes.success && axesRes.data && axesRes.data.independentAxisKeys) || [])
@@ -3317,6 +3327,7 @@ App.Production = {
       }
     } catch (err) {
       if (seq !== undefined && seq !== this._compLoadSeq) return;
+      this._colorLoadError = err?.message || 'please try again.';
     }
 
     let comps = [];
@@ -8048,7 +8059,9 @@ App.Production = {
 
     const $select = window.jQuery(selectEl);
     if ($select.data('select2')) $select.select2('destroy');
-    selectEl.innerHTML = '';
+    // The blank choice comes first: without one the browser picks the first
+    // contractor in the list, and a form left alone saves that one.
+    selectEl.innerHTML = '<option value=""></option>';
 
     if (currentValue) selectEl.add(new Option(App.Utils.formatNameCase(currentValue), currentValue, true, true));
 
@@ -8089,11 +8102,13 @@ App.Production = {
   // whichever service types/charges THIS contractor's own rate card
   // lists -- every contractor can offer a different set, so this refetches
   // on every contractor change rather than showing one shared list.
-  // preselectServiceType restores a previously-saved choice on edit.
-  async refreshExtraChargeOptions(contractorName, preselectServiceType) {
+  // preselectServiceType/preselectAmount restore a saved lot's own choice
+  // on edit.
+  async refreshExtraChargeOptions(contractorName, preselectServiceType, preselectAmount) {
     const wrapper = document.getElementById('productionExtraChargeWrapper');
     const optionsEl = document.getElementById('productionExtraChargeOptions');
     if (!wrapper || !optionsEl) return;
+    const seq = this._extraChargeSeq = (this._extraChargeSeq || 0) + 1;
 
     if (!contractorName) {
       wrapper.style.display = 'none';
@@ -8108,6 +8123,16 @@ App.Production = {
     } catch (err) {
       charges = [];
     }
+    // Another lot was opened, or another contractor picked, in the meantime.
+    if (seq !== this._extraChargeSeq) return;
+
+    // The charge a lot was saved with stays on offer, at its own amount,
+    // when the contractor's list no longer has it (renamed or removed since)
+    // or didn't load. Left out, "None" is ticked in its place, and the next
+    // save takes the charge off what the contractor is owed.
+    const preselect = String(preselectServiceType || '').trim();
+    if (preselect && !charges.some(c => App.Utils.sameText(c.serviceType, preselect)))
+      charges = [...charges, { serviceType: preselect, chargeAmount: preselectAmount }];
 
     if (!charges.length) {
       wrapper.style.display = 'none';
@@ -8115,11 +8140,8 @@ App.Production = {
       return;
     }
 
-    const preselect = String(preselectServiceType || '').trim();
-    const preselectMatches = preselect && charges.some(c => App.Utils.sameText(c.serviceType, preselect));
-
     let html = `<div class="form-check form-check-inline">
-      <input class="form-check-input" type="radio" name="extraChargeType" id="prodExtraChargeNone" value="" data-charge-amount="0" ${!preselectMatches ? 'checked' : ''} onchange="App.Production.refreshPayableHint()">
+      <input class="form-check-input" type="radio" name="extraChargeType" id="prodExtraChargeNone" value="" data-charge-amount="0" ${!preselect ? 'checked' : ''} onchange="App.Production.refreshPayableHint()">
       <label class="form-check-label" for="prodExtraChargeNone">None</label>
     </div>`;
     charges.forEach((c, i) => {
@@ -8368,6 +8390,14 @@ App.Production = {
 
     let colors = await this.populateColorChecklist(p.processId, seq);
     if (seq !== this._compLoadSeq) return;
+    if (this._colorLoadError) {
+      // Not opened: without its process's color groups the lot's own colors
+      // come back as ones added by hand, in no group, and Update would
+      // store them so.
+      App.Utils.showToast(`Could not load this lot: ${this._colorLoadError}`, true);
+      safeModalHide('editProductionModal');
+      return;
+    }
 
     const addColorsBtn = document.getElementById('productionAddColorsBtn');
     if (addColorsBtn) addColorsBtn.style.display = 'none';
@@ -8511,7 +8541,7 @@ App.Production = {
     // reopened lot showed a blank Payable until the operator happened to
     // touch the contractor or a quantity. Runs last, once the checklist
     // and component tables have settled, so it reads this lot's real total.
-    await this.refreshExtraChargeOptions(p.assignedTo, p.extraChargeType);
+    await this.refreshExtraChargeOptions(p.assignedTo, p.extraChargeType, p.extraChargeAmount);
     this.refreshPayableHint();
 
     await App.LotRef?.load(p.processId, p.rowIdx);

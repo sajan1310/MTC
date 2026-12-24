@@ -658,7 +658,7 @@ App.Bill = {
     // includes vendors.html ahead of this partial, and the Vendor form has
     // its own name="remarks". Unscoped, this filled that one instead -- the
     // bill's Ledger Remarks opened blank, and saving the edit wiped them.
-    const remarksInput = document.querySelector('#billForm input[name="remarks"]');
+    const remarksInput = document.querySelector('#billForm [name="remarks"]');
     if (remarksInput) remarksInput.value = bill.remarks || '';
 
     const issuingPartyInput = document.querySelector('#billForm input[name="issuingParty"]');

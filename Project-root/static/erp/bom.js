@@ -1278,7 +1278,9 @@ App.BOM = {
 
     const $select = window.jQuery(selectEl);
     if ($select.data('select2')) $select.select2('destroy');
-    selectEl.innerHTML = '';
+    // The blank choice comes first: without one the browser picks the first
+    // contractor in the list, and a form left alone saves that one.
+    selectEl.innerHTML = '<option value=""></option>';
     if (currentValue) selectEl.add(new Option(App.Utils.formatNameCase(currentValue), currentValue, true, true));
 
     const $parentModal = $select.closest('.modal');

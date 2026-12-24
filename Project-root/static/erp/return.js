@@ -475,7 +475,7 @@ App.Return = {
     const billNumberInput = document.getElementById('returnBillNumber');
     if (billNumberInput) billNumberInput.value = ret.billNumber || '';
 
-    const remarksInput = document.querySelector('#returnForm input[name="remarks"]');
+    const remarksInput = document.querySelector('#returnForm [name="remarks"]');
     if (remarksInput) remarksInput.value = ret.remarks || '';
 
     const tbody = document.getElementById('returnItemsBody');

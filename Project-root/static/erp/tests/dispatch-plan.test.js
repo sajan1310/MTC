@@ -328,7 +328,7 @@ describe('App.DispatchPlan', () => {
 
     expect(App.Dispatch.openPrefilledDispatchModal).toHaveBeenCalledWith(
       'Acme',
-      [{ productId: 'P1', qty: 3, rate: undefined }],
+      [{ productId: 'P1', productName: 'Widget', qty: 3, rate: undefined }],
       [1],
       '',
       '',
@@ -345,7 +345,7 @@ describe('App.DispatchPlan', () => {
 
     expect(App.Dispatch.openPrefilledDispatchModal).toHaveBeenCalledWith(
       'Acme',
-      [{ productId: 'P1', qty: 3, rate: 12.5 }],
+      [{ productId: 'P1', productName: 'Widget', qty: 3, rate: 12.5 }],
       [1],
       'Truck #7',
       'Handle with care',

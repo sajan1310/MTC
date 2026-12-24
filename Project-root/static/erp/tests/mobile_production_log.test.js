@@ -723,6 +723,23 @@ describe('reusing the sheet', () => {
     expect($('#lot-process-field').disabled).toBe(false);
   });
 
+  // The process picked first was still behind the blank form, and Save
+  // logged its colours and materials as a lot of the second.
+  test('nothing of the process picked first is saved under one that did not load', async () => {
+    await enterRedLot(20);
+    const answered = MApp.Api.call;
+    MApp.Api.call = jest.fn(async (method, ...args) => (args[0] === 'PRC-CUT'
+      ? { success: false, message: 'Something went wrong on our end.' } : answered(method, ...args)));
+    picks.push('Tube Cutting');
+    await tap($('#lot-process-field'));
+    await flush();
+    expect($('#mapp-toast-stack').textContent).toContain('Could not load this process: Something went wrong on our end.');
+    expect($('#lot-materials-section').textContent).toBe('');
+    await MApp.Production.saveLot();
+    expect(mutate).not.toHaveBeenCalled();
+    expect($('#mapp-toast-stack').textContent).toContain('Choose a process first.');
+  });
+
   // load() runs after every save. Offline its process read fails, and it
   // used to answer that by emptying the process list -- so the cleared
   // sheet's process picker came back holding nothing at all.
@@ -793,6 +810,23 @@ describe('editing', () => {
     expect(form.outputItemName).toBe('Painted Frame Kalpi 20 inch REWORK');
     // Primer was recorded at 4 where the recipe says 3.75: kept.
     expect(JSON.parse(form.componentsConsumed).map(l => [l.itemName, l.qty])).toEqual([['Primer', 4], ['Frame---Red', 20], ['Frame---Blue', 10]]);
+  });
+
+  // Opened without them, the lot's own colours came back as ones added by
+  // hand, in no group, and Save stored them so.
+  test.each(['getProcessColorGroups', 'getProcessColorAxes', 'getProcessComponentsData'].flatMap(method => [
+    [method, 'answers with an error', async () => ({ success: false, message: 'Something went wrong on our end.' })],
+    [method, 'gets no answer', async () => { throw new Error('Network request failed.'); }]
+  ]))('does not open while %s %s', async (method, why, fail) => {
+    await MApp.Production.load();
+    const answered = MApp.Api.call;
+    MApp.Api.call = jest.fn(async (m, ...args) => (m === method ? fail() : answered(m, ...args)));
+    await MApp.Production.openEditSheet(LOTS[0]);
+    await flush();
+    expect($('#sheet-log-lot').classList.contains('open')).toBe(false);
+    expect($('#mapp-toast-stack').textContent).toContain('Could not load this lot: ');
+    await MApp.Production.saveLot();
+    expect(mutate).not.toHaveBeenCalled();
   });
 
   test('a changed quantity moves the recipe lines, not the hand-entered one', async () => {

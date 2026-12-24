@@ -4,8 +4,8 @@
  * App.Bill.openEditModal filled the form with page-wide
  * document.querySelector('input[name="..."]') lookups. index.html includes
  * vendors.html ahead of bill_ledger.html, and the Vendor form has its own
- * <input name="remarks"> (Global Remarks), so a bill's remarks went into
- * that hidden input instead. Every bill opened with a blank Ledger Remarks,
+ * name="remarks" box (Global Remarks), so a bill's remarks went into
+ * that hidden box instead. Every bill opened with a blank Ledger Remarks,
  * and saving the edit -- which serialises #billForm alone -- sent
  * remarks: '' and wiped them on the server.
  *
@@ -67,7 +67,7 @@ const BILL = {
   ],
 };
 
-const billRemarks = () => document.querySelector('#billForm input[name="remarks"]');
+const billRemarks = () => document.querySelector('#billForm [name="remarks"]');
 const vendorRemarks = () => document.getElementById('vFormRemarks');
 
 describe('editing a bill', () => {
@@ -82,7 +82,7 @@ describe('editing a bill', () => {
   test('the page has a name="remarks" input ahead of the bill form\'s', () => {
     // Guards the fixture: if this stops holding, the tests below pass
     // without exercising the collision they exist for.
-    expect(document.querySelector('input[name="remarks"]')).toBe(vendorRemarks());
+    expect(document.querySelector('[name="remarks"]')).toBe(vendorRemarks());
   });
 
   test('opens with the bill\'s own remarks in Ledger Remarks', async () => {

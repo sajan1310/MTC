@@ -236,7 +236,7 @@ App.DispatchPlan = {
     // renders undefined/null as a blank, optional field (matching the real
     // bill's own placeholder="optional"); an explicit 0 would render as a
     // literal "0" in every line the operator never bothered pricing.
-    const modalLines = lines.map(l => ({ productId: l.productId, qty: l.qty, rate: l.rate || undefined }));
+    const modalLines = lines.map(l => ({ productId: l.productId, productName: l.productName, qty: l.qty, rate: l.rate || undefined }));
     const transport = lines[0].transport || '';
     // The real bill has ONE Remarks field (header-level); the plan has one
     // PER LINE. A single line's remarks carries over as-is; more than one

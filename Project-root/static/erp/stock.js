@@ -656,7 +656,7 @@ App.ProcessType = {
     const current = el.value;
     el.innerHTML = '<option value="">General (none)</option>' +
       App.State.globalProcessTypes.map(t => `<option value="${escapeHtml(t.name)}">${escapeHtml(t.name)}</option>`).join('');
-    el.value = current;
+    App.Utils.setSavedChoice(el, current, current);
     if (window.jQuery?.fn?.select2) {
       const $el = window.jQuery(el);
       if ($el.data('select2')) $el.select2('destroy');

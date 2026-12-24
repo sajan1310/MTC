@@ -7730,6 +7730,11 @@ MApp.Production = {
       ]);
       if (mySeq !== this._procSelectSeq) return;
       const ok = r => !!(r && r.success);
+      // Without the process's own colours, colour groups and recipe the form
+      // would show less than the lot has: a saved lot's colours come back as
+      // ones added by hand, in no group, and Save would store them so.
+      const refused = [groupsRes, axesRes, compRes].find(r => !ok(r));
+      if (refused) throw new Error(refused.message || 'please try again.');
 
       if (process.isFinalStage && this.bomProducts === null) {
         const bomRes = await MApp.Api.call('getBOMProductionData');
@@ -7740,18 +7745,16 @@ MApp.Production = {
       const ctx = {
         process,
         outputItemName: this.outputItemName || process.outputItemName || '',
-        colors: ok(groupsRes) ? (groupsRes.data || []) : [],
-        axesData: ok(axesRes) ? (axesRes.data || {}) : {},
-        recipe: ok(compRes) ? (compRes.data || []) : [],
+        colors: groupsRes.data || [],
+        axesData: axesRes.data || {},
+        recipe: compRes.data || [],
         poolRows: ok(poolRes) ? (poolRes.data || []) : [],
         stock: ok(stockRes) ? (stockRes.data || []) : [],
         items: this.items,
         colorMaster: this.colorMaster
       };
-      // Only a process whose own three reads all came back is kept for the
-      // offline rebuild below: rebuilt from a half load, it would come back
-      // missing its colours or its recipe.
-      if (ok(groupsRes) && ok(axesRes) && ok(compRes)) this._rememberProcessCtx(processId, ctx);
+      // Kept for the offline rebuild below.
+      this._rememberProcessCtx(processId, ctx);
       this.model = MApp.LotModel.using(ctx);
       if (opts.lot) this.model.restore(opts.lot);
       this._applyProcessVisibility();
@@ -7773,8 +7776,12 @@ MApp.Production = {
         MApp.Toast.show(`You're offline — ${process.processName} as loaded ${MApp.Util.relativeTime(kept.loadedAt)}. Stock and pool figures are from then.`);
         return;
       }
+      if (opts.lot) throw err; // openEditSheet says so, and closes the sheet
       MApp.Toast.error('Could not load this process: ' + (err.message || ''));
-      if (qtySection) qtySection.innerHTML = '';
+      // What was entered for the process picked before this one goes too:
+      // Save would store its colours and materials under this one.
+      this.model = null;
+      this._renderLotSections();
     } finally {
       if (mySeq === this._procSelectSeq) this._setCascadeBusy(false);
     }

@@ -156,6 +156,16 @@ document.addEventListener('keydown', (e) => {
   App.Nav.go(modalEl.id, delta);
 });
 
+// The Remarks boxes that show one line are <textarea>s, because the phone's
+// take several and a one-line <input> joins those into one: opening such a
+// record and saving it would change its text. Enter still saves the form
+// there, as in any one-line box; Shift+Enter starts a new line.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || !e.target.matches?.('textarea[data-one-line]')) return;
+  e.preventDefault();
+  Array.from(e.target.form?.elements || []).find(el => el.type === 'submit')?.click();
+});
+
 // Two things Select2 4.1 gets wrong on jQuery 3.6, in every dropdown in the
 // app, so they are put right here once rather than at each of its 29 setups.
 //
@@ -1512,6 +1522,22 @@ const App = {
         form.append(field);
       }
       field.value = record?.version || '';
+    },
+
+    // Shows a saved record's own value in a <select>, adding it to the list
+    // when it isn't there: the list may not have loaded, the entry may have
+    // been deleted since, or it never was on it (the phone lets a dispatch
+    // take any client name). Assigned without an option the box just goes
+    // blank, and the next Save stores the blank over the record.
+    setSavedChoice(selectEl, value, label) {
+      if (!selectEl) return;
+      const saved = String(value || '').trim();
+      const options = Array.from(selectEl.options);
+      const known = options.find(o => o.value === saved) || options.find(o => this.sameText(o.value, saved));
+      if (!known && saved) selectEl.add(new Option(label || this.formatNameCase(saved), saved));
+      selectEl.value = known ? known.value : saved;
+      if (window.jQuery?.fn?.select2 && window.jQuery(selectEl).data('select2'))
+        window.jQuery(selectEl).trigger('change.select2');
     },
 
     confirmAction(message, callback) {

@@ -262,7 +262,7 @@
             <div class="col-md-4"><label class="form-label fw-bold">Return / Debit Note Number</label><input type="text" name="returnNumber" class="form-control" maxlength="50"></div>
             <div class="col-md-4"><label class="form-label fw-bold">Return Date *</label><input type="date" name="returnDate" id="returnDateInput" class="form-control" required></div>
             <div class="col-md-4"><label class="form-label">Original Bill # (optional)</label><input type="text" name="billNumber" id="returnBillNumber" class="form-control" placeholder="e.g. INV-998" maxlength="50"></div>
-            <div class="col-md-8"><label class="form-label">Ledger Remarks</label><input type="text" name="remarks" class="form-control" placeholder="Optional notes for this return..." maxlength="500"></div>
+            <div class="col-md-8"><label class="form-label">Ledger Remarks</label><textarea name="remarks" class="form-control" placeholder="Optional notes for this return..." maxlength="500" data-one-line rows="1"></textarea></div>
           </div>
 
           <h6 class="text-secondary border-bottom pb-1 fw-bold">Items Returned</h6>
@@ -321,7 +321,7 @@
             </div>
             <div class="col-md-4">
               <label class="form-label">Remarks <span class="text-muted fw-normal">(optional)</span></label>
-              <input type="text" name="remarks" class="form-control" placeholder="Optional notes for this wastage entry…" maxlength="500">
+              <textarea name="remarks" class="form-control" placeholder="Optional notes for this wastage entry…" maxlength="500" data-one-line rows="1"></textarea>
             </div>
           </div>
 

@@ -725,16 +725,20 @@ App.Dispatch = {
     if (!tbody) return;
     tbody.insertAdjacentHTML('beforeend', this.dispatchLineRowHtml(line));
     const row = tbody.lastElementChild;
-    this.populateDispatchLineProductSelect(row.querySelector('.dispatch-line-product'), line?.productId);
+    this.populateDispatchLineProductSelect(row.querySelector('.dispatch-line-product'), line?.productId, line?.productName);
     this.recalcDispatchLineAmount(row);
     this.refreshDispatchLineHints();
   },
 
   // Ready-to-Dispatch options for one line's product picker. `preselect` is
-  // kept selectable even if its readyQty is currently exhausted (e.g.
-  // reopening a saved line whose product has since sold out elsewhere), so
-  // editing a bill never silently drops a line's product choice.
-  populateDispatchLineProductSelect(select, preselect) {
+  // kept selectable even when the list doesn't hold it (its stage is no
+  // longer a last one, or the list hasn't loaded), with the name it was saved
+  // with: the server used to leave out a line that came without a name.
+  //
+  // Every variant of one product ("Cycle 24T / Red", "Cycle 24T / Blue") has
+  // the same productId, so only the saved name tells which one it was. The
+  // first of them must not stand in for it.
+  populateDispatchLineProductSelect(select, preselect, savedName) {
     if (!select) return;
     let html = '<option value="">Choose a Product...</option>';
     (App.State.globalReadyToDispatch || []).forEach(r => {
@@ -742,10 +746,15 @@ App.Dispatch = {
     });
     select.innerHTML = html;
     if (preselect) {
-      if (!Array.from(select.options).some(o => o.value === preselect)) {
-        select.add(new Option(preselect, preselect));
+      const same = Array.from(select.options).filter(o => o.value === preselect);
+      let option = same.find(o => App.Utils.sameText(o.dataset.productName, savedName)) ||
+        (same.length === 1 ? same[0] : null);
+      if (!option) {
+        option = new Option(savedName ? `${savedName} (${preselect})` : preselect, preselect);
+        option.dataset.productName = savedName || '';
+        select.add(option);
       }
-      select.value = preselect;
+      option.selected = true;
     }
   },
 
@@ -870,12 +879,7 @@ App.Dispatch = {
 
     document.getElementById('dispatchOrderNumber').value = option.dataset.order;
 
-    const clientSelect = document.getElementById('dispatchClientSelect');
-    if (clientSelect) {
-      clientSelect.value = option.dataset.client || '';
-      if (window.jQuery?.fn?.select2 && window.jQuery(clientSelect).data('select2'))
-        window.jQuery(clientSelect).trigger('change.select2');
-    }
+    App.Utils.setSavedChoice(document.getElementById('dispatchClientSelect'), option.dataset.client);
   },
 
   // `originalQty` adds back this dispatch's own quantity when editing, since
@@ -956,20 +960,9 @@ App.Dispatch = {
     if (transport) document.getElementById('dispatchTransport').value = transport;
     if (remarks) document.getElementById('dispatchRemarks').value = remarks;
 
-    const clientEl = document.getElementById('dispatchClientSelect');
-    if (clientEl && clientName) {
-      // A plan card's client is free text (the board's "+ New Client..."
-      // accepts any name), but populateClientSelect only lists names from
-      // the Clients master -- assigning a value with no matching <option>
-      // silently leaves the select blank, losing the client entirely. Add
-      // the option when it's missing, same as initLogisticsContractorSelect2
-      // does for an off-list contractor.
-      const known = Array.from(clientEl.options).some(o => o.value === clientName);
-      if (!known) clientEl.add(new Option(App.Utils.formatNameCase(clientName), clientName));
-      clientEl.value = clientName;
-      if (window.jQuery?.fn?.select2 && window.jQuery(clientEl).data('select2'))
-        window.jQuery(clientEl).trigger('change.select2');
-    }
+    // A plan card's client is free text (the board's "+ New Client..."
+    // accepts any name), so it may not be on the Clients list.
+    if (clientName) App.Utils.setSavedChoice(document.getElementById('dispatchClientSelect'), clientName);
 
     document.getElementById('dispatchLinesBody').innerHTML = '';
     (lines && lines.length ? lines : [null]).forEach(line => this.addDispatchLineRow(line));
@@ -986,7 +979,9 @@ App.Dispatch = {
 
     const $select = window.jQuery(selectEl);
     if ($select.data('select2')) $select.select2('destroy');
-    selectEl.innerHTML = '';
+    // The blank choice comes first: without one the browser picks the first
+    // contractor in the list, and a form left alone saves that one.
+    selectEl.innerHTML = '<option value=""></option>';
     if (currentValue) selectEl.add(new Option(App.Utils.formatNameCase(currentValue), currentValue, true, true));
 
     const $parentModal = $select.closest('.modal');
@@ -1110,7 +1105,7 @@ App.Dispatch = {
     if (window.jQuery?.fn?.select2 && window.jQuery(editDispatchClientEl).data('select2'))
       window.jQuery(editDispatchClientEl).select2('destroy');
     App.Client.populateClientSelect(editDispatchClientEl);
-    if (editDispatchClientEl) editDispatchClientEl.value = b.clientName || '';
+    App.Utils.setSavedChoice(editDispatchClientEl, b.clientName);
     if (editDispatchClientEl && window.jQuery?.fn?.select2) {
       const $modal = window.jQuery(editDispatchClientEl).closest('.modal');
       window.jQuery(editDispatchClientEl).select2({

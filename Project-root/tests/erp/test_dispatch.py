@@ -419,6 +419,38 @@ def test_an_edit_that_sends_no_rate_keeps_the_saved_one(erp_app, erp_client):
     assert _bill_lines(erp_client, number) == [(product_id, 12, 4321.75, 51861.0)]
 
 
+def test_a_line_sent_without_its_name_is_saved_under_it(erp_app, erp_client):
+    """The desktop names a line from the Ready to Dispatch list. One whose
+    product had left that list came without a name and was dropped: the other
+    line was saved alone, and the message said "updated"."""
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    _complete_production_lot(erp_client, process_id, product_id, 20)
+    lines = [
+        {"productId": product_id, "productName": f"{name} / Red", "qty": 3, "rate": 9},
+        {"productId": product_id, "productName": f"{name} / Blue", "qty": 5, "rate": 7},
+    ]
+    number = _save_dispatch(erp_client, lines).get_json()["data"]["dispatchNumber"]
+    unnamed = [{**line, "productName": ""} for line in lines]
+
+    edited = _save_dispatch(erp_client, unnamed, existingDispatchNumber=number)
+    new = _save_dispatch(erp_client, unnamed[:1])
+
+    def named(response):
+        body = response.get_json()
+        assert body["success"] is True, body["message"]
+        listed = _rpc(erp_client, "getDispatchData").get_json()["data"]
+        return sorted(
+            (r["productName"], r["qty"], r["rate"])
+            for r in listed
+            if r["dispatchNumber"] == body["data"]["dispatchNumber"]
+        )
+
+    assert named(edited) == [(f"{name} / Blue", 5, 7), (f"{name} / Red", 3, 9)]
+    assert named(new) == [(name, 3, 9)]
+
+
 def test_two_rates_for_one_product_stay_with_their_own_lines(erp_app, erp_client):
     token = _get_bom_token(erp_app, erp_client)
     name, product_id = _save_bom_product(erp_client, token)
