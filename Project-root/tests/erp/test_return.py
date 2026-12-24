@@ -380,3 +380,126 @@ def test_vendor_rename_cascades_into_return_headers(erp_client):
     listed = _rpc(erp_client, "getReturnData").get_json()["data"]
     match = next(r for r in listed if r["returnNumber"] == return_number)
     assert match["vendor"] == new_vendor
+
+
+def _saved(client, return_number):
+    listed = _rpc(client, "getReturnData").get_json()["data"]
+    return next(r for r in listed if r["returnNumber"] == return_number)
+
+
+def _desk_return(client, **overrides):
+    """A return with everything on it that the phone's form doesn't show."""
+    tube, tyre = _unique_name("Tube"), _unique_name("Tyre")
+    form = {
+        "vendor": _unique_name("Vendor"),
+        "returnNumber": f"RTV/{uuid.uuid4().hex[:6]}/7",
+        "returnDate": "2026-12-01",
+        "contact": "98765 43210",
+        "billNumber": "INV-998",
+        "remarks": "first",
+        "items": [
+            {"name": tube, "size": "26", "narration": "butyl", "qty": 4, "price": 90},
+            {"name": tyre, "size": "26", "narration": "", "qty": 2, "price": 310},
+            {"name": tube, "size": "26", "narration": "patched", "qty": 1, "price": 45},
+        ],
+        **overrides,
+    }
+    body = _rpc(client, "saveReturn", [form], mutation=True).get_json()
+    assert body["success"] is True, body["message"]
+    return body["data"]["ret"]
+
+
+def _from_phone(saved, **overrides):
+    """What the phone sent for an edit until its v128: no number, no bill
+    number, and the contact and narrations always blank."""
+    return {
+        "existingReturnNumber": saved["returnNumber"],
+        "vendor": saved["vendor"],
+        "returnDate": saved["returnDateRaw"],
+        "contact": "",
+        "remarks": saved["remarks"],
+        "items": [
+            {
+                **{k: it[k] for k in ("name", "size", "unit", "qty", "price")},
+                "narration": "",
+                "reason": "Defective",
+            }
+            for it in saved["items"]
+        ],
+        **overrides,
+    }
+
+
+def test_a_phone_edit_keeps_what_the_phone_does_not_show(erp_client):
+    """Correcting the remarks on the phone gave the return a new number and
+    wiped its contact, its bill number and every narration."""
+    saved = _desk_return(erp_client)
+
+    body = _rpc(
+        erp_client,
+        "saveReturn",
+        [_from_phone(saved, remarks="corrected")],
+        mutation=True,
+    ).get_json()
+
+    assert body["success"] is True, body["message"]
+    assert body["data"]["returnNumber"] == saved["returnNumber"]
+    after = _saved(erp_client, saved["returnNumber"])
+    assert after["remarks"] == "corrected"
+    assert (after["contact"], after["billNumber"]) == ("98765 43210", "INV-998")
+    assert [i["narration"] for i in after["items"]] == ["butyl", "", "patched"]
+
+
+def test_a_narration_stays_with_its_own_line_when_another_is_taken_out(erp_client):
+    saved = _desk_return(erp_client)
+    form = _from_phone(saved)
+    del form["items"][0]  # the butyl tubes
+
+    _rpc(erp_client, "saveReturn", [form], mutation=True)
+
+    after = _saved(erp_client, saved["returnNumber"])
+    assert [i["narration"] for i in after["items"]] == ["", "patched"]
+
+
+def test_a_phone_edit_to_another_vendor_drops_the_first_ones_contact(erp_client):
+    saved = _desk_return(erp_client)
+
+    _rpc(
+        erp_client,
+        "saveReturn",
+        [_from_phone(saved, vendor=_unique_name("Other"))],
+        mutation=True,
+    )
+
+    assert _saved(erp_client, saved["returnNumber"])["contact"] == ""
+
+
+def test_a_return_edit_can_still_clear_a_field(erp_client):
+    """Sent blank by a form that shows them, they are cleared."""
+    saved = _desk_return(erp_client)
+    form = {
+        **_from_phone(saved),
+        "returnNumber": saved["returnNumber"],
+        "billNumber": "",
+        "remarks": "",
+    }
+
+    _rpc(erp_client, "saveReturn", [form], mutation=True)
+
+    after = _saved(erp_client, saved["returnNumber"])
+    assert (after["contact"], after["billNumber"], after["remarks"]) == ("", "", "")
+    assert [i["narration"] for i in after["items"]] == ["", "", ""]
+
+
+def test_a_number_cleared_on_an_edit_is_the_one_it_has(erp_client):
+    """A new number would no longer be the one on the printed note."""
+    saved = _desk_return(erp_client)
+
+    body = _rpc(
+        erp_client,
+        "saveReturn",
+        [{**_from_phone(saved), "returnNumber": ""}],
+        mutation=True,
+    ).get_json()
+
+    assert body["data"]["returnNumber"] == saved["returnNumber"]

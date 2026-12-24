@@ -9559,7 +9559,7 @@ MApp.Returns = {
   // getReturnData already returns one row per return HEADER with a
   // nested `items` array, not flattened per-line like Dispatch/
   // Production), mobile was just choosing to always send a length-1 one.
-  selection: { vendor: '' },
+  selection: { vendor: '', contact: '' },
   lines: [],
   editingReturnNumber: null,
 
@@ -9647,8 +9647,8 @@ MApp.Returns = {
   async openNewReturnSheet() {
     const stale = MApp.Util.openGuard(this);
     this.editingReturnNumber = null;
-    this.selection = { vendor: '' };
-    this.lines = [{ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' }];
+    this.selection = { vendor: '', contact: '' };
+    this.lines = [this._blankLine()];
 
     const titleEl = document.querySelector('#sheet-log-return h2');
     if (titleEl) titleEl.textContent = 'Log Return';
@@ -9698,12 +9698,14 @@ MApp.Returns = {
   async openEditSheet(record) {
     const stale = MApp.Util.openGuard(this);
     this.editingReturnNumber = record.returnNumber;
-    this.selection = { vendor: record.vendor || '' };
+    // The contact and the narrations have no box here; they are carried so
+    // that the save sends them back. Sent as blank, they were wiped.
+    this.selection = { vendor: record.vendor || '', contact: record.contact || '' };
     this.lines = (record.items || []).map(it => ({
-      name: it.name, size: it.size || '', unit: it.unit || 'Pcs',
+      name: it.name, size: it.size || '', narration: it.narration || '', unit: it.unit || 'Pcs',
       qty: it.qty, price: it.price, reason: it.reason || ''
     }));
-    if (this.lines.length === 0) this.lines.push({ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' });
+    if (this.lines.length === 0) this.lines.push(this._blankLine());
 
     const titleEl = document.querySelector('#sheet-log-return h2');
     if (titleEl) titleEl.textContent = 'Edit Return';
@@ -9782,11 +9784,18 @@ MApp.Returns = {
     const picked = await MApp.Picker.open({ title: 'Choose a vendor', items, selectedValue: this.selection.vendor, allowCustom: true });
     if (!picked) return;
     this.selection.vendor = picked.value;
+    // As desktop's updateReturnContactForVendor: the contact is the vendor's.
+    const match = (this.vendors || []).find(v => v.name === picked.value);
+    this.selection.contact = (match && match.contact) || '';
     const el = document.getElementById('return-vendor-field');
     if (el) { el.textContent = picked.label; el.classList.remove('mb-placeholder'); }
   },
 
   // ── Line items (Phase 2) ─────────────────────────────────────────────
+  _blankLine() {
+    return { name: '', size: '', narration: '', unit: 'Pcs', qty: '', price: '', reason: '' };
+  },
+
   _linesHtml() {
     if (this.lines.length === 0) return '<div class="mb-text-sm mb-text-steel mb-mb-2">No items added yet.</div>';
     return this.lines.map((line, i) => `
@@ -9813,14 +9822,14 @@ MApp.Returns = {
   },
 
   addLine() {
-    this.lines.push({ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' });
+    this.lines.push(this._blankLine());
     const el = document.getElementById('return-lines');
     if (el) el.innerHTML = this._linesHtml();
   },
 
   removeLine(i) {
     this.lines.splice(i, 1);
-    if (this.lines.length === 0) this.lines.push({ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' });
+    if (this.lines.length === 0) this.lines.push(this._blankLine());
     const el = document.getElementById('return-lines');
     if (el) el.innerHTML = this._linesHtml();
   },
@@ -9840,6 +9849,8 @@ MApp.Returns = {
     });
     if (!picked || !this.lines[i]) return;
 
+    // The narration described the item that was there.
+    if (picked.value !== this.lines[i].name + '||' + this.lines[i].size) this.lines[i].narration = '';
     const match = (this.items || []).find(it => (it.name + '||' + it.size) === picked.value);
     this.lines[i].name = match ? match.name : picked.label;
     this.lines[i].size = match ? match.size : '';
@@ -9870,14 +9881,19 @@ MApp.Returns = {
     const formData = {
       returnDate: document.getElementById('return-date')?.value || MApp.Util.todayInputValue(),
       vendor: this.selection.vendor,
-      contact: '',
+      contact: this.selection.contact || '',
       remarks: (document.getElementById('return-remarks')?.value || '').trim(),
       items: JSON.stringify(validLines.map(l => ({
-        name: l.name, size: l.size || '', narration: '', unit: l.unit || 'Pcs',
+        name: l.name, size: l.size || '', narration: l.narration || '', unit: l.unit || 'Pcs',
         qty: l.qty, price: l.price || 0, reason: l.reason
       })))
     };
-    if (this.editingReturnNumber) formData.existingReturnNumber = this.editingReturnNumber;
+    // The original bill number is not shown here, so it is left out: the
+    // server keeps what a save doesn't mention.
+    if (this.editingReturnNumber) {
+      formData.existingReturnNumber = this.editingReturnNumber;
+      formData.returnNumber = this.editingReturnNumber;
+    }
 
     const isEdit = !!this.editingReturnNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Log Return';
@@ -9920,8 +9936,8 @@ MApp.Returns = {
       const saveBtn = document.getElementById('log-return-save-btn');
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Log Return'; }
     } else {
-      this.selection = { vendor: '' };
-      this.lines = [{ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' }];
+      this.selection = { vendor: '', contact: '' };
+      this.lines = [this._blankLine()];
       document.getElementById('log-return-body').innerHTML = this._formHtml();
       const saveBtn = document.getElementById('log-return-save-btn');
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Log Return'; }
@@ -10835,6 +10851,8 @@ MApp.PO = {
         qty: l.qty, price: l.price || 0
       })))
     };
+    // Its Description and Supplier PO Remarks are not shown here, so they are
+    // left out: the server keeps what a save doesn't mention.
     if (this.editingPoNumber) formData.existingPoNumber = this.editingPoNumber;
 
     const isEdit = !!this.editingPoNumber;

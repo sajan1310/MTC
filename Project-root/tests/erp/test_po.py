@@ -105,6 +105,47 @@ def test_save_po_edit_replaces_lines_and_preserves_date_when_omitted(erp_client)
     assert match["poDateRaw"] == "2026-01-01"  # preserved, not overwritten to today
 
 
+def test_a_po_edit_keeps_the_fields_it_does_not_send(erp_client):
+    """The phone's form has no Description and no Supplier PO Remarks, and
+    correcting the Remarks there cleared both."""
+    lines = [{"name": _unique_name("Tube"), "qty": 10, "price": 90}]
+    form = {"vendor": _unique_name("Vendor"), "poDate": "2026-12-01", "items": lines}
+    number = _rpc(
+        erp_client,
+        "savePO",
+        [
+            {
+                **form,
+                "contact": "98765 43210",
+                "poDescription": "Deliver to the back gate",
+                "supplierRemarks": "Quote 441",
+                "poRemarks": "first",
+            }
+        ],
+        mutation=True,
+    ).get_json()["data"]["poNumber"]
+
+    def saved():
+        listed = _rpc(erp_client, "getPOData").get_json()["data"]
+        po = next(p for p in listed if p["poNumber"] == number)
+        return [
+            po[k] for k in ("contact", "poDescription", "supplierRemarks", "poRemarks")
+        ]
+
+    edit = {**form, "existingPoNumber": number}
+    _rpc(erp_client, "savePO", [{**edit, "poRemarks": "corrected"}], mutation=True)
+    assert saved() == [
+        "98765 43210",
+        "Deliver to the back gate",
+        "Quote 441",
+        "corrected",
+    ]
+
+    # Sent blank, a field is cleared.
+    _rpc(erp_client, "savePO", [{**edit, "poDescription": ""}], mutation=True)
+    assert saved() == ["98765 43210", "", "Quote 441", "corrected"]
+
+
 def test_save_po_returns_fresh_row_for_in_place_patch(erp_client):
     vendor = _unique_name("Vendor")
     item1 = _unique_name("Item1")

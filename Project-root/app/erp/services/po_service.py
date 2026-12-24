@@ -39,6 +39,7 @@ import psycopg2.extras
 
 import database
 from . import bill_service
+from . import edit_guard
 from . import items_service
 from . import units_service
 from . import vendors_service
@@ -504,26 +505,39 @@ def save_po(conn, cur, form_data):
     vendor = str(form_data.get("vendor") or "").strip()
     if not vendor:
         raise ValueError("Vendor must not be empty.")
-    contact = str(form_data.get("contact") or "").strip()
-    po_description = str(form_data.get("poDescription") or "").strip()
-    po_remarks = str(form_data.get("poRemarks") or "").strip()
-    supplier_remarks = str(form_data.get("supplierRemarks") or "").strip()
+
+    saved = {}
+    if is_edit:
+        cur.execute(
+            """
+            SELECT id, contact, po_description, po_remarks, supplier_remarks
+            FROM erp.po_headers
+            WHERE lower(po_number) = lower(%s) AND deleted_at IS NULL
+            FOR UPDATE
+            """,
+            (old_po_number,),
+        )
+        saved = cur.fetchone()
+        if saved is None:
+            raise ValueError(
+                f"Original PO #{old_po_number} not found in sheet. Edit aborted to prevent data corruption."
+            )
+        header_id = saved["id"]
+    # The phone's form has no Description and no Supplier PO Remarks.
+    contact, po_description, po_remarks, supplier_remarks = (
+        edit_guard.kept_text(form_data, key, saved.get(column))
+        for key, column in (
+            ("contact", "contact"),
+            ("poDescription", "po_description"),
+            ("poRemarks", "po_remarks"),
+            ("supplierRemarks", "supplier_remarks"),
+        )
+    )
 
     vendor_id = _find_vendor_id(cur, vendor)
     user_id = get_current_user_id()
 
     if is_edit:
-        cur.execute(
-            "SELECT id FROM erp.po_headers WHERE lower(po_number) = lower(%s) AND deleted_at IS NULL",
-            (old_po_number,),
-        )
-        header_row = cur.fetchone()
-        if header_row is None:
-            raise ValueError(
-                f"Original PO #{old_po_number} not found in sheet. Edit aborted to prevent data corruption."
-            )
-        header_id = header_row["id"]
-
         # What this PO's lines had billed against them before the edit, so
         # the edit can be told exactly what it strands -- and only that.
         cur.execute(

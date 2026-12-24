@@ -24,6 +24,7 @@ from . import document_numbers
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import items_service
 from . import units_service
 from .current_user import get_current_user_id
@@ -62,6 +63,35 @@ def _find_item_id(cur, name: str, size: str):
     )
     row = cur.fetchone()
     return row["id"] if row else None
+
+
+def _keep_saved_narrations(items: list, saved_rows: list) -> None:
+    """Gives each line sent without a narration the one it was saved with."""
+
+    def text(value) -> str:
+        return str(value or "").strip().lower()
+
+    def number(value) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return math.nan
+
+    was = edit_guard.saved_lines_of(
+        items,
+        saved_rows,
+        same_item=lambda item, row: (
+            text(item.get("name")) == text(row["name"])
+            and text(item.get("size")) == text(row["size"])
+        ),
+        unchanged=lambda item, row: (
+            number(item.get("qty")) == float(row["qty"])
+            and number(item.get("price")) == float(row["price"])
+        ),
+    )
+    for item, row in zip(items, was):
+        if row and "narration" not in item:
+            item["narration"] = row["narration"]
 
 
 def _load_return_list(cur, only_header_id=None) -> list:
@@ -170,9 +200,52 @@ def save_return(conn, cur, form_data):
     old_return_number = str(form_data.get("existingReturnNumber") or "").strip()
     is_edit = bool(old_return_number)
 
+    header_id = None
+    saved = {}
+    if is_edit:
+        cur.execute(
+            """
+            SELECT id, return_number, vendor, contact, bill_number, remarks
+            FROM erp.return_headers
+            WHERE lower(return_number) = lower(%s) AND deleted_at IS NULL
+            FOR UPDATE
+            """,
+            (old_return_number,),
+        )
+        saved = cur.fetchone()
+        if saved is None:
+            raise ValueError(
+                f"Original Return #{old_return_number} not found in sheet. Edit aborted to prevent data corruption."
+            )
+        header_id = saved["id"]
+
+        # The phone's form shows no return number, contact or narration. Until
+        # its v128 it sent the last two all the same, always blank, and a
+        # phone not updated yet still does. It never sent the number, which is
+        # how to tell.
+        if "returnNumber" not in form_data:
+            form_data = {k: v for k, v in form_data.items() if k != "contact" or v}
+            items = [
+                {k: v for k, v in (item or {}).items() if k != "narration" or v}
+                for item in items
+            ]
+
+        cur.execute(
+            """
+            SELECT item_name AS name, size, narration, qty, price
+            FROM erp.return_lines WHERE header_id = %s ORDER BY id
+            """,
+            (header_id,),
+        )
+        _keep_saved_narrations(items, cur.fetchall())
+
+    # Left out or blank on an edit, a return keeps the number it has (it is on
+    # the note that went with the goods); blank on a new one, it gets the next.
     return_number = str(form_data.get("returnNumber") or "").strip()
     if not return_number:
-        return_number = document_numbers.next_document_number(
+        return_number = saved.get(
+            "return_number"
+        ) or document_numbers.next_document_number(
             cur, prefix="RET", table="return_headers", column="return_number"
         )
 
@@ -193,19 +266,6 @@ def save_return(conn, cur, form_data):
             f'Return number "{return_number}" already exists. Please use a unique return number.'
         )
 
-    header_id = None
-    if is_edit:
-        cur.execute(
-            "SELECT id FROM erp.return_headers WHERE lower(return_number) = lower(%s) AND deleted_at IS NULL",
-            (old_return_number,),
-        )
-        old_header = cur.fetchone()
-        if old_header is None:
-            raise ValueError(
-                f"Original Return #{old_return_number} not found in sheet. Edit aborted to prevent data corruption."
-            )
-        header_id = old_header["id"]
-
     return_date = date_utils.to_safe_date(form_data.get("returnDate"))
     if not return_date:
         raise ValueError(
@@ -215,9 +275,15 @@ def save_return(conn, cur, form_data):
     vendor = str(form_data.get("vendor") or "").strip()
     if not vendor:
         raise ValueError("Vendor must not be empty.")
-    contact = str(form_data.get("contact") or "").strip()
-    bill_number = str(form_data.get("billNumber") or "").strip()
-    remarks = str(form_data.get("remarks") or "").strip()
+    # The contact is the vendor's, so another vendor's is not kept.
+    same_vendor = vendor.lower() == str(saved.get("vendor") or "").strip().lower()
+    contact = edit_guard.kept_text(
+        form_data, "contact", saved.get("contact") if same_vendor else ""
+    )
+    bill_number = edit_guard.kept_text(
+        form_data, "billNumber", saved.get("bill_number")
+    )
+    remarks = edit_guard.kept_text(form_data, "remarks", saved.get("remarks"))
 
     item_unit_map = items_service.get_item_unit_info_map(cur)
     units_map = units_service.get_units_map(cur)
