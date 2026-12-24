@@ -23,9 +23,8 @@ parameterized queries, so there's no SQL-injection concern either.
 mergeItemEdit, mergeSelectedItems, keepOrphanItem(sBulk), and
 runScheduledItemCleanup (data hygiene tooling) are ported below too.
 autoMergeDuplicateItems/autoFixTruncatedDuplicateItems aren't their own RPC
-methods -- nothing on the frontend calls them directly, only
-runScheduledItemCleanup, which folds both phases into itself as private
-helpers. importItemsFromStock (module_items.js:1928) is ported below,
+methods: getDuplicateItems lists what both looked for, and
+runScheduledItemCleanup merges what is ticked on that list. importItemsFromStock (module_items.js:1928) is ported below,
 now that erp.stock is real (Phase 1c). _propagateItemIdentityChange
 (module_items.js:1125) is ported below too, now that erp.po_lines is real
 (Phase 2b) -- guarded per target table exactly like every other rename
@@ -1827,7 +1826,9 @@ def _merge_stock_and_delete(
     is booked as a MERGE row: a movement dated at the merge, never an
     anchor, since nobody counted anything. For the common case -- neither
     item ever counted, both in one base unit -- the fold already balances
-    and no row is written.
+    and no row is written. Nor for two rows of one name, a stray space
+    apart: they stand on the same entries, and the difference would add
+    those a second time.
     """
     from . import stock_service
 
@@ -1875,7 +1876,7 @@ def _merge_stock_and_delete(
     after = stock_service._get_stock_terms(cur, [tuple(keep_key.split("|", 1))])
     keep_after = after.current(keep_key, _get_stock_initial(cur, keep_name, keep_size))
     shortfall = keep_before + remove_before - keep_after
-    if abs(shortfall) > 1e-9:
+    if keep_key != remove_key and abs(shortfall) > 1e-9:
         cur.execute(
             """
             INSERT INTO erp.stock_adjustments (item_name, size, action, old_value, new_value, reason, created_by)
@@ -1910,8 +1911,9 @@ def _merge_item_records(
     merge_text_fields: bool,
 ) -> None:
     """Folds `remove` into `keep`: optionally fills any of keep's blank
-    remarks/narration/specification from remove's, merges vendors, merges
-    Stock, re-points references, then soft-deletes `remove`.
+    remarks/narration/specification, and a missing photo, from remove's,
+    merges vendors, merges Stock, re-points references, then soft-deletes
+    `remove`.
     """
     if merge_text_fields:
         cur.execute(
@@ -1926,7 +1928,10 @@ def _merge_item_records(
         remove_row = cur.fetchone()
         cur.execute(
             """
-            UPDATE erp.items SET remarks = %s, narration = %s, specification = %s, updated_by = %s
+            UPDATE erp.items SET remarks = %s, narration = %s, specification = %s,
+                   image = COALESCE(NULLIF(image, ''),
+                                    (SELECT image FROM erp.items WHERE id = %s)),
+                   updated_by = %s
             WHERE id = %s
             """,
             (
@@ -1936,6 +1941,7 @@ def _merge_item_records(
                 or (remove_row["narration"] or "").strip(),
                 (keep_row["specification"] or "").strip()
                 or (remove_row["specification"] or "").strip(),
+                remove_id,
                 get_current_user_id(),
                 keep_id,
             ),
@@ -2112,13 +2118,11 @@ def merge_item_edit(conn, cur, form_data):
     )
 
 
-# Truncated/typo auto-fix only folds a shorter name into a longer one when
-# the pairing can't be confused with anything else in the same size group --
-# no source spec exists for this tool's exact matching rule (the Apps
-# Script reference isn't checked out here), so this stays deliberately
-# conservative (small length gap, exactly one candidate on each side)
-# rather than risk silently merging two genuinely different items that
-# happen to share a text prefix (e.g. "Screw" / "Screwdriver").
+# A shorter name may be a longer one cut off or mistyped when the pairing
+# can't be confused with anything else in the same size group (small length
+# gap, exactly one candidate on each side). That is all a name can say: "Bolt
+# M6" and "Bolt M6x2" fit it too, so a look-alike is only ever listed for
+# somebody to tick (getDuplicateItems), never merged on this alone.
 _TRUNCATION_MAX_LENGTH_GAP = 4
 _TRUNCATION_MIN_PREFIX_LENGTH = 3
 
@@ -2171,30 +2175,19 @@ def _find_unambiguous_truncated_pairs(cur) -> list:
     return pairs
 
 
-@rpc_method("runScheduledItemCleanup", mutation=True, roles=frozenset({"admin"}))
-@database.transactional
-def run_scheduled_item_cleanup(conn, cur):
-    """(1) auto-fixes unambiguous truncated/typo-prefix duplicates (see
-    _find_unambiguous_truncated_pairs), then (2) merges any rows left
-    sharing the exact same Name + Size -- matches the confirm dialog's own
-    two-phase description exactly.
+def _find_duplicate_pairs(cur) -> list:
+    """[(keep_row, remove_row, same_name), ...]: the look-alikes above, the
+    longer name kept, then the rows that share a Name + Size but for a stray
+    space, the oldest kept. No row is in both kinds, but a look-alike can
+    be the one kept in one pair and removed in the next, so the pairs come
+    shortest removed name first: whatever goes into a row is in it before
+    that row goes.
     """
-    fixed = 0
-    for short_row, long_row in _find_unambiguous_truncated_pairs(cur):
-        short_name = (short_row["item_name"] or "").strip()
-        long_name = (long_row["item_name"] or "").strip()
-        size = (long_row["size"] or "").strip()
-        _merge_item_records(
-            cur,
-            long_row["id"],
-            long_name,
-            size,
-            short_row["id"],
-            short_name,
-            size,
-            merge_text_fields=True,
-        )
-        fixed += 1
+    pairs = [
+        (long_row, short_row, False)
+        for short_row, long_row in _find_unambiguous_truncated_pairs(cur)
+    ]
+    pairs.sort(key=lambda pair: len((pair[1]["item_name"] or "").strip()))
 
     # Ordered by id (creation order), not name -- a whitespace-padded
     # duplicate (e.g. " Foo " vs "Foo", both invisible to the DB's own
@@ -2204,32 +2197,112 @@ def run_scheduled_item_cleanup(conn, cur):
     cur.execute(
         "SELECT id, item_name, size FROM erp.items WHERE deleted_at IS NULL ORDER BY id"
     )
-    merged = 0
     seen: dict = {}
     for row in cur.fetchall():
         key = f"{(row['item_name'] or '').strip().lower()}|{(row['size'] or '').strip().lower()}"
-        if key not in seen:
+        if key in seen:
+            pairs.append((seen[key], row, True))
+        else:
             seen[key] = row
-            continue
-        keep = seen[key]
+    return pairs
+
+
+@rpc_method("getDuplicateItems", roles=frozenset({"admin"}))
+def get_duplicate_items():
+    """What Merge Duplicates lists for ticking: each pair _find_duplicate_pairs
+    finds, with what is on hand of both, which often tells two real items
+    from one written twice. Changes nothing."""
+    from . import stock_service
+
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        pairs = _find_duplicate_pairs(cur)
+        rows = [row for keep, remove, _same in pairs for row in (keep, remove)]
+        on_hand = stock_service.current_stock_of(
+            cur, [(row["item_name"], row["size"]) for row in rows]
+        )
+        unit_map = get_item_unit_info_map(cur) if rows else {}
+
+    def item(row) -> dict:
+        name, size = row["item_name"] or "", row["size"] or ""
+        return {
+            "id": row["id"],
+            "name": name,
+            "size": size,
+            "currentStock": on_hand.get(stock_service._stock_key(name, size)),
+            "baseUnit": lookup_item_unit_info(unit_map, name, size)["baseUnit"],
+        }
+
+    listed = [
+        {"keep": item(keep), "remove": item(remove), "sameName": same_name}
+        for keep, remove, same_name in pairs
+    ]
+    listed.sort(key=lambda p: (p["remove"]["name"].lower(), p["remove"]["size"]))
+    return build_response(
+        True,
+        listed,
+        None if listed else "No duplicates found. Item Master is already clean.",
+    )
+
+
+@rpc_method("runScheduledItemCleanup", mutation=True, roles=frozenset({"admin"}))
+@database.transactional
+def run_scheduled_item_cleanup(conn, cur, pairs=None):
+    """Merges the pairs ticked on getDuplicateItems' list, each as
+    {"keep", "remove"} of {"id", "name", "size"}, and nothing else.
+
+    It used to take no list and merge whatever it found, look-alikes
+    included: "Bolt M6" (500 on hand) and "Bolt M6x2" (300) became one item
+    with 800, unseen and with no way back. A page still open from then sends
+    no list, and is told so.
+    """
+    if pairs is None:
+        raise ValueError(
+            "Reload this page, then press Merge Duplicates again. It now lists "
+            "what it found, and merges only what you tick."
+        )
+
+    def ident(item) -> tuple:
+        item = item or {}
+        return (item.get("id"), item.get("name") or "", item.get("size") or "")
+
+    def as_listed(row) -> tuple:
+        return (row["id"], row["item_name"] or "", row["size"] or "")
+
+    ticked = {
+        (ident((p or {}).get("keep")), ident((p or {}).get("remove"))) for p in pairs
+    }
+    found = [
+        (keep, remove)
+        for keep, remove, _same_name in _find_duplicate_pairs(cur)
+        if (as_listed(keep), as_listed(remove)) in ticked
+    ]
+    if len(found) != len(ticked):
+        raise ValueError(
+            "Items were changed since this list was opened, so nothing was "
+            "merged. Open Merge Duplicates again."
+        )
+
+    for keep, remove in found:
         _merge_item_records(
             cur,
             keep["id"],
             keep["item_name"],
             keep["size"] or "",
-            row["id"],
-            row["item_name"],
-            row["size"] or "",
+            remove["id"],
+            remove["item_name"],
+            remove["size"] or "",
             merge_text_fields=True,
         )
-        merged += 1
 
-    if fixed == 0 and merged == 0:
-        message = "No duplicates found. Item Master is already clean."
+    if len(found) == 1:
+        keep, remove = found[0]
+        message = f'Merged "{remove["item_name"]}" into "{keep["item_name"]}".'
     else:
-        message = f"Auto-fixed {fixed} truncated/typo duplicate(s) and merged {merged} exact duplicate(s)."
-
-    return build_response(True, {"autoFixed": fixed, "merged": merged}, message)
+        message = f"Merged {len(found)} pairs of items."
+    return build_response(True, {"merged": len(found)}, message)
 
 
 # ─────────────────────────────────────────────────────────────────────────

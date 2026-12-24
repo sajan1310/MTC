@@ -23355,15 +23355,15 @@ MApp.Handoff = {
       where: 'Items Master → Sync Review',
       tab: 'itemMaster',
       why: 'Irreversible, and it rewrites history on every document the item appears in.',
-      methods: ['mergeItemEdit', 'mergeSelectedItems']
+      methods: ['mergeItemEdit', 'mergeSelectedItems', 'getDuplicateItems', 'runScheduledItemCleanup']
     },
     {
       title: 'Orphaned items cleanup',
-      body: 'Items nothing references any more: keep them deliberately, or let the scheduled cleanup remove them.',
+      body: 'Items with no row on the Stock page: keep them, which adds the row, or discard them.',
       where: 'Items Master → Sync Review',
       tab: 'itemMaster',
       why: 'A bulk decision over rows that need comparing side by side.',
-      methods: ['keepOrphanItem', 'keepOrphanItemsBulk', 'runScheduledItemCleanup']
+      methods: ['keepOrphanItem', 'keepOrphanItemsBulk']
     },
     {
       title: 'Import items from Stock',

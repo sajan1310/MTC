@@ -2108,23 +2108,83 @@ App.Item = {
     );
   },
 
+  // Lists the items that may be one item under two names, for ticking. A
+  // name alone can't settle it: "Bolt M6" and "Bolt M6x2" look alike and are
+  // two items, so a look-alike comes unticked. Only what is ticked is merged.
   async mergeDuplicates() {
+    const btn = document.getElementById('btnMergeDuplicates');
+    try {
+      if (btn) { btn.disabled = true; btn.innerHTML = '<i class="bi bi-magic"></i> Looking…'; }
+      const res = await Api.call('getDuplicateItems');
+      if (!res?.success) {
+        App.Utils.showToast(res?.message || 'Could not look for duplicates.', true);
+        return;
+      }
+      this._duplicatePairs = res.data || [];
+      if (this._duplicatePairs.length === 0) {
+        App.Utils.showToast(res.message || 'No duplicates found. Item Master is already clean.');
+        return;
+      }
+
+      const itemHtml = item => `
+        <div class="fw-bold">${escapeHtml(item.name)}</div>
+        <small class="text-muted">${item.currentStock === null || item.currentStock === undefined
+          ? 'Not on the Stock page'
+          : `${escapeHtml(formatQty(item.currentStock))} ${escapeHtml(item.baseUnit)} on hand`}</small>`;
+      document.getElementById('mergeDuplicatesBody').innerHTML = this._duplicatePairs.map((pair, i) => `
+        <tr>
+          <td class="text-center">
+            <input type="checkbox" class="form-check-input merge-duplicate-chk" data-pair="${i}" ${pair.sameName ? 'checked' : ''}
+              aria-label="Merge ${escapeHtml(pair.remove.name)} into ${escapeHtml(pair.keep.name)}" onchange="App.Item.onDuplicateTick()">
+          </td>
+          <td>${itemHtml(pair.remove)}</td>
+          <td>${itemHtml(pair.keep)}</td>
+          <td>${escapeHtml(pair.keep.size) || '<span class="text-muted">No size</span>'}</td>
+        </tr>
+      `).join('');
+      this.onDuplicateTick();
+      safeModalShow('mergeDuplicatesModal');
+    } catch (err) {
+      App.Utils.showToast(err.message || 'Could not look for duplicates.', true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-magic"></i> Merge Duplicates'; }
+    }
+  },
+
+  _tickedDuplicates() {
+    return [...document.querySelectorAll('.merge-duplicate-chk:checked')].map(chk => this._duplicatePairs[Number(chk.dataset.pair)]);
+  },
+
+  onDuplicateTick() {
+    const count = this._tickedDuplicates().length;
+    const btn = document.getElementById('btnMergeTicked');
+    if (!btn) return;
+    btn.disabled = count === 0;
+    btn.textContent = count === 0 ? 'Merge Ticked' : `Merge ${count} Pair${count === 1 ? '' : 's'}`;
+  },
+
+  mergeTickedDuplicates() {
+    const ticked = this._tickedDuplicates();
+    if (ticked.length === 0) return;
+
+    const named = ({ id, name, size }) => ({ id, name, size });
     App.Utils.confirmAction(
-      'Scan Item Master for duplicates? This will: (1) auto-fix rows whose name is an unambiguous truncated/typo prefix of another row with the same size (renaming, merging stock, and re-pointing PO/Bill/BOM references), then (2) merge any remaining rows that share the exact same Name + Size (combining their remarks/narration/spec and vendor rates). This cannot be undone.',
+      `${ticked.map(({ keep, remove }) => `"${remove.name}" goes into "${keep.name}"${keep.size ? ` (${keep.size})` : ''}`).join('\n')}\n\nThis cannot be undone. Merge?`,
       async () => {
-        const btn = document.getElementById('btnMergeDuplicates');
         try {
-          if (btn) { btn.disabled = true; btn.innerHTML = '<i class="bi bi-magic"></i> Merging…'; }
-          const res = await Api.mutate('runScheduledItemCleanup');
+          setDisabled('btnMergeTicked', true);
+          const res = await Api.mutate('runScheduledItemCleanup',
+            ticked.map(({ keep, remove }) => ({ keep: named(keep), remove: named(remove) })));
           App.Utils.showToast(res?.message || 'Merge complete.', !res?.success);
           if (res?.success) {
+            safeModalHide('mergeDuplicatesModal');
             App.State.globalStock = [];
             await this.loadData();
           }
         } catch (err) {
           App.Utils.showToast(err.message || 'Merge failed.', true);
         } finally {
-          if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-magic"></i> Merge Duplicates'; }
+          setDisabled('btnMergeTicked', false);
         }
       }
     );
