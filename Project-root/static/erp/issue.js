@@ -540,6 +540,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     // A line is in its item's Base Unit unless the operator picks another.
     if (e.target.matches('#issueItemsBody .i-item-name, #issueItemsBody .i-item-size')) {
+      App.Utils.followItemSize(e.target, '.i-item-name', '.i-item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.i-item-name', '.i-item-size', '.item-unit');
     }
   });

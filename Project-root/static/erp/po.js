@@ -1348,11 +1348,11 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('input', e => {
     if (e.target.matches('#itemsBody .item-name')) {
       App.Utils.applyDependentSizeList(e.target, '.item-size');
-      App.Utils.applyDefaultBaseUnit(e.target, '.item-name', '.item-size', '.item-unit');
-      App.PO.refreshNarrationList(e.target.closest('tr'));
-      App.PO.autoFillRate(e.target.closest('tr'));
     }
-    if (e.target.matches('#itemsBody .item-size')) {
+    // The size first: the unit, narration and rate are the item's, and the
+    // item is its name and size together.
+    if (e.target.matches('#itemsBody .item-name, #itemsBody .item-size')) {
+      App.Utils.followItemSize(e.target, '.item-name', '.item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.item-name', '.item-size', '.item-unit');
       App.PO.refreshNarrationList(e.target.closest('tr'));
       App.PO.autoFillRate(e.target.closest('tr'));

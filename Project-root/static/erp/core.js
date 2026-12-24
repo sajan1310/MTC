@@ -1731,7 +1731,9 @@ const App = {
     // Filters a row's per-row size <datalist> to the sizes valid for the
     // entered item name, falling back to the full size list for unrecognized
     // item names (so registering a brand-new item via PO/Bill still works).
-    // Auto-fills the size input when only one valid size exists.
+    // The size itself is not touched: this also runs on a saved record just
+    // opened, and an item kept both with and without a size would be moved
+    // from one to the other by saving it. See followItemSize.
     applyDependentSizeList(nameInput, sizeListSelector) {
       const row = nameInput.closest('tr');
       if (!row) return;
@@ -1746,7 +1748,38 @@ const App = {
       }
 
       datalist.innerHTML = sizes.map(s => `<option value="${escapeHtml(s)}">`).join('');
-      if (sizes.length === 1 && !sizeInput.value.trim()) sizeInput.value = sizes[0];
+    },
+
+    // Keeps a line's size with its item, as either is typed. An item is its
+    // name and its size together: "Rim Black" left with the 24 of "Rim" books
+    // the goods to a new item nobody meant to create.
+    //
+    // A size belongs to the item it was typed or saved for. Another item
+    // keeps it only if it comes in that size; a name not in Items Master
+    // keeps it as well, since it may be half typed or new. Otherwise the line
+    // takes the one size the item comes in, or none if there is a choice to
+    // make -- and "no size" is one of the choices.
+    followItemSize(triggerEl, nameSelector, sizeSelector) {
+      const row = triggerEl.closest('tr');
+      const nameInput = row?.querySelector(nameSelector);
+      const sizeInput = row?.querySelector(sizeSelector);
+      if (!nameInput || !sizeInput) return;
+
+      const k = v => String(v || '').trim().toLowerCase();
+      const name = k(nameInput.value);
+      if (triggerEl === sizeInput) {
+        sizeInput.dataset.ownSize = sizeInput.value.trim();
+        sizeInput.dataset.ownFor = name;
+        return;
+      }
+
+      // What the row was opened with, until the operator types a size.
+      const own = sizeInput.dataset.ownSize ?? sizeInput.defaultValue;
+      const ownFor = sizeInput.dataset.ownFor ?? k(nameInput.defaultValue);
+      const versions = (App.State.globalItems || []).filter(i => k(i.name) === name);
+      const sizes = new Set(versions.map(i => k(i.size)));
+      const keep = name === ownFor || (own && (!ownFor || !sizes.size || sizes.has(k(own))));
+      sizeInput.value = keep ? own : (sizes.size === 1 ? versions[0].size || '' : '');
     },
 
     // The Items Master record for a name + size, or undefined.
@@ -2260,12 +2293,14 @@ const App = {
       this.close();
       input.value = option.value;
       const sizeSelector = input.dataset.suggestSize;
-      if (sizeSelector && option.size !== undefined) {
-        const sizeInput = input.closest('tr')?.querySelector(sizeSelector);
-        if (sizeInput) sizeInput.value = option.size;
-      }
+      const sizeInput = sizeSelector && option.size !== undefined
+        ? input.closest('tr')?.querySelector(sizeSelector) : null;
       this._picking = true;
       try {
+        if (sizeInput) {
+          sizeInput.value = option.size;
+          sizeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } finally {

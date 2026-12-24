@@ -1597,7 +1597,10 @@ document.addEventListener('DOMContentLoaded', () => {
       App.Utils.applyDependentSizeList(e.target, '.b-item-size');
     }
 
+    // The size first: the unit, narration and rate are the item's, and the
+    // item is its name and size together.
     if (e.target.matches('.b-item-name, .b-item-size')) {
+      App.Utils.followItemSize(e.target, '.b-item-name', '.b-item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.b-item-name', '.b-item-size', '.item-unit');
       const row = e.target.closest('tr');
       if (row) App.Bill.refreshNarrationList(row);

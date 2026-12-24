@@ -1338,9 +1338,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     // A line is in its item's Base Unit unless the operator picks another.
     if (e.target.matches('#returnItemsBody .r-item-name, #returnItemsBody .r-item-size')) {
+      App.Utils.followItemSize(e.target, '.r-item-name', '.r-item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.r-item-name', '.r-item-size', '.item-unit');
     }
     if (e.target.matches('#wastageItemsBody .w-item-name, #wastageItemsBody .w-item-size')) {
+      App.Utils.followItemSize(e.target, '.w-item-name', '.w-item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.w-item-name', '.w-item-size', '.item-unit');
     }
     // ...and each pool row's colours to the buckets of the item chosen.
