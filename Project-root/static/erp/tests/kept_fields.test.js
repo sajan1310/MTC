@@ -332,6 +332,15 @@ describe('the products of a dispatch', () => {
     expect((await sentLines())[0].productName).toBe('Cycle 24T Deluxe');
   });
 
+  test('stay in the order they were entered in', async () => {
+    const row = (lineId, productName) => ({ dispatchNumber: 'DSP-1', clientName: 'Punjab Cycles', lineId, ...line(`PRD-${lineId}`, productName) });
+    App.State.globalReadyToDispatch = [];
+    App.State.globalDispatch = [row(12, 'Cycle 20T'), row(11, 'Tricycle'), row(9, 'Cycle 24T')]; // the newest first
+    App.Dispatch.buildDispatchBills();
+    App.Dispatch.openEditDispatchModal('DSP-1');
+    expect((await sentLines()).map(l => l.productName)).toEqual(['Cycle 24T', 'Tricycle', 'Cycle 20T']);
+  });
+
   test('a plan card names its product, and no variant it was not planned as', async () => {
     App.State.dispatchPlanDate = '2026-12-01';
     App.State.globalReadyToDispatch = [RED, BLUE];

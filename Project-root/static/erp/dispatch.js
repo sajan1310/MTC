@@ -276,6 +276,9 @@ App.Dispatch = {
       bill.totalLogisticsCost += Number(d.logisticsCost) || 0;
     });
     App.State.globalDispatchBills = Array.from(byNumber.values());
+    // The list has the newest line first; a bill keeps the order it was
+    // entered in. Left as listed, every edit turned it round.
+    App.State.globalDispatchBills.forEach(bill => bill.items.sort((x, y) => x.lineId - y.lineId));
   },
 
   // Dispatch had no date filter of any kind, which made "what went out
