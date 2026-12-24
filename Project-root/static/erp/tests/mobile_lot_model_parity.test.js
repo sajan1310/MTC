@@ -395,6 +395,7 @@ function loadDesktop() {
       getSizeFromOutputItemName: () => 'General',
       getModelFromOutputItemName: () => 'General',
       showToast: jest.fn(),
+      keepVersion: jest.fn(),
       notPortedYet: jest.fn()
     },
     Color: { ensureLoaded: async () => {} }

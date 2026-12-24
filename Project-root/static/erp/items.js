@@ -919,6 +919,7 @@ App.Item = {
   openCreateModal() {
     document.getElementById('itemForm')?.reset();
     document.getElementById('originalItemName').value = '';
+    App.Utils.keepVersion('itemForm', null);
     document.getElementById('originalItemSize').value = '';
     this.setPhotoPreview('');
     document.getElementById('itemFormTitle').innerText = 'Register New Master Item';
@@ -962,6 +963,7 @@ App.Item = {
 
     document.getElementById('itemForm')?.reset();
     document.getElementById('originalItemName').value = item.name || '';
+    App.Utils.keepVersion('itemForm', item);
     document.getElementById('originalItemSize').value = item.size || '';
     this.setPhotoPreview(item.image || '');
     document.getElementById('itemFormTitle').innerText = 'Edit Master Item';
@@ -2339,8 +2341,8 @@ document.addEventListener('DOMContentLoaded', () => {
           // so re-open with the NEW values just saved, not the pre-edit
           // originalName/originalSize.
           App.Item.openEditModal(savedName, savedSize);
-        } else {
-          safeModalHide('itemModal');
+        } else if (res?.data?.recordChanged) {
+          await App.Item.loadData();
         }
         App.Utils.showToast(res?.message || 'Item saved.', !res?.success, res?.success
           ? { type: 'item', value: `${savedName}␟${savedSize}` }

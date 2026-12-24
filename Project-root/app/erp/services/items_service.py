@@ -48,6 +48,7 @@ from collections import OrderedDict
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import production_service
 from . import rename_utils
 from . import stock_rows
@@ -869,7 +870,19 @@ def _row_to_item_record(row, vendor_rows, units_map) -> dict:
         "image": _photo_link(row),
         "vendors": vendors,
         "unpricedVendors": unpriced_vendors,
+        "version": _item_version(row, vendor_rows),
     }
+
+
+def _item_version(row, vendor_rows) -> str:
+    """edit_guard's, of what the item form sends back. Of the photo, only
+    whether there is one: the form returns a photo's address, and the server
+    keeps whichever photo is there by then."""
+    said = {k: v for k, v in row.items() if k != "row_version"}
+    said["photo_head"] = bool(row.get("photo_head"))
+    return edit_guard.version_of(
+        [said, [(v["vendor"], v["rate"]) for v in vendor_rows]]
+    )
 
 
 # ── An item's photo, by its own address ───────────────────────────────────
@@ -1216,6 +1229,17 @@ def save_item(conn, cur, form_data):
     )
 
     existing_id = _find_item(cur, original_name, original_size)
+    if is_edit and existing_id is not None:
+        cur.execute("SELECT id FROM erp.items WHERE id = %s FOR UPDATE", (existing_id,))
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.items",
+            existing_id,
+            form_data,
+            lambda: [_fetch_item_record(cur, existing_id)],
+            f'Item "{original_name}"'
+            + (f" ({original_size})" if original_size else ""),
+        )
 
     # Identity-changed decisions use an exact (case-sensitive) compare,
     # matching the source -- a pure-casing rename ("Widget" -> "widget")

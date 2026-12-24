@@ -857,6 +857,8 @@ App.Process = {
     if (form) form.reset();
 
     document.getElementById('processFormProcessId').value = '';
+    App.Utils.keepVersion('processForm', null);
+    App.Utils.keepVersion('processForm', null, 'expectedRecipeVersion');
     document.getElementById('processFormActive').checked = true;
     document.getElementById('processFormIsFinalStage').checked = false;
     document.getElementById('processFormOutputItemName').value = '';
@@ -916,6 +918,7 @@ App.Process = {
     if (form) form.reset();
 
     document.getElementById('processFormProcessId').value = p.processId;
+    App.Utils.keepVersion('processForm', p);
     document.getElementById('processFormName').value = p.processName;
     document.getElementById('processFormSequence').value = p.sequence;
     const editPrefixEl = document.getElementById('processFormLotPrefix');
@@ -947,11 +950,19 @@ App.Process = {
         this.loadContractorRatesForProcess(p.processType, App.Utils.getSizeFromOutputItemName(p.outputItemName), seq)
       ]);
       if (seq !== this._modalLoadSeq) return;
-      this.renderComponentsGrouped(compRes.success ? compRes.data : []);
-      this.renderColorLinksData(linksRes.success ? linksRes.data : []);
+      if (!compRes.success) throw new Error(compRes.message);
+      if (!linksRes.success) throw new Error(linksRes.message);
+      App.Utils.keepVersion('processForm', compRes, 'expectedRecipeVersion');
+      this.renderComponentsGrouped(compRes.data);
+      this.renderColorLinksData(linksRes.data);
       await this.refreshFormColorAxes();
     } catch (err) {
-      App.Utils.showToast(err.message || 'Failed to load process components', true);
+      if (seq !== this._modalLoadSeq) return;
+      // Not opened: the form would hold no components, or those of the
+      // process opened before it, and Save would store them as this one's.
+      App.Utils.showToast(`Could not load this process: ${err.message || 'please try again.'}`, true);
+      safeModalHide('editProcessModal');
+      return;
     }
     if (seq !== this._modalLoadSeq) return;
     App.ProcessType.populateSelect();
@@ -1016,6 +1027,8 @@ App.Process = {
     const seq = ++this._modalLoadSeq;
 
     document.getElementById('processFormProcessId').value = '';
+    App.Utils.keepVersion('processForm', null);
+    App.Utils.keepVersion('processForm', null, 'expectedRecipeVersion');
     document.getElementById('processFormName').value = `${p.processName} (Copy)`;
     document.getElementById('processFormSequence').value = p.sequence;
     const prefixEl = document.getElementById('processFormLotPrefix');
@@ -1039,8 +1052,11 @@ App.Process = {
       await App.ProcessType.ensureLoaded();
       const res = await Api.call('getProcessComponentsData', p.processId);
       if (seq !== this._modalLoadSeq) return;
-      this.renderComponentsGrouped(res.success ? res.data : []);
+      if (!res.success) throw new Error(res.message);
+      this.renderComponentsGrouped(res.data);
     } catch (err) {
+      // Not left showing the components of the process opened before it.
+      if (seq === this._modalLoadSeq) this.renderComponentsGrouped([]);
       App.Utils.showToast(err.message || 'Failed to load process components', true);
     }
     if (seq !== this._modalLoadSeq) return;
@@ -2598,6 +2614,8 @@ document.addEventListener('DOMContentLoaded', function () {
             await App.Process.loadData();
             await App.Process.openCreateModal();
           }
+        } else if (response.data?.recordChanged) {
+          await App.Process.loadData();
         }
         App.Utils.showToast(response.message, !response.success, response.success
           ? { type: 'process', value: response.data?.process?.processId || formData.processId }

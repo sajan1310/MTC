@@ -82,6 +82,7 @@ function mount({ savedComponents = [] } = {}) {
       getModelFromOutputItemName: () => 'General',
       PROCESS_SIZE_LIST: [],
       setFormButtonsForMode: () => {},
+      keepVersion: () => {},
       tableLoading: () => {},
       tableError: () => {},
       showToast: jest.fn(),

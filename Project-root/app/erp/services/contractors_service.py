@@ -50,6 +50,7 @@ from datetime import date
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import lot_receipts
 from . import process_service
 from . import rename_utils
@@ -300,30 +301,41 @@ def _get_total_paid_map(cur) -> dict:
 # ─────────────────────────────────────────────────────────────────────────
 
 
-@rpc_method("getContractorsData")
-def get_contractors_data():
-    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
-        _conn,
-        cur,
-    ):
-        cur.execute(
-            """
-            SELECT contractor_name, contact, address, gst_pan, remarks
-            FROM erp.contractors WHERE deleted_at IS NULL ORDER BY lower(contractor_name)
-            """
-        )
-        rows = cur.fetchall()
-
-    contractors = [
+def _load_contractors(cur, only_id=None) -> list:
+    """Core of getContractorsData, or just one contractor of it for
+    save_contractor."""
+    query = (
+        "SELECT id, contractor_name, contact, address, gst_pan, remarks "
+        "FROM erp.contractors WHERE deleted_at IS NULL"
+    )
+    params: list = []
+    if only_id is not None:
+        query += " AND id = %s"
+        params.append(only_id)
+    query += " ORDER BY lower(contractor_name)"
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    versions = edit_guard.versions(rows, "id")
+    return [
         {
             "contractorName": row["contractor_name"],
             "contact": row["contact"] or "",
             "address": row["address"] or "",
             "gstPan": row["gst_pan"] or "",
             "remarks": row["remarks"] or "",
+            "version": versions[row["id"]],
         }
         for row in rows
     ]
+
+
+@rpc_method("getContractorsData")
+def get_contractors_data():
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        contractors = _load_contractors(cur)
     return build_response(True, contractors)
 
 
@@ -342,7 +354,8 @@ def save_contractor(conn, cur, form_data):
     )
 
     cur.execute(
-        "SELECT id FROM erp.contractors WHERE lower(contractor_name) = lower(%s) AND deleted_at IS NULL",
+        "SELECT id FROM erp.contractors WHERE lower(contractor_name) = lower(%s) "
+        "AND deleted_at IS NULL FOR UPDATE",
         (original_name,),
     )
     existing = cur.fetchone()
@@ -351,6 +364,15 @@ def save_contractor(conn, cur, form_data):
         raise ValueError("Original contractor not found in sheet.")
     if not is_edit and existing is not None:
         raise ValueError("A contractor with this name already exists.")
+    if is_edit:
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.contractors",
+            existing["id"],
+            form_data,
+            lambda: _load_contractors(cur, only_id=existing["id"]),
+            f'Contractor "{original_name}"',
+        )
 
     if is_edit and new_name.lower() != original_name.lower():
         cur.execute(

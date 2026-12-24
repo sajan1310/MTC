@@ -181,6 +181,7 @@ App.Contractor = {
     const form = document.getElementById('contractorForm');
     if (form) form.reset();
     document.getElementById('originalContractorName').value = '';
+    App.Utils.keepVersion('contractorForm', null);
     document.getElementById('contractorProfileTitle').innerText = 'Register New Contractor';
     document.getElementById('contractorSubmitBtn').innerText = 'Register Contractor';
 
@@ -205,6 +206,7 @@ App.Contractor = {
     if (form) form.reset();
 
     document.getElementById('originalContractorName').value = contractor.contractorName;
+    App.Utils.keepVersion('contractorForm', contractor);
     document.getElementById('ctrFormName').value = contractor.contractorName;
     document.getElementById('ctrFormContact').value = contractor.contact;
     document.getElementById('ctrFormAddress').value = contractor.address;
@@ -981,6 +983,8 @@ document.addEventListener('DOMContentLoaded', function () {
           } else {
             App.Contractor.openCreateModal();
           }
+        } else if (response.data?.recordChanged) {
+          await App.Contractor.loadData();
         }
         App.Utils.showToast(response.message, !response.success, response.success
           ? { type: 'contractor', value: formData.contractorName || formData.originalContractorName }

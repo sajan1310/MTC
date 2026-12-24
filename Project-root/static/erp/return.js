@@ -372,6 +372,7 @@ App.Return = {
 
     const existingReturnNumber = document.getElementById('existingReturnNumber');
     if (existingReturnNumber) existingReturnNumber.value = '';
+    App.Utils.keepVersion('returnForm', null);
 
     const modalTitle = document.getElementById('returnModalTitle');
     if (modalTitle) modalTitle.innerText = 'Log Goods Returned to Vendor';
@@ -434,6 +435,7 @@ App.Return = {
 
     const existingReturnNumber = document.getElementById('existingReturnNumber');
     if (existingReturnNumber) existingReturnNumber.value = ret.returnNumber || '';
+    App.Utils.keepVersion('returnForm', ret);
 
     const modalTitle = document.getElementById('returnModalTitle');
     if (modalTitle) modalTitle.innerText = `Edit Return #${ret.returnNumber}`;
@@ -839,6 +841,7 @@ App.Wastage = {
     this.resetToCreateMode();
 
     document.getElementById('wastageExistingId').value = w.wastageId;
+    App.Utils.keepVersion('wastageForm', w);
     document.getElementById('wastageDateInput').value = dateToInputValue(w.dateRaw, w.date);
     document.getElementById('wastageVendor').value = w.vendor || '';
     document.querySelector('#wastageForm [name="remarks"]').value = w.remarks || '';
@@ -1067,6 +1070,8 @@ App.Wastage = {
       if (res?.success) {
         await this.loadData();
         this.enterSavedMode(res.data.wastageId);
+      } else if (res?.data?.recordChanged) {
+        await this.loadData();
       }
     } catch (err) {
       App.Utils.showToast(err.message || 'Failed to log wastage.', true);
@@ -1115,6 +1120,7 @@ App.Wastage = {
     if (savedId) savedId.value = '';
     const existingId = document.getElementById('wastageExistingId');
     if (existingId) existingId.value = '';
+    App.Utils.keepVersion('wastageForm', null);
     this.setFormReadOnly(false);
     const title = document.getElementById('wastageModalTitle');
     if (title) title.innerHTML = '<i class="bi bi-exclamation-triangle me-2"></i>Log Wastage';
@@ -1300,8 +1306,8 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
               safeModalHide('returnGoodsModal');
             }
-          } else {
-            safeModalHide('returnGoodsModal');
+          } else if (res?.data?.recordChanged) {
+            await App.Return.loadData();
           }
           App.Utils.showToast(res?.message || 'Return saved.', !res?.success, res?.success
             ? { type: 'return', value: res.data?.returnNumber || formData.returnNumber }

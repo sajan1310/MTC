@@ -788,6 +788,7 @@ App.PO = {
 
     const existingPoNumber = document.getElementById('existingPoNumber');
     if (existingPoNumber) existingPoNumber.value = '';
+    App.Utils.keepVersion('poForm', null);
 
     const formTitle = document.getElementById('formTitle');
     if (formTitle)
@@ -906,6 +907,7 @@ App.PO = {
 
     const existingPoNumber = document.getElementById('existingPoNumber');
     if (existingPoNumber) existingPoNumber.value = po.poNumber || '';
+    App.Utils.keepVersion('poForm', po);
 
     const formTitle = document.getElementById('formTitle');
     if (formTitle)
@@ -1328,8 +1330,8 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
           safeModalHide('editPoModal');
         }
-      } else {
-        safeModalHide('editPoModal');
+      } else if (res?.data?.recordChanged) {
+        await App.PO.loadData();
       }
       App.Utils.showToast(res?.message || 'PO saved.', !res?.success, res?.success
         ? { type: 'po', value: res.data?.po?.poNumber || formData.existingPoNumber || formData.poNumber }

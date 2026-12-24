@@ -223,6 +223,9 @@ def call(method: str):
             # Expected, user-correctable (bad input, business-rule violation) --
             # safe to show verbatim, same behaviour as before this change.
             result = build_response(False, None, str(exc))
+            # What the screen needs to act on the refusal, when the error says
+            # (edit_guard.RecordChanged). build_response blanks a refusal's data.
+            result["data"] = getattr(exc, "data", None)
         except Exception:  # noqa: BLE001 -- see _DOMAIN_ERROR_TYPES above
             # Anything else is a bug, not a validation message: str(exc) here
             # could be a raw psycopg2/AttributeError/KeyError message exposing

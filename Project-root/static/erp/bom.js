@@ -756,6 +756,7 @@ App.BOM = {
     if (form) form.reset();
 
     document.getElementById('bomProductId').value = '';
+    App.Utils.keepVersion('bomForm', null);
     document.getElementById('bomVisibleProductId').value = 'Generating...';
     document.getElementById('bomFormTitle').innerText = 'Create Product BOM';
     document.getElementById('bomSubmitBtn').innerText = 'Save Product BOM';
@@ -791,6 +792,7 @@ App.BOM = {
     if (form) form.reset();
 
     document.getElementById('bomProductId').value = bom.productId;
+    App.Utils.keepVersion('bomForm', bom);
     document.getElementById('bomVisibleProductId').value = bom.productId;
     document.getElementById('bomProductName').value = bom.productName;
     document.getElementById('bomRemarks').value = bom.remarks || '';
@@ -831,6 +833,7 @@ App.BOM = {
     if (form) form.reset();
 
     document.getElementById('bomProductId').value = '';
+    App.Utils.keepVersion('bomForm', null);
     document.getElementById('bomVisibleProductId').value = 'Generating...';
     document.getElementById('bomProductName').value = bom.productName;
     document.getElementById('bomRemarks').value = bom.remarks || '';
@@ -1454,6 +1457,7 @@ App.BOM = {
     return {
       formData: {
         productId,
+        expectedVersion: document.querySelector('#bomForm [name="expectedVersion"]')?.value || '',
         productName,
         remarks,
         components: JSON.stringify(components),
@@ -1567,6 +1571,8 @@ document.addEventListener('DOMContentLoaded', function () {
             await App.BOM.loadData();
             await App.BOM.openCreateModal();
           }
+        } else if (response.data?.recordChanged) {
+          await App.BOM.loadData();
         }
         App.Utils.showToast(response.message, !response.success, response.success
           ? { type: 'bom', value: response.data?.product?.productId || formData.productId }

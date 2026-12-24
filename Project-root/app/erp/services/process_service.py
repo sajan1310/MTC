@@ -72,6 +72,7 @@ import re
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import items_service
 from . import rename_utils
 from .current_user import get_current_user_id
@@ -127,8 +128,13 @@ def _get_all_processes(cur) -> list:
         WHERE deleted_at IS NULL
         """
     )
+    rows = cur.fetchall()
+    # Of the process itself. Its components and Linked Processes, which the
+    # form reads as it opens, have their own: _recipe_version.
+    versions = edit_guard.versions(rows, "process_id")
     return [
         {
+            "version": versions[row["process_id"]],
             "processId": row["process_id"],
             "processName": row["process_name"],
             "sequence": row["sequence"],
@@ -141,8 +147,16 @@ def _get_all_processes(cur) -> list:
             "primaryColorAxis": row["primary_color_axis"] or "",
             "dispatchDifferentiator": row["dispatch_differentiator"] or "",
         }
-        for row in cur.fetchall()
+        for row in rows
     ]
+
+
+def _find_process(cur, process_id: str):
+    """One process as getProcessData gives it, or None."""
+    wanted = process_id.lower()
+    return next(
+        (p for p in _get_all_processes(cur) if p["processId"].lower() == wanted), None
+    )
 
 
 def _process_lookup_by_id(cur) -> dict:
@@ -686,7 +700,8 @@ def save_process(conn, cur, form_data):
     old_process_name = ""
     if is_edit:
         cur.execute(
-            "SELECT id, output_item_name, process_name FROM erp.process_master WHERE lower(process_id) = lower(%s) AND deleted_at IS NULL",
+            "SELECT id, output_item_name, process_name FROM erp.process_master "
+            "WHERE lower(process_id) = lower(%s) AND deleted_at IS NULL FOR UPDATE",
             (process_id_input,),
         )
         existing_row = cur.fetchone()
@@ -695,6 +710,21 @@ def save_process(conn, cur, form_data):
         existing_id = existing_row["id"]
         old_output_item_name = existing_row["output_item_name"] or ""
         old_process_name = existing_row["process_name"] or ""
+        for sent, load in (
+            ("expectedVersion", lambda: [_find_process(cur, process_id_input)]),
+            (
+                "expectedRecipeVersion",
+                lambda: [{"version": _recipe_version(cur, process_id_input)}],
+            ),
+        ):
+            edit_guard.refuse_if_changed(
+                cur,
+                "erp.process_master",
+                existing_id,
+                {"expectedVersion": form_data.get(sent)},
+                load,
+                f'Process "{old_process_name}"',
+            )
 
     # Duplicate Lot Prefix -- across EVERY non-deleted process, active or
     # not (excludes the row being edited).
@@ -830,14 +860,7 @@ def save_process(conn, cur, form_data):
     # Read this process's own just-written row back so the client can
     # patch it into an already-loaded list in place instead of a full
     # reload.
-    fresh_process = next(
-        (
-            p
-            for p in _get_all_processes(cur)
-            if p["processId"].lower() == result_process_id.lower()
-        ),
-        None,
-    )
+    fresh_process = _find_process(cur, result_process_id)
 
     return build_response(
         True, {"processId": result_process_id, "process": fresh_process}, message
@@ -991,13 +1014,30 @@ def _fetch_process_components(cur, process_id="") -> list:
     ]
 
 
+def _recipe_version(cur, process_id: str) -> str:
+    """edit_guard's, of one process's components and Linked Processes: what
+    its form reads as it opens, and replaces whole when it saves.
+
+    The links in no particular order: a save from the process at the other end
+    writes them again, and that alone changes nothing here."""
+    links = sorted(
+        repr([v for k, v in link.items() if k != "otherProcessName"])
+        for link in _fetch_process_color_links(cur, process_id)
+    )
+    return edit_guard.version_of([_fetch_process_components(cur, process_id), links])
+
+
 @rpc_method("getProcessComponentsData")
 def get_process_components_data(process_id=""):
     with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
         _conn,
         cur,
     ):
-        return build_response(True, _fetch_process_components(cur, process_id))
+        result = build_response(True, _fetch_process_components(cur, process_id))
+        if str(process_id or "").strip():
+            # For the form to send back (save_process, expectedRecipeVersion).
+            result["version"] = _recipe_version(cur, process_id)
+    return result
 
 
 @rpc_method("refreshProcessComponentsFromItemsMaster", mutation=True)
@@ -1461,76 +1501,81 @@ def save_item_process_mappings(conn, cur, item_name, size="", mappings=None):
 # ─────────────────────────────────────────────────────────────────────────
 
 
-@rpc_method("getProcessColorLinksData")
-def get_process_color_links_data(process_id):
+def _fetch_process_color_links(cur, process_id: str) -> list:
+    """One process's Linked Processes, on the CALLER'S cursor."""
     target = str(process_id or "").strip()
     if not target:
-        return build_response(True, [])
+        return []
 
+    cur.execute(
+        "SELECT id, process_id, process_name FROM erp.process_master WHERE deleted_at IS NULL"
+    )
+    by_db_id = {row["id"]: row for row in cur.fetchall()}
+    target_id = next(
+        (
+            db_id
+            for db_id, row in by_db_id.items()
+            if (row["process_id"] or "").lower() == target.lower()
+        ),
+        None,
+    )
+
+    records = []
+    if target_id is not None:
+        cur.execute(
+            """
+            SELECT process_a_id, color_a, process_b_id, color_b, axis_a_key, axis_b_key
+            FROM erp.process_color_links WHERE process_a_id = %s OR process_b_id = %s
+            """,
+            (target_id, target_id),
+        )
+        for link in cur.fetchall():
+            # process_color_links has no deleted_at of its own (a
+            # preference row with no independent lifecycle, same as
+            # process_components) and ON DELETE CASCADE only fires on a
+            # hard delete -- delete_process only soft-deletes
+            # process_master, so a link whose other side is gone is
+            # skipped here rather than relying on the FK to have
+            # removed it already (same "invisible via the parent's
+            # deleted_at" treatment po_lines/bill_lines get).
+            if link["process_a_id"] == target_id:
+                other = by_db_id.get(link["process_b_id"])
+                if other is None:
+                    continue
+                records.append(
+                    {
+                        "otherProcessId": other["process_id"],
+                        "otherProcessName": other["process_name"],
+                        "myColor": link["color_a"],
+                        "theirColor": link["color_b"],
+                        "myAxisKey": link["axis_a_key"] or "",
+                        "theirAxisKey": link["axis_b_key"] or "",
+                    }
+                )
+            else:
+                other = by_db_id.get(link["process_a_id"])
+                if other is None:
+                    continue
+                records.append(
+                    {
+                        "otherProcessId": other["process_id"],
+                        "otherProcessName": other["process_name"],
+                        "myColor": link["color_b"],
+                        "theirColor": link["color_a"],
+                        "myAxisKey": link["axis_b_key"] or "",
+                        "theirAxisKey": link["axis_a_key"] or "",
+                    }
+                )
+    return records
+
+
+@rpc_method("getProcessColorLinksData")
+def get_process_color_links_data(process_id):
     with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
         _conn,
         cur,
     ):
-        cur.execute(
-            "SELECT id, process_id, process_name FROM erp.process_master WHERE deleted_at IS NULL"
-        )
-        by_db_id = {row["id"]: row for row in cur.fetchall()}
-        target_id = next(
-            (
-                db_id
-                for db_id, row in by_db_id.items()
-                if (row["process_id"] or "").lower() == target.lower()
-            ),
-            None,
-        )
-
-        records = []
-        if target_id is not None:
-            cur.execute(
-                """
-                SELECT process_a_id, color_a, process_b_id, color_b, axis_a_key, axis_b_key
-                FROM erp.process_color_links WHERE process_a_id = %s OR process_b_id = %s
-                """,
-                (target_id, target_id),
-            )
-            for link in cur.fetchall():
-                # process_color_links has no deleted_at of its own (a
-                # preference row with no independent lifecycle, same as
-                # process_components) and ON DELETE CASCADE only fires on a
-                # hard delete -- delete_process only soft-deletes
-                # process_master, so a link whose other side is gone is
-                # skipped here rather than relying on the FK to have
-                # removed it already (same "invisible via the parent's
-                # deleted_at" treatment po_lines/bill_lines get).
-                if link["process_a_id"] == target_id:
-                    other = by_db_id.get(link["process_b_id"])
-                    if other is None:
-                        continue
-                    records.append(
-                        {
-                            "otherProcessId": other["process_id"],
-                            "otherProcessName": other["process_name"],
-                            "myColor": link["color_a"],
-                            "theirColor": link["color_b"],
-                            "myAxisKey": link["axis_a_key"] or "",
-                            "theirAxisKey": link["axis_b_key"] or "",
-                        }
-                    )
-                else:
-                    other = by_db_id.get(link["process_a_id"])
-                    if other is None:
-                        continue
-                    records.append(
-                        {
-                            "otherProcessId": other["process_id"],
-                            "otherProcessName": other["process_name"],
-                            "myColor": link["color_b"],
-                            "theirColor": link["color_a"],
-                            "myAxisKey": link["axis_b_key"] or "",
-                            "theirAxisKey": link["axis_a_key"] or "",
-                        }
-                    )
-
+        records = _fetch_process_color_links(cur, process_id)
     return build_response(True, records)
 
 

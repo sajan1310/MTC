@@ -243,6 +243,7 @@ App.Dispatch = {
       if (!bill) {
         bill = {
           dispatchNumber: d.dispatchNumber,
+          version: d.version,
           dispatchDate: d.dispatchDate,
           dateRaw: d.dateRaw,
           orderNumber: d.orderNumber,
@@ -894,6 +895,7 @@ App.Dispatch = {
     if (form) form.reset();
 
     document.getElementById('dispatchNumberHidden').value = '';
+    App.Utils.keepVersion('dispatchForm', null);
     document.getElementById('dispatchVisibleNumber').value = '';
     document.getElementById('dispatchDate').value = todayIso();
     App.State.dispatchEditOriginalQtyByProduct = {};
@@ -1070,6 +1072,7 @@ App.Dispatch = {
     if (form) form.reset();
 
     document.getElementById('dispatchNumberHidden').value = b.dispatchNumber;
+    App.Utils.keepVersion('dispatchForm', b);
     document.getElementById('dispatchVisibleNumber').value = b.dispatchNumber;
     // Editing an existing bill is never a plan conversion -- see
     // openCreateDispatchModal's own comment for why this is cleared here too.
@@ -1197,6 +1200,8 @@ document.addEventListener('DOMContentLoaded', function () {
             if (formData.sourcePlanLineIds) await App.DispatchPlan._reload();
             App.Dispatch.openCreateDispatchModal('');
           }
+        } else if (res.data?.recordChanged) {
+          await App.Dispatch.loadDispatchData();
         }
         App.Utils.showToast(res.message, !res.success, res.success
           ? { type: 'dispatch', value: res.data?.dispatchNumber || formData.existingDispatchNumber }

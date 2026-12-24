@@ -1487,8 +1487,31 @@ const App = {
       toastEl.classList.add(isError ? 'bg-danger' : 'bg-success');
 
       if (typeof bootstrap !== 'undefined') {
-        bootstrap.Toast.getOrCreateInstance(toastEl).show();
+        // An error stays up long enough to be read: one that says what to do
+        // next doesn't fit in the three seconds of "Bill saved."
+        bootstrap.Toast.getInstance(toastEl)?.dispose();
+        const delay = isError ? Math.max(3000, String(message || '').length * 70) : 3000;
+        new bootstrap.Toast(toastEl, { delay }).show();
       }
+    },
+
+    // Which copy of a saved record a form was filled from. It goes back with
+    // the save, and the server refuses the save if somebody has changed the
+    // record since: the form would put the old values back over theirs.
+    // Called as the form is filled, with the record it is filled from --
+    // never as it is saved, when the list behind may have been read again.
+    // A new record has no version.
+    keepVersion(formId, record, name = 'expectedVersion') {
+      const form = document.getElementById(formId);
+      if (!form) return;
+      let field = form.querySelector(`input[name="${name}"]`);
+      if (!field) {
+        field = document.createElement('input');
+        field.type = 'hidden';
+        field.name = name;
+        form.append(field);
+      }
+      field.value = record?.version || '';
     },
 
     confirmAction(message, callback) {

@@ -117,6 +117,7 @@ def _load_return_list(cur, only_header_id=None) -> list:
 
     cur.execute(query, params)
     rows = cur.fetchall()
+    versions = edit_guard.versions(rows, "header_id")
 
     return_map: dict = {}
     for row in rows:
@@ -131,6 +132,7 @@ def _load_return_list(cur, only_header_id=None) -> list:
                 "contact": row["contact"] or "",
                 "billNumber": row["bill_number"] or "",
                 "remarks": row["remarks"] or "",
+                "version": versions[row["header_id"]],
                 "items": [],
                 "totalQty": 0.0,
                 "totalAmount": 0.0,
@@ -218,6 +220,14 @@ def save_return(conn, cur, form_data):
                 f"Original Return #{old_return_number} not found in sheet. Edit aborted to prevent data corruption."
             )
         header_id = saved["id"]
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.return_headers",
+            header_id,
+            form_data,
+            lambda: _load_return_list(cur, only_header_id=header_id),
+            f"Return #{old_return_number}",
+        )
 
         # The phone's form shows no return number, contact or narration. Until
         # its v128 it sent the last two all the same, always blank, and a

@@ -38,6 +38,7 @@ from . import document_numbers
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import items_service
 from . import return_service
 from . import units_service
@@ -81,23 +82,24 @@ def _find_item_id(cur, name: str, size: str):
     return row["id"] if row else None
 
 
-@rpc_method("getIssueData")
-def get_issue_data():
-    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
-        _conn,
-        cur,
-    ):
-        cur.execute(
-            """
-            SELECT h.id AS header_id, h.issue_id, h.issue_date, h.issued_to, h.reference, h.vendor, h.remarks,
-                   l.item_name, l.size, l.qty, l.unit, l.base_qty, l.rate
-            FROM erp.issue_headers h
-            JOIN erp.issue_lines l ON l.header_id = h.id
-            WHERE h.deleted_at IS NULL
-            ORDER BY h.id, l.id
-            """
-        )
-        rows = cur.fetchall()
+def _load_issue_list(cur, only_header_id=None) -> list:
+    """Core of getIssueData, or just one record of it for save_issue_stock."""
+    query = """
+        SELECT h.id AS header_id, h.issue_id, h.issue_date, h.issued_to, h.reference, h.vendor, h.remarks,
+               l.item_name, l.size, l.qty, l.unit, l.base_qty, l.rate
+        FROM erp.issue_headers h
+        JOIN erp.issue_lines l ON l.header_id = h.id
+        WHERE h.deleted_at IS NULL
+        """
+    params: list = []
+    if only_header_id is not None:
+        query += " AND h.id = %s"
+        params.append(only_header_id)
+    query += " ORDER BY h.id, l.id"
+
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    versions = edit_guard.versions(rows, "header_id")
 
     issue_map: dict = {}
     for row in rows:
@@ -112,6 +114,7 @@ def get_issue_data():
                 "reference": row["reference"] or "",
                 "vendor": row["vendor"] or "",
                 "remarks": row["remarks"] or "",
+                "version": versions[row["header_id"]],
                 "items": [],
                 "totalQty": 0.0,
                 "totalValue": 0.0,
@@ -144,6 +147,16 @@ def get_issue_data():
     for r in records:
         del r["_headerId"]
 
+    return records
+
+
+@rpc_method("getIssueData")
+def get_issue_data():
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        records = _load_issue_list(cur)
     return build_response(True, records)
 
 
@@ -175,7 +188,8 @@ def save_issue_stock(conn, cur, form_data):
     header_id = None
     if is_edit:
         cur.execute(
-            "SELECT id FROM erp.issue_headers WHERE lower(issue_id) = lower(%s) AND deleted_at IS NULL",
+            "SELECT id FROM erp.issue_headers "
+            "WHERE lower(issue_id) = lower(%s) AND deleted_at IS NULL FOR UPDATE",
             (existing_issue_id,),
         )
         existing = cur.fetchone()
@@ -184,6 +198,14 @@ def save_issue_stock(conn, cur, form_data):
                 f"Original issue {existing_issue_id} not found. Edit aborted to prevent data corruption."
             )
         header_id = existing["id"]
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.issue_headers",
+            header_id,
+            form_data,
+            lambda: _load_issue_list(cur, only_header_id=header_id),
+            f"Issue {existing_issue_id}",
+        )
 
     issued_to = str(form_data.get("issuedTo") or "").strip()
     if not issued_to:

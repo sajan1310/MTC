@@ -442,6 +442,7 @@ def _load_bill_list(cur, only_header_id=None) -> list:
 
     item_unit_map = items_service.get_item_unit_info_map(cur) if rows else {}
     units_map = units_service.get_units_map(cur) if rows else {}
+    versions = edit_guard.versions(rows, "header_id")
 
     bill_map: dict = {}
     for row in rows:
@@ -468,6 +469,7 @@ def _load_bill_list(cur, only_header_id=None) -> list:
                 # Whether this Labor Job bill put its goods in the Warehouse
                 # Pool. Set from its lines below, for the form to reopen on.
                 "addToPool": False,
+                "version": versions[row["header_id"]],
                 "items": [],
                 "totalQty": 0.0,
                 "totalAmount": 0.0,
@@ -620,6 +622,14 @@ def save_bill(conn, cur, form_data):
                 f'Original Bill #{old_bill_number} for vendor "{old_vendor}" not found in sheet. Edit aborted to prevent data corruption.'
             )
         header_id = saved["id"]
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.bill_headers",
+            header_id,
+            form_data,
+            lambda: _load_bill_list(cur, only_header_id=header_id),
+            f"Bill #{old_bill_number}",
+        )
         cur.execute(
             """
             SELECT bool_or(labor) AS labor,

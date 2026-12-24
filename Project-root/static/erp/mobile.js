@@ -654,7 +654,7 @@ MApp.Util = {
     try {
       const res = await Api.mutateWithId(method, Api.newMutationId(), ...args);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save. Please try again.');
+        this.saveRefused(res, 'Could not save. Please try again.');
         return res || { success: false };
       }
       if (successMsg) MApp.Toast.success(successMsg);
@@ -663,6 +663,25 @@ MApp.Util = {
       MApp.Toast.error(err.message || 'Could not reach the server. Please try again.');
       return { success: false, _networkError: true };
     }
+  },
+
+  // Every edit form sends back the version of the record it was opened on
+  // (expectedVersion), and the server refuses the save if somebody has
+  // changed the record since: the form would put the old values back over
+  // theirs. That message says what to do next, so it stays until it is
+  // closed. True for that refusal: the list under the form is then read
+  // again, so that opening the record again shows the change.
+  saveRefused(res, fallback) {
+    const message = (res && res.message) || fallback;
+    const changed = this.recordChanged(res);
+    if (this._closeRefusal) this._closeRefusal(); // the one before it, if still up
+    this._closeRefusal = changed ? MApp.Toast.sticky(message, { type: 'error' }) : null;
+    if (!changed) MApp.Toast.error(message);
+    return changed;
+  },
+
+  recordChanged(res) {
+    return !!(res && res.data && res.data.recordChanged);
   },
 
   // A native confirm() is a deliberately small choice here -- every other
@@ -8563,7 +8582,10 @@ MApp.Production = {
       formData.productName = this.selection.productName || '';
     }
 
-    if (this.editingLot) formData.rowIdx = this.editingLot.rowIdx;
+    if (this.editingLot) {
+      formData.rowIdx = this.editingLot.rowIdx;
+      formData.expectedVersion = this.editingLot.version;
+    }
 
     // Left out unless references loaded: the server then keeps what the lot
     // is connected to, so an edit made offline can't wipe it.
@@ -8584,7 +8606,7 @@ MApp.Production = {
     try {
       const res = await Api.mutateWithId('saveProduction', mutationId, formData);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save this lot.');
+        if (MApp.Util.saveRefused(res, 'Could not save this lot.')) this.load({ keep: true });
         MApp.Util.setSheetBusy('log-lot-body', 'log-lot-save-btn', false, null, idleLabel);
         this._applyCascadeEnabledStates();
         return;
@@ -9257,6 +9279,7 @@ MApp.Dispatch = {
     const header = groupLines[0];
 
     this.editingDispatchNumber = dispatchNumber;
+    this.editingVersion = header.version;
     this.selection = { clientName: header.clientName || '', logisticsContractor: header.logisticsContractor || '' };
     // There is no rate box here, so a line's rate rides along with it. Left
     // out, it was saved as 0: a corrected GR number took 51,861 to nothing.
@@ -9480,7 +9503,10 @@ MApp.Dispatch = {
       grNumber: (document.getElementById('dispatch-gr-number')?.value || '').trim(),
       remarks: (document.getElementById('dispatch-remarks')?.value || '').trim()
     };
-    if (this.editingDispatchNumber) formData.existingDispatchNumber = this.editingDispatchNumber;
+    if (this.editingDispatchNumber) {
+      formData.existingDispatchNumber = this.editingDispatchNumber;
+      formData.expectedVersion = this.editingVersion;
+    }
 
     const isEdit = !!this.editingDispatchNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Save Dispatch';
@@ -9490,7 +9516,7 @@ MApp.Dispatch = {
     try {
       const res = await Api.mutateWithId('saveDispatch', mutationId, formData);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save this dispatch.');
+        if (MApp.Util.saveRefused(res, 'Could not save this dispatch.')) this.load({ keep: true });
         MApp.Util.setSheetBusy('new-dispatch-body', 'new-dispatch-save-btn', false, null, idleLabel);
         return;
       }
@@ -9698,6 +9724,7 @@ MApp.Returns = {
   async openEditSheet(record) {
     const stale = MApp.Util.openGuard(this);
     this.editingReturnNumber = record.returnNumber;
+    this.editingVersion = record.version;
     // The contact and the narrations have no box here; they are carried so
     // that the save sends them back. Sent as blank, they were wiped.
     this.selection = { vendor: record.vendor || '', contact: record.contact || '' };
@@ -9893,6 +9920,7 @@ MApp.Returns = {
     if (this.editingReturnNumber) {
       formData.existingReturnNumber = this.editingReturnNumber;
       formData.returnNumber = this.editingReturnNumber;
+      formData.expectedVersion = this.editingVersion;
     }
 
     const isEdit = !!this.editingReturnNumber;
@@ -9903,7 +9931,7 @@ MApp.Returns = {
     try {
       const res = await Api.mutateWithId('saveReturn', mutationId, formData);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save this return.');
+        if (MApp.Util.saveRefused(res, 'Could not save this return.')) this.load({ keep: true });
         MApp.Util.setSheetBusy('log-return-body', 'log-return-save-btn', false, null, idleLabel);
         return;
       }
@@ -10553,6 +10581,7 @@ MApp.PO = {
   async openEditSheet(po) {
     const stale = MApp.Util.openGuard(this);
     this.editingPoNumber = po.poNumber;
+    this.editingVersion = po.version;
     this.selection = { vendor: po.vendor || '', contact: po.contact || '' };
     // Narration carried across: without it, saving an edit from the phone
     // sent every line's narration as blank and wiped them on the server.
@@ -10853,7 +10882,10 @@ MApp.PO = {
     };
     // Its Description and Supplier PO Remarks are not shown here, so they are
     // left out: the server keeps what a save doesn't mention.
-    if (this.editingPoNumber) formData.existingPoNumber = this.editingPoNumber;
+    if (this.editingPoNumber) {
+      formData.existingPoNumber = this.editingPoNumber;
+      formData.expectedVersion = this.editingVersion;
+    }
 
     const isEdit = !!this.editingPoNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Save PO';
@@ -10863,7 +10895,7 @@ MApp.PO = {
     try {
       const res = await Api.mutateWithId('savePO', mutationId, formData);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save this PO.');
+        if (MApp.Util.saveRefused(res, 'Could not save this PO.')) this._refreshLedger();
         MApp.Util.setSheetBusy('new-po-body', 'new-po-save-btn', false, null, idleLabel);
         return;
       }
@@ -11088,6 +11120,7 @@ MApp.Bill = {
     const mySeq = ++this._formSeq;
     this.editingBillNumber = bill ? bill.billNumber : null;
     this.editingBillVendor = bill ? bill.vendor : null;
+    this.editingVersion = bill ? bill.version : null;
     this.labor = bill && bill.billType === 'LABOR' ? { addToPool: !!bill.addToPool } : null;
     this.selection = { vendor: bill ? bill.vendor : '', contact: bill ? bill.contact : '' };
     clearTimeout(this._matchTimer);
@@ -11640,6 +11673,7 @@ MApp.Bill = {
     if (this.editingBillNumber) {
       formData.existingBillNumber = this.editingBillNumber;
       formData.existingVendor = this.editingBillVendor;
+      formData.expectedVersion = this.editingVersion;
     }
 
     // Stock-correction conflict check, mirroring desktop's pre-save flow in
@@ -11679,6 +11713,7 @@ MApp.Bill = {
       this.openLedgerSheet();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.openLedgerSheet();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = isEdit ? 'Save Changes' : 'Save Bill'; }
   },
 
@@ -12117,7 +12152,10 @@ MApp.Issue = {
     };
     // The issueId itself never changes on edit -- it has no override
     // field, same as on create (see issue_service.py).
-    if (this.editingIssueId) formData.existingIssueId = this.editingIssueId;
+    if (this.editingIssueId) {
+      formData.existingIssueId = this.editingIssueId;
+      formData.expectedVersion = this._editingRecord.version;
+    }
 
     const isEdit = !!this.editingIssueId;
     const saveBtn = document.getElementById('issue-form-save-btn');
@@ -12131,6 +12169,7 @@ MApp.Issue = {
       this.open();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.open();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = isEdit ? 'Save Changes' : 'Log Issue'; }
   },
 
@@ -12677,7 +12716,10 @@ MApp.Wastage = {
           qty: l.qty, reason: l.reason || ''
         })))
     };
-    if (this.editingWastageId) formData.existingWastageId = this.editingWastageId;
+    if (this.editingWastageId) {
+      formData.existingWastageId = this.editingWastageId;
+      formData.expectedVersion = this._editingRecord.version;
+    }
 
     const isEdit = !!this.editingWastageId;
     const saveBtn = document.getElementById('wastage-form-save-btn');
@@ -12695,6 +12737,7 @@ MApp.Wastage = {
       this.open();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.open();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = isEdit ? 'Save Changes' : 'Log Wastage'; }
   },
 
@@ -13090,6 +13133,7 @@ MApp.Items = {
     if (this.editingItem) {
       formData.originalName = this.editingItem.name;
       formData.originalSize = this.editingItem.size || '';
+      formData.expectedVersion = this.editingItem.version;
     } else {
       const initialStockEl = document.getElementById('item-form-initial-stock');
       if (initialStockEl && initialStockEl.value !== '') formData.itemInitialStock = MApp.Util.toNumber(initialStockEl.value);
@@ -13107,6 +13151,7 @@ MApp.Items = {
       this.openLookupSheet();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.openLookupSheet();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
   },
 
@@ -14099,7 +14144,10 @@ MApp.Directory = {
 
     const formData = { [cfg.nameFormKey]: values.name };
     cfg.fields.forEach(f => { formData[f.key] = values[f.key] || ''; });
-    if (this.editingRecord) formData[cfg.identityKey] = this.editingRecord.name;
+    if (this.editingRecord) {
+      formData[cfg.identityKey] = this.editingRecord.name;
+      formData.expectedVersion = this.editingRecord.version;
+    }
 
     const saveBtn = document.getElementById('entity-form-save-btn');
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
@@ -14108,10 +14156,10 @@ MApp.Directory = {
     if (res.success) {
       this.closeForm();
       this.open(this.type);
-    } else if (saveBtn) {
-      saveBtn.disabled = false;
-      saveBtn.textContent = 'Save';
+      return;
     }
+    if (MApp.Util.recordChanged(res)) this.open(this.type);
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
   },
 
   async deleteEntity() {
@@ -15044,13 +15092,19 @@ MApp.Process = {
         // A newer openForm() call superseded this one while we were
         // awaiting -- don't let this stale response repaint the form.
         if (mySeq !== this._formSeq) return;
-        const allComponents = (compRes && compRes.success) ? (compRes.data || []) : [];
+        // Not opened without them: Save would store the process as having
+        // no components and no Linked Processes.
+        for (const res of [compRes, linksRes]) {
+          if (!res || !res.success) throw new Error((res && res.message) || 'please try again.');
+        }
+        this.editingRecipeVersion = compRes.version;
+        const allComponents = compRes.data || [];
         const editable = allComponents.filter(c => this._isEditableRow(c));
         this.preservedComponents = allComponents.filter(c => !this._isEditableRow(c));
         this.lines = editable.length > 0
           ? editable.map(c => ({ ...c }))
           : [{ itemName: '', size: '', unit: '', qtyPerUnit: '', remarks: '' }];
-        this.preservedColorLinks = (linksRes && linksRes.success) ? (linksRes.data || []) : [];
+        this.preservedColorLinks = linksRes.data || [];
       }
 
       document.getElementById('process-form-body').innerHTML = this._formHtml(process);
@@ -15219,6 +15273,8 @@ MApp.Process = {
     const isEdit = !!this.editingProcess;
     if (isEdit) {
       formData.processId = this.editingProcess.processId;
+      formData.expectedVersion = this.editingProcess.version;
+      formData.expectedRecipeVersion = this.editingRecipeVersion;
       // Resent as saved: the Color Axes these name come only from the pool
       // rows and colour sub-groups this screen preserves untouched, so the
       // desktop's choices still hold. Left out, saveProcess read them as
@@ -15259,6 +15315,7 @@ MApp.Process = {
       this.open();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.open();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Process'; }
   },
 
@@ -15717,7 +15774,10 @@ document.getElementById('bom-form-body').innerHTML = this._formHtml(product);
       })))
     };
     const isEdit = !!this.editingProduct;
-    if (isEdit) formData.productId = this.editingProduct.productId;
+    if (isEdit) {
+      formData.productId = this.editingProduct.productId;
+      formData.expectedVersion = this.editingProduct.version;
+    }
 
     const saveBtn = document.getElementById('bom-form-save-btn');
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
@@ -15726,7 +15786,7 @@ document.getElementById('bom-form-body').innerHTML = this._formHtml(product);
       const res = await Api.mutateWithId('saveBOM', Api.newMutationId(), formData, this.token);
       if (!res || !res.success) {
         if (this._isAccessError(res)) { this.closeForm(); this._resetToken(); return; }
-        MApp.Toast.error((res && res.message) || 'Could not save this recipe.');
+        if (MApp.Util.saveRefused(res, 'Could not save this recipe.')) this._loadList();
         if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Recipe'; }
         return;
       }
@@ -17613,6 +17673,7 @@ this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
 
     const payload = {
       orderNumber: this.editing ? this.editing.orderNumber : '',
+      expectedVersion: this.editing ? this.editing.version : undefined,
       clientName: client,
       status: this.selection.status,
       orderDate: document.getElementById('client-order-date')?.value || '',
@@ -17624,6 +17685,7 @@ this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     const res = await MApp.Util.mutateSimple('saveClientOrder', [payload], null);
     if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+    if (MApp.Util.recordChanged(res)) this.open();
     if (!res.success) return;
 
     // The server's message is the only place that says how many lines

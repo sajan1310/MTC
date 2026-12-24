@@ -234,6 +234,7 @@ App.Vendor = {
     const vForm = document.getElementById('vendorForm');
     if (vForm) vForm.reset();
     document.getElementById('originalVendorName').value = '';
+    App.Utils.keepVersion('vendorForm', null);
     document.getElementById('vendorProfileTitle').innerText = 'Register New Vendor';
     document.getElementById('vendorSubmitBtn').innerText = 'Register Vendor';
 
@@ -264,6 +265,7 @@ App.Vendor = {
     if (vForm) vForm.reset();
 
     document.getElementById('originalVendorName').value = vendor.name;
+    App.Utils.keepVersion('vendorForm', vendor);
     document.getElementById('vFormName').value = vendor.name;
     document.getElementById('vFormContact').value = vendor.contact;
     document.getElementById('vFormAddress').value = vendor.address;
@@ -535,6 +537,8 @@ document.addEventListener('DOMContentLoaded', function () {
           } else {
             App.Vendor.openCreateModal();
           }
+        } else if (res.data?.recordChanged) {
+          App.Vendor.loadData();
         }
         App.Utils.showToast(res.message, !res.success, res.success
           ? { type: 'vendor', value: formData.vendorName || formData.originalVendorName }

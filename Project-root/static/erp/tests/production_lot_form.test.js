@@ -58,6 +58,7 @@ function installGlobals() {
       select2DropdownParent: () => null,
       select2Matcher: () => null,
       setFormButtonsForMode: () => {},
+      keepVersion: () => {},
       renderPagination: () => {},
       showToast: () => {},
       // Table load/error states (UX-001). Real implementations live in

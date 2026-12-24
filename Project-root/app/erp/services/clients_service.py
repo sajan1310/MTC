@@ -80,6 +80,7 @@ import psycopg2.extras
 
 import database
 from . import bom_service
+from . import edit_guard
 from . import process_service
 from . import production_service
 from . import rename_utils
@@ -172,17 +173,19 @@ def _rename_client_everywhere(cur, old_name: str, new_name: str) -> None:
         rename_utils.rename_in_column(cur, plan_lines_table, "client_name", old, new)
 
 
-@rpc_method("getClientsData")
-def get_clients_data():
-    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
-        _conn,
-        cur,
-    ):
-        cur.execute(
-            "SELECT client_name, contact, address, gstin, remarks FROM erp.clients WHERE deleted_at IS NULL"
-        )
-        rows = cur.fetchall()
-
+def _load_clients(cur, only_id=None) -> list:
+    """Core of getClientsData, or just one client of it for save_client."""
+    query = (
+        "SELECT id, client_name, contact, address, gstin, remarks "
+        "FROM erp.clients WHERE deleted_at IS NULL"
+    )
+    params: list = []
+    if only_id is not None:
+        query += " AND id = %s"
+        params.append(only_id)
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    versions = edit_guard.versions(rows, "id")
     clients = [
         {
             "name": row["client_name"],
@@ -190,10 +193,21 @@ def get_clients_data():
             "address": row["address"] or "",
             "gstin": row["gstin"] or "",
             "remarks": row["remarks"] or "",
+            "version": versions[row["id"]],
         }
         for row in rows
     ]
     clients.sort(key=lambda c: c["name"].lower())
+    return clients
+
+
+@rpc_method("getClientsData")
+def get_clients_data():
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        clients = _load_clients(cur)
     return build_response(True, clients)
 
 
@@ -217,7 +231,8 @@ def save_client(conn, cur, form_data):
     )
 
     cur.execute(
-        "SELECT id FROM erp.clients WHERE lower(client_name) = lower(%s) AND deleted_at IS NULL",
+        "SELECT id FROM erp.clients WHERE lower(client_name) = lower(%s) "
+        "AND deleted_at IS NULL FOR UPDATE",
         (original_name,),
     )
     existing = cur.fetchone()
@@ -226,6 +241,15 @@ def save_client(conn, cur, form_data):
         raise ValueError("Original client not found in sheet.")
     if not is_edit and existing is not None:
         raise ValueError("A client with this name already exists.")
+    if is_edit:
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.clients",
+            existing["id"],
+            form_data,
+            lambda: _load_clients(cur, only_id=existing["id"]),
+            f'Client "{original_name}"',
+        )
 
     if is_edit and new_name.lower() != original_name.lower():
         cur.execute(
@@ -238,12 +262,13 @@ def save_client(conn, cur, form_data):
     user_id = get_current_user_id()
 
     if is_edit:
+        client_id = existing["id"]
         cur.execute(
             """
             UPDATE erp.clients SET client_name = %s, contact = %s, address = %s, gstin = %s, remarks = %s, updated_by = %s
             WHERE id = %s
             """,
-            (new_name, contact, address, gstin, remarks, user_id, existing["id"]),
+            (new_name, contact, address, gstin, remarks, user_id, client_id),
         )
         # Plain string compare (not case-insensitive) -- a casing-only edit
         # must still cascade, matching every prior rename cascade.
@@ -251,9 +276,10 @@ def save_client(conn, cur, form_data):
             _rename_client_everywhere(cur, original_name, new_name)
     else:
         cur.execute(
-            "INSERT INTO erp.clients (client_name, contact, address, gstin, remarks, updated_by) VALUES (%s, %s, %s, %s, %s, %s)",
+            "INSERT INTO erp.clients (client_name, contact, address, gstin, remarks, updated_by) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
             (new_name, contact, address, gstin, remarks, user_id),
         )
+        client_id = cur.fetchone()["id"]
 
     message = (
         f'Client "{new_name}" updated.'
@@ -263,13 +289,7 @@ def save_client(conn, cur, form_data):
 
     # The client can patch this into an already-loaded list in place
     # instead of a full reload.
-    fresh_client = {
-        "name": new_name,
-        "contact": contact,
-        "address": address,
-        "gstin": gstin,
-        "remarks": remarks,
-    }
+    fresh_client = _load_clients(cur, only_id=client_id)[0]
 
     return build_response(True, {"name": new_name, "client": fresh_client}, message)
 
@@ -349,23 +369,25 @@ def get_next_order_number():
     return f"ORD-{n}"
 
 
-@rpc_method("getClientOrdersData")
-def get_client_orders_data():
-    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
-        _conn,
-        cur,
-    ):
-        cur.execute(
-            """
-            SELECT h.id AS header_id, h.order_number, h.order_date, h.client_name, h.status, h.order_remarks,
-                   l.product_id, l.product_name, l.qty, l.line_remarks, l.production_pushed
-            FROM erp.client_orders_headers h
-            LEFT JOIN erp.client_orders_lines l ON l.header_id = h.id
-            WHERE h.deleted_at IS NULL
-            ORDER BY h.id, l.id
-            """
-        )
-        rows = cur.fetchall()
+def _load_client_orders(cur, only_header_id=None) -> list:
+    """Core of getClientOrdersData, or just one order of it for
+    save_client_order."""
+    query = """
+        SELECT h.id AS header_id, h.order_number, h.order_date, h.client_name, h.status, h.order_remarks,
+               l.product_id, l.product_name, l.qty, l.line_remarks, l.production_pushed
+        FROM erp.client_orders_headers h
+        LEFT JOIN erp.client_orders_lines l ON l.header_id = h.id
+        WHERE h.deleted_at IS NULL
+        """
+    params: list = []
+    if only_header_id is not None:
+        query += " AND h.id = %s"
+        params.append(only_header_id)
+    query += " ORDER BY h.id, l.id"
+
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    versions = edit_guard.versions(rows, "header_id")
 
     order_map: dict = {}
     for row in rows:
@@ -379,6 +401,7 @@ def get_client_orders_data():
                 "clientName": row["client_name"] or "",
                 "status": row["status"] or "Estimate",
                 "orderRemarks": row["order_remarks"] or "",
+                "version": versions[row["header_id"]],
                 "lines": [],
             }
             order_map[order_number] = order
@@ -400,6 +423,16 @@ def get_client_orders_data():
 
     orders = list(order_map.values())
     orders.sort(key=lambda o: _natural_sort_key(o["orderNumber"]), reverse=True)
+    return orders
+
+
+@rpc_method("getClientOrdersData")
+def get_client_orders_data():
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        orders = _load_client_orders(cur)
     return build_response(True, orders)
 
 
@@ -528,13 +561,22 @@ def save_client_order(conn, cur, form_data):
     if is_edit:
         order_number = order_number_input
         cur.execute(
-            "SELECT id FROM erp.client_orders_headers WHERE lower(order_number) = lower(%s) AND deleted_at IS NULL",
+            "SELECT id FROM erp.client_orders_headers "
+            "WHERE lower(order_number) = lower(%s) AND deleted_at IS NULL FOR UPDATE",
             (order_number,),
         )
         existing = cur.fetchone()
         if existing is None:
             raise ValueError(f'PI / Estimate "{order_number}" not found.')
         header_id = existing["id"]
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.client_orders_headers",
+            header_id,
+            form_data,
+            lambda: _load_client_orders(cur, only_header_id=header_id),
+            f"PI / Estimate {order_number}",
+        )
 
         cur.execute(
             "SELECT product_id, production_pushed FROM erp.client_orders_lines WHERE header_id = %s",
@@ -677,15 +719,7 @@ def save_client_order(conn, cur, form_data):
 
     # The client can patch this into an already-loaded list in place
     # instead of a full reload.
-    fresh_order = {
-        "orderNumber": order_number,
-        "orderDate": date_utils.to_display_string(order_date) or "",
-        "dateRaw": date_utils.to_iso_string(order_date) or "",
-        "clientName": client_name,
-        "status": status,
-        "orderRemarks": order_remarks,
-        "lines": clean_lines,
-    }
+    fresh_order = _load_client_orders(cur, only_header_id=header_id)[0]
 
     return build_response(
         True, {"orderNumber": order_number, "order": fresh_order}, message

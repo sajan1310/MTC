@@ -8256,6 +8256,7 @@ App.Production = {
     if (seq !== this._compLoadSeq) return;
 
     document.getElementById('productionRowIdx').value = '';
+    App.Utils.keepVersion('productionForm', null);
     document.getElementById('productionDate').value = todayIso();
 
     this.populateProductSelect();
@@ -8311,6 +8312,7 @@ App.Production = {
     if (seq !== this._compLoadSeq) return;
 
     document.getElementById('productionRowIdx').value = p.rowIdx;
+    App.Utils.keepVersion('productionForm', p);
 
     // Normalize date string to local YYYY-MM-DD input value
     let inputDateStr = todayIso();
@@ -9573,6 +9575,8 @@ document.addEventListener('DOMContentLoaded', function () {
             if (modalEl) bootstrap.Modal.getOrCreateInstance(modalEl).hide();
           }
         }
+      } else if (response.data?.recordChanged) {
+        await App.Production.loadData();
       }
       App.Utils.showToast(response.message, !response.success, response.success
         ? { type: 'production', value: response.data?.row?.rowIdx || savedRowIdx }

@@ -814,10 +814,14 @@ def _load_dispatch_rows(cur, only_dispatch_number: str | None = None) -> list:
     query += " ORDER BY h.id, l.id"
 
     cur.execute(query, params)
+    rows = cur.fetchall()
+    # A bill's, on each of its lines. Every save gives the lines new ids.
+    versions = edit_guard.versions(rows, "dispatch_number", without=("line_id",))
 
     records = [
         {
             "lineId": row["line_id"],
+            "version": versions[row["dispatch_number"]],
             "dispatchNumber": row["dispatch_number"] or "",
             "dispatchDate": date_utils.to_display_string(row["dispatch_date"]) or "",
             "dateRaw": date_utils.to_iso_string(row["dispatch_date"]) or "",
@@ -837,7 +841,7 @@ def _load_dispatch_rows(cur, only_dispatch_number: str | None = None) -> list:
             "logisticsRate": float(row["logistics_rate"]),
             "logisticsCost": float(row["logistics_cost"]),
         }
-        for row in cur.fetchall()
+        for row in rows
     ]
     records.sort(
         key=lambda r: (r["dateRaw"] or "", r["dispatchNumber"], r["lineId"]),
@@ -920,13 +924,22 @@ def save_dispatch(conn, cur, form_data):
     if is_edit:
         cur.execute(
             f"SELECT id, logistics_contractor, logistics_rate FROM {headers_table} "
-            "WHERE lower(dispatch_number) = lower(%s) AND deleted_at IS NULL",
+            "WHERE lower(dispatch_number) = lower(%s) AND deleted_at IS NULL "
+            "FOR UPDATE",
             (old_dispatch_number,),
         )
         header_row = cur.fetchone()
         if header_row is None:
             raise ValueError(f'Dispatch "{old_dispatch_number}" not found.')
         header_id = header_row["id"]
+        edit_guard.refuse_if_changed(
+            cur,
+            headers_table,
+            header_id,
+            form_data,
+            lambda: _load_dispatch_rows(cur, only_dispatch_number=old_dispatch_number),
+            f"Dispatch {old_dispatch_number}",
+        )
 
         # Newest line first, the order getDispatchData gives them in.
         cur.execute(

@@ -53,6 +53,7 @@ from . import document_numbers
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import items_service
 from . import locks
 from . import return_service
@@ -215,24 +216,25 @@ def _check_pool_lines(
     return warnings, notes
 
 
-@rpc_method("getWastageData")
-def get_wastage_data():
-    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
-        _conn,
-        cur,
-    ):
-        cur.execute(
-            """
-            SELECT h.id AS header_id, h.wastage_id, h.wastage_date, h.vendor, h.remarks,
-                   l.item_name, l.size, l.qty, l.unit, l.reason, l.base_qty,
-                   l.source_type, l.color, l.product_tag
-            FROM erp.wastage_headers h
-            JOIN erp.wastage_lines l ON l.header_id = h.id
-            WHERE h.deleted_at IS NULL
-            ORDER BY h.id, l.id
-            """
-        )
-        rows = cur.fetchall()
+def _load_wastage_list(cur, only_header_id=None) -> list:
+    """Core of getWastageData, or just one record of it for save_wastage."""
+    query = """
+        SELECT h.id AS header_id, h.wastage_id, h.wastage_date, h.vendor, h.remarks,
+               l.item_name, l.size, l.qty, l.unit, l.reason, l.base_qty,
+               l.source_type, l.color, l.product_tag
+        FROM erp.wastage_headers h
+        JOIN erp.wastage_lines l ON l.header_id = h.id
+        WHERE h.deleted_at IS NULL
+        """
+    params: list = []
+    if only_header_id is not None:
+        query += " AND h.id = %s"
+        params.append(only_header_id)
+    query += " ORDER BY h.id, l.id"
+
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    versions = edit_guard.versions(rows, "header_id")
 
     wastage_map: dict = {}
     for row in rows:
@@ -245,6 +247,7 @@ def get_wastage_data():
                 "dateRaw": date_utils.to_iso_string(row["wastage_date"]) or "",
                 "vendor": row["vendor"] or "",
                 "remarks": row["remarks"] or "",
+                "version": versions[row["header_id"]],
                 "items": [],
                 "totalQty": 0.0,
                 "_headerId": row["header_id"],
@@ -282,6 +285,16 @@ def get_wastage_data():
     for w in records:
         del w["_headerId"]
 
+    return records
+
+
+@rpc_method("getWastageData")
+def get_wastage_data():
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        records = _load_wastage_list(cur)
     return build_response(True, records)
 
 
@@ -311,7 +324,8 @@ def save_wastage(conn, cur, form_data):
     entered_at = datetime.now()
     if is_edit:
         cur.execute(
-            "SELECT id, created_at FROM erp.wastage_headers WHERE lower(wastage_id) = lower(%s) AND deleted_at IS NULL",
+            "SELECT id, created_at FROM erp.wastage_headers "
+            "WHERE lower(wastage_id) = lower(%s) AND deleted_at IS NULL FOR UPDATE",
             (existing_wastage_id,),
         )
         existing = cur.fetchone()
@@ -320,6 +334,14 @@ def save_wastage(conn, cur, form_data):
                 f"Original wastage record {existing_wastage_id} not found. Edit aborted."
             )
         header_id = existing["id"]
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.wastage_headers",
+            header_id,
+            form_data,
+            lambda: _load_wastage_list(cur, only_header_id=header_id),
+            f"Wastage {existing_wastage_id}",
+        )
         entered_at = existing["created_at"] or entered_at
 
     wastage_date = date_utils.to_safe_date(form_data.get("date"))

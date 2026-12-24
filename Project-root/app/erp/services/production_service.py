@@ -58,6 +58,7 @@ import psycopg2.extras
 
 import database
 from . import contractors_service
+from . import edit_guard
 from . import items_service
 from . import locks
 from . import lot_receipts
@@ -879,12 +880,30 @@ def _row_to_production_record(
 ) -> dict:
     """`inspection_stage` is inspection_service.stage()'s word, '' for a
     Cancelled lot never inspected -- the tag under the lot's status. Left out
-    when it was not worked out (a receipts view): a row patched in place keeps
-    the one it had."""
+    when it was not worked out (a receipts view, which reads no references
+    either and so gives no version): a row patched in place keeps the one it
+    had."""
     record = _production_record_fields(row, receipts, lot_refs)
     if inspection_stage is not None:
         record["inspectionStage"] = inspection_stage
+        record["version"] = _lot_version(row, lot_refs)
     return record
+
+
+# What the lot form doesn't send back: the Production Sheet's own copy, saved
+# apart from the lot, and the figures save_production works out itself.
+_NOT_ON_THE_LOT_FORM = (
+    "custom_components",
+    "sheet_remarks",
+    "contractor_rate",
+    "contractor_payable",
+    "extra_charge_amount",
+)
+
+
+def _lot_version(row, lot_refs) -> str:
+    said = {k: v for k, v in row.items() if k not in _NOT_ON_THE_LOT_FORM}
+    return edit_guard.version_of([said, [ref["rowIdx"] for ref in lot_refs or []]])
 
 
 def _production_record_fields(row, receipts, lot_refs) -> dict:
@@ -1528,6 +1547,14 @@ def save_production(conn, cur, form_data):
         existing = cur.fetchone()
         if existing is None:
             raise ValueError("Invalid production record selected for edit.")
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.production",
+            target_id,
+            form_data,
+            lambda: [_fetch_production_record(cur, target_id)],
+            f"Lot #{existing['lot_number']}",
+        )
 
         current_process_id = str(existing["process_id"] or "").strip()
         if current_process_id and current_process_id.lower() != process_id.lower():

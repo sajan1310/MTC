@@ -390,6 +390,7 @@ def _load_po_list(cur, billed_map: dict, only_po_number: str | None = None) -> l
 
     item_unit_map = items_service.get_item_unit_info_map(cur) if rows else {}
     units_map = units_service.get_units_map(cur) if rows else {}
+    versions = edit_guard.versions(rows, "po_number")
 
     po_map: dict = {}
     for row in rows:
@@ -411,6 +412,7 @@ def _load_po_list(cur, billed_map: dict, only_po_number: str | None = None) -> l
                 "closedAt": date_utils.to_display_string(row["closed_at"]) or "",
                 "closedBy": row["closed_by_name"] or "",
                 "closeNote": row["close_note"] or "",
+                "version": versions[po_number],
                 "items": [],
                 "grandTotal": 0.0,
                 "totalQty": 0.0,
@@ -523,6 +525,14 @@ def save_po(conn, cur, form_data):
                 f"Original PO #{old_po_number} not found in sheet. Edit aborted to prevent data corruption."
             )
         header_id = saved["id"]
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.po_headers",
+            header_id,
+            form_data,
+            lambda: _load_po_list(cur, {}, only_po_number=old_po_number),
+            f"PO #{old_po_number}",
+        )
     # The phone's form has no Description and no Supplier PO Remarks.
     contact, po_description, po_remarks, supplier_remarks = (
         edit_guard.kept_text(form_data, key, saved.get(column))

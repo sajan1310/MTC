@@ -68,6 +68,7 @@ function mount({ primaryAxisKey = FRAME.key, primaryIsDefault = false } = {}) {
       getSizeFromOutputItemName: () => 'General',
       getModelFromOutputItemName: () => 'General',
       setFormButtonsForMode: () => {},
+      keepVersion: () => {},
       showToast: jest.fn(),
     },
     Process: { ensureLoaded: asyncNoop },

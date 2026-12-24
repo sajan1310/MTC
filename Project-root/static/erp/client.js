@@ -202,6 +202,7 @@ App.Client = {
     if (form) form.reset();
 
     document.getElementById('originalClientName').value = '';
+    App.Utils.keepVersion('clientForm', null);
     document.getElementById('clientModalTitle').innerText = 'Register New Client';
     document.getElementById('clientSubmitBtn').innerText = 'Register Client';
 
@@ -218,6 +219,7 @@ App.Client = {
     if (form) form.reset();
 
     document.getElementById('originalClientName').value = client.name;
+    App.Utils.keepVersion('clientForm', client);
     document.getElementById('cFormName').value = client.name;
     document.getElementById('cFormContact').value = client.contact || '';
     document.getElementById('cFormGstin').value = client.gstin || '';
@@ -755,6 +757,7 @@ App.Client = {
     if (form) form.reset();
 
     document.getElementById('orderNumber').value = '';
+    App.Utils.keepVersion('clientOrderForm', null);
     document.getElementById('orderVisibleNumber').value = '';
     document.getElementById('orderDate').value = todayIso();
     document.getElementById('orderStatus').value = 'Estimate';
@@ -783,6 +786,7 @@ App.Client = {
     if (form) form.reset();
 
     document.getElementById('orderNumber').value = order.orderNumber;
+    App.Utils.keepVersion('clientOrderForm', order);
     document.getElementById('orderVisibleNumber').value = order.orderNumber;
 
     let inputDateStr = todayIso();
@@ -1052,6 +1056,8 @@ document.addEventListener('DOMContentLoaded', function () {
             await App.Client.loadClientsData();
             App.Client.openCreateClientModal();
           }
+        } else if (res.data?.recordChanged) {
+          await App.Client.loadClientsData();
         }
         App.Utils.showToast(res.message, !res.success, res.success
           ? { type: 'client', value: formData.clientName }
@@ -1106,6 +1112,8 @@ document.addEventListener('DOMContentLoaded', function () {
             await App.Client.loadOrdersData();
             App.Client.openCreateOrderModal();
           }
+        } else if (res.data?.recordChanged) {
+          await App.Client.loadOrdersData();
         }
         App.Utils.showToast(res.message, !res.success, res.success
           ? { type: 'clientOrder', value: res.data?.order?.orderNumber || formData.orderNumber }

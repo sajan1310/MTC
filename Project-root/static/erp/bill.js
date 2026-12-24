@@ -533,6 +533,7 @@ App.Bill = {
 
     const existingBillNumber = document.getElementById('existingBillNumber');
     if (existingBillNumber) existingBillNumber.value = '';
+    App.Utils.keepVersion('billForm', null);
 
     const existingVendor = document.getElementById('existingVendor');
     if (existingVendor) existingVendor.value = '';
@@ -613,6 +614,7 @@ App.Bill = {
 
     const existingBillNumber = document.getElementById('existingBillNumber');
     if (existingBillNumber) existingBillNumber.value = bill.billNumber || '';
+    App.Utils.keepVersion('billForm', bill);
 
     const existingVendor = document.getElementById('existingVendor');
     if (existingVendor) existingVendor.value = bill.vendor || '';
@@ -1571,8 +1573,8 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
               safeModalHide('receiveBillModal');
             }
-          } else {
-            safeModalHide('receiveBillModal');
+          } else if (res?.data?.recordChanged) {
+            await App.Bill.loadData();
           }
           App.Utils.showToast(res?.message || 'Bill saved.', !res?.success, res?.success
             ? { type: 'bill', value: `${String(formData.vendor || '').trim()}␟${res.data?.billNumber || formData.billNumber}` }

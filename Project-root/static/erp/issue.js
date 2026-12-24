@@ -327,6 +327,7 @@ App.Issue = {
     this.resetToCreateMode();
 
     document.getElementById('issueExistingId').value = iss.issueId;
+    App.Utils.keepVersion('issueStockForm', iss);
     document.getElementById('issueDateInput').value = dateToInputValue(iss.dateRaw, iss.date);
     document.getElementById('issueIssuedTo').value = iss.issuedTo || '';
     document.getElementById('issueReferenceInput').value = iss.reference || '';
@@ -409,6 +410,8 @@ App.Issue = {
         await this.loadData();
         if (typeof App.Production !== 'undefined') App.Production.renderAllActivity();
         this.enterSavedMode(res.data.issueId);
+      } else if (res?.data?.recordChanged) {
+        await this.loadData();
       }
     } catch (err) {
       App.Utils.showToast(err.message || 'Failed to issue stock.', true);
@@ -462,6 +465,7 @@ App.Issue = {
     if (savedId) savedId.value = '';
     const existingId = document.getElementById('issueExistingId');
     if (existingId) existingId.value = '';
+    App.Utils.keepVersion('issueStockForm', null);
     this.setFormReadOnly(false);
     const title = document.getElementById('issueModalTitle');
     if (title) title.innerHTML = '<i class="bi bi-box-arrow-up me-2"></i>Issue Stock';
