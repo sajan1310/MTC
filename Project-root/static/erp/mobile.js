@@ -9249,13 +9249,20 @@ MApp.Dispatch = {
   // duplicated per line in the flattened list).
   async openEditSheet(dispatchNumber) {
     const stale = MApp.Util.openGuard(this);
-    const groupLines = this.dispatches.filter(d => d.dispatchNumber === dispatchNumber);
+    // The list has the newest line first; the bill keeps the order it was
+    // entered in. Saved back as listed, every edit turned it round.
+    const groupLines = this.dispatches.filter(d => d.dispatchNumber === dispatchNumber)
+      .sort((a, b) => a.lineId - b.lineId);
     if (groupLines.length === 0) return;
     const header = groupLines[0];
 
     this.editingDispatchNumber = dispatchNumber;
     this.selection = { clientName: header.clientName || '', logisticsContractor: header.logisticsContractor || '' };
-    this.lines = groupLines.map(l => ({ productId: l.productId, productName: l.productName, qty: l.qty, readyQty: null }));
+    // There is no rate box here, so a line's rate rides along with it. Left
+    // out, it was saved as 0: a corrected GR number took 51,861 to nothing.
+    this.lines = groupLines.map(l => ({
+      productId: l.productId, productName: l.productName, qty: l.qty, rate: l.rate, readyQty: null
+    }));
 
     const titleEl = document.querySelector('#sheet-new-dispatch h2');
     if (titleEl) titleEl.textContent = 'Edit Dispatch';
@@ -9426,6 +9433,8 @@ MApp.Dispatch = {
     if (!picked) return;
 
     const match = (this.readyToDispatch || []).find(p => p.productId === picked.value);
+    // The rate was the other product's.
+    if (this.lines[i].productId !== picked.value) delete this.lines[i].rate;
     this.lines[i].productId = picked.value;
     this.lines[i].productName = picked.label;
     this.lines[i].readyQty = match ? match.readyQty : null;
@@ -9458,7 +9467,11 @@ MApp.Dispatch = {
     const formData = {
       dispatchDate: document.getElementById('dispatch-date')?.value || MApp.Util.todayInputValue(),
       clientName: this.selection.clientName || '',
-      lines: JSON.stringify(validLines.map(l => ({ productId: l.productId, productName: l.productName, qty: l.qty }))),
+      // A line with no rate says so by leaving it out: the server then keeps
+      // the one its product has on the bill (_keep_saved_rates).
+      lines: JSON.stringify(validLines.map(l => ({
+        productId: l.productId, productName: l.productName, qty: l.qty, ...(l.rate != null && { rate: l.rate })
+      }))),
       transport: (document.getElementById('dispatch-transport')?.value || '').trim(),
       logisticsContractor: this.selection.logisticsContractor || '',
       orderNumber: (document.getElementById('dispatch-order-number')?.value || '').trim(),

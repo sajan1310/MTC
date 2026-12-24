@@ -379,6 +379,109 @@ def test_save_dispatch_edit_replaces_lines(erp_app, erp_client):
     assert next(r for r in ready if r["productId"] == id_b)["readyQty"] == 7
 
 
+def _bill_lines(client, number):
+    """(product, qty, rate, amount) as entered; getDispatchData lists the
+    newest line first."""
+    listed = _rpc(client, "getDispatchData").get_json()["data"]
+    rows = [r for r in listed if r["dispatchNumber"] == number]
+    rows.sort(key=lambda r: r["lineId"])
+    return [(r["productId"], r["qty"], r["rate"], r["amount"]) for r in rows]
+
+
+def _without_rates(client, number):
+    """The lines as the phone sent them: newest first, and no rate."""
+    listed = _rpc(client, "getDispatchData").get_json()["data"]
+    return [
+        {k: r[k] for k in ("productId", "productName", "qty")}
+        for r in listed
+        if r["dispatchNumber"] == number
+    ]
+
+
+def test_an_edit_that_sends_no_rate_keeps_the_saved_one(erp_app, erp_client):
+    """The phone's dispatch form has no rate box. A changed GR number used to
+    save every line at a rate of 0."""
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    _complete_production_lot(erp_client, process_id, product_id, 20)
+    line = {"productId": product_id, "productName": name, "qty": 12, "rate": 4321.75}
+    number = _save_dispatch(erp_client, [line]).get_json()["data"]["dispatchNumber"]
+
+    body = _save_dispatch(
+        erp_client,
+        _without_rates(erp_client, number),
+        existingDispatchNumber=number,
+        grNumber="GR-55",
+    ).get_json()
+
+    assert body["success"] is True, body["message"]
+    assert _bill_lines(erp_client, number) == [(product_id, 12, 4321.75, 51861.0)]
+
+
+def test_two_rates_for_one_product_stay_with_their_own_lines(erp_app, erp_client):
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    _complete_production_lot(erp_client, process_id, product_id, 50)
+    line = {"productId": product_id, "productName": name}
+    number = _save_dispatch(
+        erp_client,
+        [{**line, "qty": 10, "rate": 100}, {**line, "qty": 5, "rate": 90}],
+    ).get_json()["data"]["dispatchNumber"]
+
+    # The second line corrected to 6, on the phone's newest-first list.
+    changed = _without_rates(erp_client, number)
+    assert [r["qty"] for r in changed] == [5, 10]
+    changed[0]["qty"] = 6
+    _save_dispatch(erp_client, changed, existingDispatchNumber=number)
+
+    assert sorted(_bill_lines(erp_client, number)) == [
+        (product_id, 6, 90, 540),
+        (product_id, 10, 100, 1000),
+    ]
+
+
+def test_a_rate_sent_as_zero_is_zero(erp_app, erp_client):
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    _complete_production_lot(erp_client, process_id, product_id, 20)
+    line = {"productId": product_id, "productName": name, "qty": 12, "rate": 50}
+    number = _save_dispatch(erp_client, [line]).get_json()["data"]["dispatchNumber"]
+
+    _save_dispatch(erp_client, [{**line, "rate": 0}], existingDispatchNumber=number)
+
+    assert _bill_lines(erp_client, number) == [(product_id, 12, 0, 0)]
+
+
+def test_a_product_new_to_the_bill_has_no_rate_to_keep(erp_app, erp_client):
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
+    other_name, other_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    _complete_production_lot(erp_client, process_id, product_id, 20)
+    _complete_production_lot(erp_client, process_id, other_id, 20)
+    line = {"productId": product_id, "productName": name, "qty": 12, "rate": 50}
+    number = _save_dispatch(erp_client, [line]).get_json()["data"]["dispatchNumber"]
+
+    _save_dispatch(
+        erp_client,
+        [
+            {"productId": product_id, "productName": name, "qty": 12},
+            {"productId": product_id, "productName": name, "qty": 3},
+            {"productId": other_id, "productName": other_name, "qty": 2},
+        ],
+        existingDispatchNumber=number,
+    )
+
+    assert _bill_lines(erp_client, number) == [
+        (product_id, 12, 50, 600),
+        (product_id, 3, 50, 150),
+        (other_id, 2, 0, 0),
+    ]
+
+
 def test_save_dispatch_edit_adds_back_own_qty(erp_app, erp_client):
     token = _get_bom_token(erp_app, erp_client)
     product_name, product_id = _save_bom_product(erp_client, token)

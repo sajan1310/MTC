@@ -74,6 +74,7 @@ import psycopg2.extras
 
 import database
 from . import contractors_service
+from . import edit_guard
 from . import locks
 from . import process_service
 from . import warehouse_service
@@ -472,14 +473,16 @@ def _normalize_lines(raw_lines) -> list:
         qty = _validate_number(line.get("qty"), 0.001, 10000000)
         if qty <= 0:
             continue
-        rate = _validate_number(line.get("rate"), 0, 10000000)
         normalized.append(
             {
                 "productId": product_id,
                 "productName": product_name,
                 "qty": qty,
-                "rate": rate,
-                "amount": qty * rate,
+                # None when none was sent: the phone's form has no rate box.
+                # See _keep_saved_rates.
+                "rate": _validate_number(line["rate"], 0, 10000000)
+                if "rate" in line
+                else None,
             }
         )
 
@@ -488,6 +491,32 @@ def _normalize_lines(raw_lines) -> list:
             "Please specify at least one valid item with a Product and Quantity greater than zero."
         )
     return normalized
+
+
+def _keep_saved_rates(lines: list, saved_rows: list) -> None:
+    """Gives each line sent without a rate the one its product was saved with.
+
+    The phone's form has no rate box, and a rate that wasn't sent used to be
+    read as 0: a GR number corrected on the phone turned 12 x 4,321.75 into
+    12 x 0. A product that isn't on the saved bill has no rate to keep, so 0,
+    as on a new bill.
+    """
+
+    def product(row) -> str:
+        return str(row.get("productId") or row.get("product_id") or "").strip().lower()
+
+    was = edit_guard.saved_lines_of(
+        lines,
+        saved_rows,
+        same_item=lambda line, row: product(line) == product(row),
+        unchanged=lambda line, row: abs(line["qty"] - float(row["qty"])) < 0.0001,
+    )
+    any_rate = {product(row): float(row["rate"] or 0) for row in saved_rows}
+    for line, row in zip(lines, was):
+        if line["rate"] is None:
+            line["rate"] = (
+                float(row["rate"] or 0) if row else any_rate.get(product(line), 0.0)
+            )
 
 
 @rpc_method("getReadyToDispatchData")
@@ -887,6 +916,7 @@ def save_dispatch(conn, cur, form_data):
     # with only some lines changed) never rejects against its own prior
     # consumption before the pool has a chance to reflect the edit.
     original_qty_by_product: dict = {}
+    saved_rows: list = []
     if is_edit:
         cur.execute(
             f"SELECT id, logistics_contractor, logistics_rate FROM {headers_table} "
@@ -898,11 +928,14 @@ def save_dispatch(conn, cur, form_data):
             raise ValueError(f'Dispatch "{old_dispatch_number}" not found.')
         header_id = header_row["id"]
 
+        # Newest line first, the order getDispatchData gives them in.
         cur.execute(
-            f"SELECT product_id, qty FROM {lines_table} WHERE header_id = %s",
+            f"SELECT product_id, qty, rate FROM {lines_table} "
+            "WHERE header_id = %s ORDER BY id DESC",
             (header_id,),
         )
-        for r in cur.fetchall():
+        saved_rows = cur.fetchall()
+        for r in saved_rows:
             key = str(r["product_id"] or "").strip().lower()
             original_qty_by_product[key] = original_qty_by_product.get(
                 key, 0.0
@@ -912,6 +945,7 @@ def save_dispatch(conn, cur, form_data):
     else:
         cur.execute("SELECT nextval('erp.dispatch_number_seq') AS n")
         dispatch_number = f"DSP-{cur.fetchone()['n']}"
+    _keep_saved_rates(lines, saved_rows)
 
     # Guard #1: Ready-to-Dispatch availability, cumulative across this
     # bill's own lines -- two lines of the same product both draw down the
@@ -1053,7 +1087,7 @@ def save_dispatch(conn, cur, form_data):
                 line["productName"],
                 line["qty"],
                 line["rate"],
-                line["amount"],
+                line["qty"] * line["rate"],
                 line_logistics_cost,
             ),
         )
