@@ -269,6 +269,34 @@ describe('adding and editing a line', () => {
     expect(btn.disabled).toBe(false);
     expect(btn.textContent).toBe('Save');
   });
+
+  test('says which copy of the line it was opened on', async () => {
+    // The form sends the whole line back: over a change made since, it would
+    // put the old values back, so the server compares this first.
+    MApp.Util.mutateSimple = jest.fn(async () => ({ success: false }));
+    await form({ ...LINES[2], version: 'v-3' });
+    await MApp.DispatchPlan.save();
+    expect(MApp.Util.mutateSimple.mock.calls[0][1][0].expectedVersion).toBe('v-3');
+
+    await form();
+    MApp.DispatchPlan.selection = { clientName: 'verma stores', productId: 'PRD-1', productName: 'Kalpi 26' };
+    document.getElementById('plan-line-qty').value = '3';
+    await MApp.DispatchPlan.save();
+    expect(MApp.Util.mutateSimple.mock.calls[1][1][0].expectedVersion).toBe('');
+  });
+
+  test('a line changed by somebody since is read again under the open form', async () => {
+    MApp.Util.mutateSimple = jest.fn(async () => ({ success: false, data: { recordChanged: true } }));
+    await form(LINES[2]);
+    MApp.Api.call.mockClear();
+    const closed = jest.spyOn(MApp.DispatchPlan, 'closeForm');
+
+    await MApp.DispatchPlan.save();
+
+    expect(MApp.Api.call).toHaveBeenCalledWith('getDispatchPlans');
+    expect(closed).not.toHaveBeenCalled();
+    closed.mockRestore();
+  });
 });
 
 describe('removing a line', () => {

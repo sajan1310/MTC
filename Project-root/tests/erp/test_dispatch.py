@@ -19,9 +19,14 @@ Product delete blocked by a Dispatch reference
 
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 
-from app.erp.services import bom_service
+import database
+import pytest
+
+from app.erp.services import bom_service, locks
 
 
 def _rpc(client, method, args=None, mutation=False):
@@ -1413,6 +1418,147 @@ def test_save_dispatch_plan_line_updates_rate_remarks_transport_on_existing_line
     assert match["rate"] == 7
     assert match["remarks"] == "Fragile"
     assert match["transport"] == "Van #2"
+
+
+def _planned_line(erp_app, erp_client, qty=4, made=10):
+    """One line on the plan with every box filled, and its product."""
+    token = _get_bom_token(erp_app, erp_client)
+    product_name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    _complete_production_lot(erp_client, process_id, product_id, made)
+    body = _save_plan_line(
+        erp_client,
+        productId=product_id,
+        productName=product_name,
+        qty=qty,
+        sortOrder=3,
+        rate=12.5,
+        remarks="Handle with care",
+        transport="Truck #7",
+    ).get_json()
+    assert body["success"] is True, body["message"]
+    return body["data"]["lineId"], product_id
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"qty": 6},
+        {"rate": 0},
+        {"rate": 15},
+        {"remarks": ""},
+        {"transport": "Van #2"},
+        {"planDate": "2026-08-10"},
+    ],
+    ids=str,
+)
+def test_a_plan_line_keeps_what_its_edit_does_not_send(erp_app, erp_client, change):
+    """The board sends the one box that was changed."""
+    line_id, _product_id = _planned_line(erp_app, erp_client)
+    before = _plan_line(erp_client, line_id)
+
+    body = _rpc(
+        erp_client,
+        "saveDispatchPlanLine",
+        [{"lineId": line_id, **change}],
+        mutation=True,
+    ).get_json()
+
+    assert body["success"] is True, body["message"]
+    after = _plan_line(erp_client, line_id)
+    assert after.pop("version") != before.pop("version")
+    assert after == {**before, **change}
+
+
+def test_two_boxes_of_a_plan_line_changed_at_once_are_both_kept(
+    erp_app, erp_client, erp_admin_client
+):
+    """One after the other, before the first is back, or by two people. Each
+    save used to carry the whole line as the page had last read it, so the
+    later one put the other's box back."""
+    line_id, _product_id = _planned_line(erp_app, erp_client)
+    start = threading.Barrier(2, timeout=20)
+
+    def _change(client, change):
+        start.wait()
+        _rpc(
+            client,
+            "saveDispatchPlanLine",
+            [{"lineId": line_id, **change}],
+            mutation=True,
+        )
+
+    for i in range(1, 6):
+        threads = [
+            threading.Thread(target=_change, args=(erp_client, {"qty": i})),
+            threading.Thread(
+                target=_change, args=(erp_admin_client, {"remarks": f"Note {i}"})
+            ),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=40)
+        line = _plan_line(erp_client, line_id)
+        assert (line["qty"], line["remarks"]) == (i, f"Note {i}")
+
+
+def test_a_plan_line_edit_waits_for_its_product_before_it_holds_the_line(
+    erp_app, erp_client
+):
+    """save_dispatch locks its products and then marks the plan's lines. An
+    edit that held the line first would leave the two waiting for each other."""
+    line_id, product_id = _planned_line(erp_app, erp_client)
+    edit = threading.Thread(
+        target=_rpc,
+        args=(
+            erp_client,
+            "saveDispatchPlanLine",
+            [{"lineId": line_id, "qty": 2}],
+            True,
+        ),
+    )
+    with database.get_conn() as (_conn, cur):
+        locks.lock_keys(cur, locks.DISPATCH, [product_id])
+        edit.start()
+        for _ in range(200):
+            cur.execute(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT "
+                "granted AND database = (SELECT oid FROM pg_database "
+                "WHERE datname = current_database())"
+            )
+            if cur.fetchone()[0]:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the edit never waited for the product")
+        cur.execute(
+            "SELECT 1 FROM erp.dispatch_plan_lines WHERE id = %s FOR UPDATE NOWAIT",
+            (line_id,),
+        )
+    edit.join(timeout=40)
+    assert _plan_line(erp_client, line_id)["qty"] == 2
+
+
+def test_a_plan_line_edit_that_names_no_product_is_still_held_to_what_is_ready(
+    erp_app, erp_client
+):
+    line_id, product_id = _planned_line(erp_app, erp_client, qty=4, made=10)
+    _save_plan_line(erp_client, productId=product_id, productName="x", qty=5)
+
+    def _set_qty(qty):
+        return _rpc(
+            erp_client,
+            "saveDispatchPlanLine",
+            [{"lineId": line_id, "qty": qty}],
+            mutation=True,
+        ).get_json()
+
+    refused = _set_qty(6)
+    assert refused["success"] is False
+    assert "Only 5.0 unit(s)" in refused["message"]
+    assert _plan_line(erp_client, line_id)["qty"] == 4
+    assert _set_qty(5)["success"] is True
 
 
 def test_process_round_trips_dispatch_differentiator(erp_client):

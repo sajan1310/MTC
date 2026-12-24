@@ -315,6 +315,28 @@ class Dispatch(Record):
         return row["dispatchNumber"] == self.number
 
 
+class PlanLine(Record):
+    """The phone's form. The desktop's board sends one box at a time."""
+
+    method, listed = "saveDispatchPlanLine", "getDispatchPlans"
+
+    def create(self, client):
+        made = Dispatch(client, self.app).form["lines"][0]["productId"]
+        self.form = {
+            "planDate": "2026-12-01",
+            "clientName": _name("Client"),
+            "productId": made,
+            "productName": "Bicycle",
+            "qty": 4,
+            "rate": 9,
+            "transport": "Tempo",
+        }
+        self.form["lineId"] = _saved(client, self.method, self.form)["lineId"]
+
+    def mine(self, row):
+        return row["lineId"] == self.form["lineId"]
+
+
 KINDS = [
     Bill,
     PO,
@@ -322,6 +344,7 @@ KINDS = [
     Wastage,
     Issue,
     Dispatch,
+    PlanLine,
     Lot,
     Item,
     Order,

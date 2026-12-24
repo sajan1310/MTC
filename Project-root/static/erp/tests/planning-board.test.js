@@ -393,6 +393,73 @@ describe('App.PlanningBoard', () => {
     expect(onTransportChange).toHaveBeenCalledWith('Acme', 'Van #2');
   });
 
+  describe('a box whose change is not kept', () => {
+    const BOXES = [
+      ['quantity', '.pb-card-line-qty', 'onQtyChange', '9', '3'],
+      ['rate', '.pb-card-line-rate', 'onRateChange', '12.5', '5'],
+      ['remarks', '.pb-card-line-remarks', 'onRemarksChange', 'urgent', 'as is'],
+      ['transport', '.pb-card-transport', 'onTransportChange', 'Van #2', 'Tempo'],
+    ];
+    const line = { lineId: 7, label: 'Widget (P1)', qty: 3, rate: 5, remarks: 'as is', fulfilled: false };
+    const card = (changed = {}) => ({ id: 'Acme', title: 'Acme', transport: 'Tempo', lines: [{ ...line, ...changed }] });
+    const type = async (box, text) => {
+      box.value = text;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      await flush();
+    };
+    let answer, handlers;
+
+    const start = async selector => {
+      const change = () => new Promise(resolve => { answer = resolve; });
+      handlers = { onQtyChange: change, onRateChange: change, onRemarksChange: change, onTransportChange: change };
+      mount(baseConfig({ cards: [card()], ...handlers }));
+      await flush();
+      return document.querySelector(selector);
+    };
+
+    test.each(BOXES)('goes back to what is on the plan: %s', async (what, selector, handler, typed, saved) => {
+      const box = await start(selector);
+      await type(box, typed);
+      box.dispatchEvent(new Event('blur'));
+      await flush();
+      expect(box.value).toBe(typed); // still being saved
+
+      answer(false);
+      await flush();
+      expect(box.value).toBe(saved);
+    });
+
+    test.each(BOXES)('and stays as typed when it is: %s', async (what, selector, handler, typed) => {
+      const box = await start(selector);
+      await type(box, typed);
+      box.dispatchEvent(new Event('blur'));
+      answer(true);
+      await flush();
+      expect(box.value).toBe(typed);
+    });
+
+    test.each([['well before', 3], ['just before', 0]])('shows what somebody else made of it, read %s the answer', async (when, rounds) => {
+      const box = await start('.pb-card-line-qty');
+      await type(box, '9');
+      box.dispatchEvent(new Event('blur'));
+      mount(baseConfig({ cards: [card({ qty: 4 })], ...handlers }));
+      await flush(rounds);
+      answer(false);
+      await flush();
+      expect(box.value).toBe('4');
+    });
+
+    test('never takes away what has been typed in it since', async () => {
+      const box = await start('.pb-card-line-qty');
+      await type(box, '9');
+      box.dispatchEvent(new Event('blur'));
+      await type(box, '8');
+      answer(false);
+      await flush();
+      expect(box.value).toBe('8');
+    });
+  });
+
   test('a card renders no Transport field at all when the caller omits onTransportChange', () => {
     mount(baseConfig({ cards: [{ id: 'Acme', title: 'Acme', lines: [] }] }));
     expect(document.querySelector('.pb-card-transport')).toBeNull();

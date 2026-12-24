@@ -596,12 +596,12 @@ def get_ready_to_dispatch_data():
     return build_response(True, records)
 
 
-def _load_dispatch_plan_lines(cur, plan_date=None) -> list:
-    """Flat read of erp.dispatch_plan_lines, optionally filtered to one
-    date. Mirrors _load_dispatch_rows' flatten-then-let-the-frontend-group
-    convention -- static/erp/dispatch-plan.js groups these into per-client
-    cards client-side, the same way dispatch.js's buildDispatchBills groups
-    flat globalDispatch into bills.
+def _load_dispatch_plan_lines(cur, line_id=None) -> list:
+    """Flat read of erp.dispatch_plan_lines, or of one line. Mirrors
+    _load_dispatch_rows' flatten-then-let-the-frontend-group convention --
+    static/erp/dispatch-plan.js groups these into per-client cards
+    client-side, the same way dispatch.js's buildDispatchBills groups flat
+    globalDispatch into bills.
     """
     table = config_maps.TABLE_NAMES.get("DISPATCH_PLAN_LINES")
     query = (
@@ -609,11 +609,16 @@ def _load_dispatch_plan_lines(cur, plan_date=None) -> list:
         f"sort_order, fulfilled_dispatch_number, rate, remarks, transport FROM {table}"
     )
     params: list = []
-    if plan_date is not None:
-        query += " WHERE plan_date = %s"
-        params.append(plan_date)
+    if line_id is not None:
+        query += " WHERE id = %s"
+        params.append(line_id)
     query += " ORDER BY plan_date, lower(client_name), sort_order, id"
     cur.execute(query, params)
+    rows = cur.fetchall()
+    # Without what a save works out itself, and refuses by itself.
+    versions = edit_guard.versions(
+        rows, "id", without=("product_name", "fulfilled_dispatch_number")
+    )
     return [
         {
             "lineId": row["id"],
@@ -632,9 +637,23 @@ def _load_dispatch_plan_lines(cur, plan_date=None) -> list:
             "rate": float(row["rate"] or 0),
             "remarks": row["remarks"] or "",
             "transport": row["transport"] or "",
+            "version": versions[row["id"]],
         }
-        for row in cur.fetchall()
+        for row in rows
     ]
+
+
+def _open_plan_line(cur, line_id: int) -> dict:
+    line = next(iter(_load_dispatch_plan_lines(cur, line_id)), None)
+    if line is None:
+        raise ValueError(
+            "This plan line no longer exists -- it may have already been removed."
+        )
+    if line["fulfilled"]:
+        raise ValueError(
+            "This line has already been dispatched and can no longer be edited."
+        )
+    return line
 
 
 @rpc_method("getDispatchPlans")
@@ -654,12 +673,31 @@ def save_dispatch_plan_line(conn, cur, form_data):
     a whole-plan resubmit (see migration 027's own comment for why plan
     lines have independent CRUD instead of the delete-and-reinsert
     convention every other header+lines module here uses).
+
+    A line already on the plan keeps every field the save does not send. The
+    board sends the one box that was changed: it used to send the whole line
+    as it had last read it, and with two boxes changed one after the other
+    the second save put the first one back.
     """
     form_data = form_data or {}
     table = config_maps.TABLE_NAMES.get("DISPATCH_PLAN_LINES")
 
     raw_line_id = form_data.get("lineId")
     line_id = int(raw_line_id) if raw_line_id not in (None, "") else None
+    saved = None
+    if line_id is not None:
+        # The products' locks (DATA-002, below) before the row's, as
+        # save_dispatch takes them: hence read twice, once for the product.
+        saved = _open_plan_line(cur, line_id)
+        products = [saved["productId"], form_data.get("productId") or ""]
+        locks.lock_keys(cur, locks.DISPATCH, products)
+        cur.execute(f"SELECT 1 FROM {table} WHERE id = %s FOR UPDATE", (line_id,))
+        saved = _open_plan_line(cur, line_id)
+        edit_guard.refuse_if_changed(
+            cur, table, line_id, form_data, lambda: [saved], "This plan line"
+        )
+        form_data = {**saved, **form_data}
+
     plan_date = date_utils.to_safe_date(form_data.get("planDate"))
     if not plan_date:
         raise ValueError("A Plan Date is required.")
@@ -695,22 +733,8 @@ def save_dispatch_plan_line(conn, cur, form_data):
     # save_dispatch's original_qty_by_product, so re-saving/re-qty-ing a
     # line never rejects against its own prior contribution to the pool.
     credit_back_qty = 0.0
-    if line_id is not None:
-        cur.execute(
-            f"SELECT product_id, qty, fulfilled_dispatch_number FROM {table} WHERE id = %s",
-            (line_id,),
-        )
-        existing = cur.fetchone()
-        if existing is None:
-            raise ValueError(
-                "This plan line no longer exists -- it may have already been removed."
-            )
-        if existing["fulfilled_dispatch_number"] is not None:
-            raise ValueError(
-                "This line has already been dispatched and can no longer be edited."
-            )
-        if str(existing["product_id"] or "").strip().lower() == product_id.lower():
-            credit_back_qty = float(existing["qty"] or 0)
+    if saved and saved["productId"].strip().lower() == product_id.lower():
+        credit_back_qty = saved["qty"]
 
     ready_map = _compute_ready_to_dispatch_map(cur)
     current_ready_qty = _ready_available_qty_for(ready_map, product_id)

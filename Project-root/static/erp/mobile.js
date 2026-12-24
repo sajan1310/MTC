@@ -17300,13 +17300,15 @@ MApp.DispatchPlan = {
       sortOrder,
       rate: MApp.Util.toNumber(document.getElementById('plan-line-rate')?.value),
       remarks: document.getElementById('plan-line-remarks')?.value || '',
-      transport: document.getElementById('plan-line-transport')?.value || ''
+      transport: document.getElementById('plan-line-transport')?.value || '',
+      expectedVersion: this.editing?.version || ''
     };
 
     const btn = document.getElementById('dispatch-plan-save-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     const res = await MApp.Util.mutateSimple('saveDispatchPlanLine', [payload], null);
     if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+    if (MApp.Util.recordChanged(res)) this.load({ keep: true });
     if (!res.success) return;
 
     MApp.Toast.success(res.message || 'Plan updated.');

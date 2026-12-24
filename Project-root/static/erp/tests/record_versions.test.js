@@ -150,3 +150,19 @@ test('an error stays up long enough to be read, and "saved" as briefly as before
   showToast.call(App.Utils, 'x'.repeat(150), true);
   expect(delays).toEqual([3000, 3000, 10500]);
 });
+
+test('a message straight after another takes its place, and leaves no error behind', async () => {
+  // With the real Bootstrap: the first toast is taken down while it is still
+  // coming up.
+  global.bootstrap = require('../vendor/bootstrap-5.3.0.bundle.min.js');
+  const errors = [];
+  const caught = e => { errors.push(e.message); e.preventDefault(); };
+  window.addEventListener('error', caught);
+  showToast.call(App.Utils, 'Bill V-7 saved.');
+  showToast.call(App.Utils, 'Pick a vendor.', true);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  window.removeEventListener('error', caught);
+
+  expect(errors).toEqual([]);
+  expect([...document.getElementById('systemToast').classList]).toEqual(expect.arrayContaining(['bg-danger', 'show']));
+});
