@@ -234,6 +234,126 @@ def _get_process_ids_in_use(cur, process_ids: list) -> set:
     return in_use
 
 
+def _axis_label_parts(label: str, names: set) -> list:
+    """The outputs a pool colour group is named after: "Fork, Frame" is
+    ["Fork", "Frame"]. [] when it can't be read as `names` (lower-case)
+    alone. Not a plain split on the comma, which a name may hold itself.
+    """
+    if label.lower() in names:
+        return [label]
+    at = label.find(", ")
+    while at != -1:
+        if label[:at].lower() in names:
+            rest = _axis_label_parts(label[at + 2 :], names)
+            if rest:
+                return [label[:at], *rest]
+        at = label.find(", ", at + 1)
+    return []
+
+
+def _names_output(label: str, names: set, output: str) -> bool:
+    return output.lower() in (part.lower() for part in _axis_label_parts(label, names))
+
+
+def _renamed_axis_label(
+    label: str, names: set, old: str, new: str, linked: bool = False
+) -> str:
+    """A colour group's label once the output `old` is called `new`, put
+    together as _compute_color_axes_for_process will: outputs by name, or as
+    they stand in a group `linked` by Process Color Links.
+    """
+    if not _names_output(label, names, old):
+        return label
+    parts = [
+        new if part.lower() == old.lower() else part
+        for part in _axis_label_parts(label, names)
+    ]
+    if not linked:
+        parts = sorted(
+            {part.lower(): part for part in parts}.values(), key=lambda x: x.lower()
+        )
+    return ", ".join(parts)
+
+
+def _renamed_axis_key(key, names: set, old: str, new: str) -> str:
+    """_renamed_axis_label for a stored group key ("pool:fork, frame")."""
+    text = str(key or "")
+    source, _, label = text.partition(":")
+    if source not in ("pool", "merged"):
+        return text
+    renamed = _renamed_axis_label(label, names, old, new, linked=source == "merged")
+    return text if renamed == label else f"{source}:{renamed.lower()}"
+
+
+def _rename_output_in_axis_labels(cur, old: str, new: str, names: set) -> None:
+    """A process keeps its Primary Axis and Dispatch Differentiator as the
+    label of a colour group, and a group is named after the outputs in it.
+    Left on the old name, the primary falls back to the first group and
+    Ready to Dispatch stops splitting by colour. Reads the groups as they
+    stand, so it runs before the recipes and the pool are renamed.
+    """
+    columns = ("primary_color_axis", "dispatch_differentiator")
+    cur.execute(
+        "SELECT id, process_id, primary_color_axis, dispatch_differentiator "
+        "FROM erp.process_master WHERE deleted_at IS NULL"
+    )
+    processes = cur.fetchall()
+    pool_rows = _get_all_warehouse_pool_rows_for_color_axes(cur)
+    color_links = _get_all_process_color_links(cur)
+    for process in processes:
+        labels = {
+            column: process[column]
+            for column in columns
+            if _names_output(process[column] or "", names, old)
+        }
+        if not labels:
+            continue
+        axes = _compute_color_axes_for_process(
+            process["process_id"],
+            _fetch_process_components(cur, process["process_id"]),
+            pool_rows,
+            color_links,
+        )
+        source = {axis["label"].lower(): axis["source"] for axis in axes}
+        for column, label in labels.items():
+            kind = source.get(label.lower())
+            if kind == "tag":
+                continue  # typed on the recipe, not named after the output
+            cur.execute(
+                f"UPDATE erp.process_master SET {column} = %s WHERE id = %s",
+                (
+                    _renamed_axis_label(
+                        label, names, old, new, linked=kind == "merged"
+                    ),
+                    process["id"],
+                ),
+            )
+
+
+def _rename_output_in_lot_colors(breakdown: list, renamed_key) -> bool:
+    """The group each of a lot's colours was picked in, and those its
+    quantities are split over. Mutates `breakdown`; True when it changed.
+
+    A key no group answers to sorts last in the colour the lot's goods are
+    filed under (warehouse_service._compose_lot_color_key): "Red / Black"
+    would turn into "Black / Red", away from the row that was counted.
+    """
+    changed = False
+    for entry in breakdown:
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("axisKey")
+        if key and renamed_key(key) != key:
+            entry["axisKey"] = renamed_key(key)
+            changed = True
+        for cell in entry.get("splits") or []:
+            axes = cell.get("axes") if isinstance(cell, dict) else None
+            if axes and any(renamed_key(k) != k for k in axes):
+                cell["axes"] = {renamed_key(k): v for k, v in axes.items()}
+                changed = True
+    return changed
+
+
 def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) -> None:
     """Propagates a Process Master Output Item Name rename to every
     de-normalized snapshot of it, so Warehouse Pool stays keyed
@@ -244,10 +364,39 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
     if not old or not new or old.lower() == new.lower():
         return
 
+    # Everything a colour group's name can be made of: outputs, and in a
+    # linked group the names typed on a recipe.
+    cur.execute(
+        "SELECT output_item_name AS name FROM erp.process_master "
+        "UNION SELECT color_axis FROM erp.process_components"
+    )
+    names = {str(row["name"] or "").strip().lower() for row in cur.fetchall()}
+    names = (names | {old.lower()}) - {""}
+
+    def renamed_key(key):
+        return _renamed_axis_key(key, names, old, new)
+
+    _rename_output_in_axis_labels(cur, old, new, names)
+
     if table := config_maps.TABLE_NAMES.get("PROCESS_COMPONENTS"):
         rename_utils.rename_in_column(
             cur, table, "item_name", old, new, extra_where=" AND source_type = 'POOL'"
         )
+
+    if table := config_maps.TABLE_NAMES.get("PROCESS_COLOR_LINKS"):
+        # Two of a process's own groups, paired: the link names both.
+        cur.execute(
+            f"SELECT id, axis_a_key, axis_b_key FROM {table} "
+            "WHERE axis_a_key <> '' OR axis_b_key <> ''"
+        )
+        for row in cur.fetchall():
+            keys = (row["axis_a_key"] or "", row["axis_b_key"] or "")
+            renamed = tuple(renamed_key(key) for key in keys)
+            if renamed != keys:
+                cur.execute(
+                    f"UPDATE {table} SET axis_a_key = %s, axis_b_key = %s WHERE id = %s",
+                    (*renamed, row["id"]),
+                )
 
     if table := config_maps.TABLE_NAMES.get("WAREHOUSE_POOL_OPENING"):
         rename_utils.rename_in_column(
@@ -274,6 +423,23 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
         cur, "erp.pool_item_photos", "output_item_name", old, new
     )
 
+    # The operator's own "is / is not stock" answer for a row (migration 044).
+    # Left on the old name it stops applying, and a row that was only a note
+    # counts as goods again. Two active processes can't share a name, so an
+    # answer already under the new one is a leftover.
+    cur.execute(
+        "DELETE FROM erp.warehouse_pool_bucket_flags AS n "
+        "WHERE lower(n.output_item_name) = lower(%s) "
+        "AND EXISTS (SELECT 1 FROM erp.warehouse_pool_bucket_flags AS o "
+        "WHERE lower(o.output_item_name) = lower(%s) "
+        "AND lower(o.product_tag) = lower(n.product_tag) "
+        "AND lower(o.color) = lower(n.color))",
+        (new, old),
+    )
+    rename_utils.rename_in_column(
+        cur, "erp.warehouse_pool_bucket_flags", "output_item_name", old, new
+    )
+
     if table := config_maps.TABLE_NAMES.get("PRODUCTION"):
         # Credit side: any lot's own output_item_name.
         rename_utils.rename_in_column(cur, table, "output_item_name", old, new)
@@ -281,9 +447,10 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
         # Debit side: any OTHER lot's components_consumed JSON that consumed
         # this item as a POOL-sourced component. A structured rewrite, not
         # a plain column rename -- rename_utils has nothing for a value
-        # nested inside a JSON array.
+        # nested inside a JSON array. The colour groups those lots picked
+        # from are named after it as well.
         cur.execute(
-            f"SELECT id, components_consumed FROM {table} WHERE deleted_at IS NULL AND components_consumed IS NOT NULL"
+            f"SELECT id, components_consumed, color_breakdown FROM {table} WHERE deleted_at IS NULL"
         )
         for row in cur.fetchall():
             components = row["components_consumed"] or []
@@ -301,6 +468,12 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
                 cur.execute(
                     f"UPDATE {table} SET components_consumed = %s WHERE id = %s",
                     (json.dumps(components), row["id"]),
+                )
+            breakdown = row["color_breakdown"] or []
+            if _rename_output_in_lot_colors(breakdown, renamed_key):
+                cur.execute(
+                    f"UPDATE {table} SET color_breakdown = %s WHERE id = %s",
+                    (json.dumps(breakdown), row["id"]),
                 )
 
     # Dispatch: an UNTAGGED final-stage lot is dispatched under its Output
@@ -372,6 +545,24 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
                     (updated_name, row["id"]),
                 )
 
+            # A plan-board card names it the same way. Left behind, it can't be
+            # changed or dispatched, and its goods can be planned twice.
+            if plan_table := config_maps.TABLE_NAMES.get("DISPATCH_PLAN_LINES"):
+                cur.execute(
+                    f"""
+                    UPDATE {plan_table} SET
+                        product_id = %(new)s,
+                        product_name = CASE
+                            WHEN lower(product_name) = lower(%(old)s)
+                                OR starts_with(lower(product_name), lower(%(old)s) || ' / ')
+                            THEN %(new)s || substr(product_name, length(%(old)s) + 1)
+                            ELSE product_name
+                        END
+                    WHERE lower(product_id) = lower(%(old)s)
+                    """,
+                    {"old": old, "new": new},
+                )
+
     # erp.warehouse_pool itself is a materialized cache, entirely rewritten
     # by _recalculate_warehouse_pool() from the rows just renamed above --
     # renaming the source rows alone leaves the cached bucket keyed under
@@ -383,6 +574,11 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
     # would be circular.
     from . import warehouse_service
 
+    # The rebuild takes the order of a lot's colours from the pool as it still
+    # stands (get_axis_order_by_process), so that has to know the new name.
+    rename_utils.rename_in_column(
+        cur, "erp.warehouse_pool", "output_item_name", old, new
+    )
     warehouse_service._recalculate_warehouse_pool(cur)
 
 

@@ -2632,9 +2632,12 @@ document.addEventListener('DOMContentLoaded', function () {
             // in place instead of a full loadData() reload -- see
             // App.Process.patchRowInPlace's doc comment for how it
             // handles the grouped/filtered table views. Falls back to a
-            // full reload if the process can't be patched.
-            const patched = response.data && response.data.process
-              ? App.Process.patchRowInPlace(response.data.process)
+            // full reload if the process can't be patched, or if its output
+            // was renamed: the processes after it name that output as well.
+            const fresh = response.data && response.data.process;
+            const held = App.State.globalProcesses.find(p => p.processId === formData.processId);
+            const patched = fresh && held && held.outputItemName === fresh.outputItemName
+              ? App.Process.patchRowInPlace(fresh)
               : false;
             if (!patched) await App.Process.loadData();
 

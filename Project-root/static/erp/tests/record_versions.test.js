@@ -98,6 +98,26 @@ describe('the recipe of a process, which the form reads as it opens', () => {
     expect(field('processForm', 'expectedRecipeVersion')).toBe('');
   });
 
+  // Every process after it names that output, and has just changed too: a
+  // list left as it was would have their next save refused.
+  test.each([
+    ['is read again when its output was renamed', 'Fitted Cycle', 1],
+    ['is patched, not read again, after any other change', 'Fitted', 0]
+  ])('and the list behind it %s', async (what, outputItemName, reads) => {
+    await App.Process.openEditModal(0);
+    Api.mutate.mockResolvedValue({ success: true, message: 'updated', data: { process: { ...PROCESS, outputItemName, version: 'version-2' } } });
+    const reload = jest.spyOn(App.Process, 'loadData').mockImplementation(async () => {});
+    const patch = jest.spyOn(App.Process, 'patchRowInPlace').mockReturnValue(true);
+    try {
+      await submit('processForm');
+      expect(reload).toHaveBeenCalledTimes(reads);
+      expect(patch).toHaveBeenCalledTimes(1 - reads);
+    } finally {
+      reload.mockRestore();
+      patch.mockRestore();
+    }
+  });
+
   test.each([
     ['the connection drops', () => { throw new Error('Failed to fetch'); }],
     ['the server answers with an error', () => ({ success: false, data: null, message: 'Something went wrong on our end.' })]
