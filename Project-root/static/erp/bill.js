@@ -514,9 +514,10 @@ App.Bill = {
   updateBillContactForVendor(vendorName) {
     const contactInput = document.getElementById('billContact');
     if (!contactInput) return;
-    const vendor = (App.State.globalVendors || []).find(
-      v => App.Utils.sameText(v.name, vendorName) && v.contact
-    );
+    // A Labor Job bill's "vendor" is a contractor (updateVendorFieldForBillType).
+    const vendor = this.isLaborMode()
+      ? (App.State.globalContractors || []).find(c => App.Utils.sameText(c.contractorName, vendorName) && c.contact)
+      : (App.State.globalVendors || []).find(v => App.Utils.sameText(v.name, vendorName) && v.contact);
     if (vendor) {
       contactInput.value = vendor.contact;
       return;
@@ -707,7 +708,7 @@ App.Bill = {
 
   // Populates a row's Narration <datalist> from PO/Bill history. Mirrors
   // App.PO.refreshNarrationList.
-  refreshNarrationList(row) {
+  refreshNarrationList(row, { fill = false } = {}) {
     if (!row) return;
     const datalist = $('datalist.row-narration-list', row);
     const narrationInput = $('.b-item-narration', row);
@@ -716,7 +717,11 @@ App.Bill = {
     const name = $('.b-item-name', row)?.value?.trim();
     const size = $('.b-item-size', row)?.value?.trim() || '';
     const vendor = (document.getElementById('billVendor')?.value || '').trim();
-    if (!name) { datalist.innerHTML = ''; return; }
+    if (!name) {
+      datalist.innerHTML = '';
+      if (fill) App.Utils.suggest(narrationInput, '');
+      return;
+    }
 
     const nameLower = name.toLowerCase();
     const sizeLower = size.toLowerCase();
@@ -749,7 +754,10 @@ App.Bill = {
     }
 
     datalist.innerHTML = [...narrations].map(n => `<option value="${escapeHtml(n)}">`).join('');
-    if (narrations.size === 1 && !narrationInput.value.trim()) narrationInput.value = [...narrations][0];
+    if (!fill) return;
+    const only = narrations.size === 1 ? [...narrations][0] : '';
+    const asSaved = App.Utils.onSavedItem($('.b-item-name', row), $('.b-item-size', row));
+    App.Utils.suggest(narrationInput, asSaved ? narrationInput.defaultValue : only);
   },
 
   refreshRowNarrationLists() {
@@ -773,7 +781,7 @@ App.Bill = {
       ? App.Utils.unitHintText(App.Utils.findItemRecord(item.name, item.size), item.qty, item.unit || 'Pcs')
       : '';
     return `
-    <tr${unitItem ? ` data-unit-item="${escapeHtml(unitItem)}"` : ''} data-po="${escapeHtml(String(item.poNumber || ''))}" data-row-uid="${rowUid}" data-auto-matched="${item.autoMatched ? 'auto' : ''}" data-process-name="${escapeHtml(item.processName || '')}" data-color="${escapeHtml(item.color || '')}">
+    <tr${unitItem ? ` data-unit-item="${escapeHtml(unitItem)}"` : ''} data-po="${escapeHtml(String(item.poNumber || ''))}" data-saved-po="${escapeHtml(String(item.poNumber || ''))}" data-row-uid="${rowUid}" data-auto-matched="${item.autoMatched ? 'auto' : ''}" data-process-name="${escapeHtml(item.processName || '')}" data-color="${escapeHtml(item.color || '')}">
       <td class="goods-col"><input type="text"   class="form-control b-item-name"  list="itemList" value="${escapeHtml(item.name || '')}" ${App.Bill.isLaborMode() ? '' : 'required'}>
           <div class="po-match-info small mt-1" data-role="po-match-info"></div></td>
       <td class="goods-col"><input type="text"   class="form-control b-item-size"  list="sizeList-${rowUid}" value="${escapeHtml(item.size || '')}">
@@ -1041,9 +1049,11 @@ App.Bill = {
 
     if (!nameLower) return null;
 
-    // 1. If a PO is selected, check PO items first
+    // 1. If a PO is selected, check PO items first -- unless it is another
+    // vendor's, matched before this one was picked.
     if (poNumber && poNumber !== 'DIRECT') {
-      const po = App.State.globalPOs.find(p => String(p.poNumber) === poNumber);
+      const po = App.State.globalPOs.find(p => String(p.poNumber) === poNumber
+        && (!vendorLower || App.Utils.sameText(p.vendor, vendorName)));
       if (po) {
         const poItem = (po.items || []).find(i =>
           String(i.name).trim().toLowerCase() === nameLower &&
@@ -1132,6 +1142,7 @@ App.Bill = {
       itemNarration, excludeBillNumber);
   },
 
+  // App.PO.autoFillRate's rule, with the matched PO's rate first.
   autoFillRate(row) {
     const name = $('.b-item-name', row)?.value?.trim();
     const size = $('.b-item-size', row)?.value?.trim() || '';
@@ -1141,16 +1152,9 @@ App.Bill = {
     const priceInput = $('.b-item-price', row);
     const unit = $('.item-unit', row)?.value?.trim() || 'Pcs';
 
-    if (!name || !priceInput) return;
-    // A price the operator typed is theirs; one this filled in follows the
-    // row's item, vendor and unit.
-    if (Number(priceInput.value) > 0 && priceInput.dataset.autoRate !== '1') return;
-
-    const rate = this.getLatestRate(name, size, narration, vendor, poNumber, unit);
-    if (rate !== null && rate > 0) {
-      priceInput.value = rate;
-      priceInput.dataset.autoRate = '1';
-    }
+    if (!priceInput) return;
+    const rate = name ? this.getLatestRate(name, size, narration, vendor, poNumber, unit) : null;
+    App.Utils.suggest(priceInput, rate !== null && rate > 0 ? String(rate) : '');
   },
 
   laborRowsWithoutProcess() {
@@ -1414,6 +1418,7 @@ App.Bill = {
 
       const result = byRowUid[row.dataset.rowUid];
       if (!result || !(result.allocations || []).length) {
+        App.Bill.settlePoWithoutMatch(row);
         row.dataset.allocs = '';
         row.dataset.unmatchedQty = String(result?.unmatchedQty || 0);
         App.Bill.refreshPoMatchBadge(row);
@@ -1430,6 +1435,31 @@ App.Bill = {
       App.Bill.refreshPoMatchBadge(row);
       App.Bill.renderRateConflict(row, allocs[0].rateConflict);
     });
+  },
+
+  // No open PO fits the line as it is now. That says little about the PO it
+  // is on: a closed one is never offered, and the answer is as empty when
+  // the lookup fails. So a line as it was saved keeps the PO it was saved
+  // against, and any other keeps its PO unless that is another vendor's or
+  // does not have the item -- matched before the line was changed, and a
+  // bell went on file as billed against the order for the rims.
+  settlePoWithoutMatch(row) {
+    const nameInput = $('.b-item-name', row);
+    const sizeInput = $('.b-item-size', row);
+    const vendor = document.getElementById('billVendor')?.value;
+    const asSaved = App.Utils.onSavedItem(nameInput, sizeInput)
+      && App.Utils.sameText(vendor, document.getElementById('existingVendor')?.value);
+
+    const po = (App.State.globalPOs || []).find(p => String(p.poNumber) === row.dataset.po);
+    const item = App.Utils.itemUnitKey(nameInput.value, sizeInput.value);
+    const fits = !po || (App.Utils.sameText(po.vendor, vendor)
+      && (po.items || []).some(i => App.Utils.itemUnitKey(i.name, i.size) === item));
+
+    const poNumber = asSaved ? row.dataset.savedPo : (fits ? row.dataset.po : 'DIRECT');
+    if (row.dataset.po === poNumber) return;
+    row.dataset.po = poNumber;
+    row.dataset.autoMatched = '';
+    App.Bill.renderRateConflict(row, null);
   },
 
   // Shows (or clears) a "rate differs from PO" notice under a row's price
@@ -1468,7 +1498,7 @@ App.Bill = {
       const priceInput = $('.b-item-price', row);
       if (priceInput && row.dataset.poRate) {
         priceInput.value = row.dataset.poRate;
-        delete priceInput.dataset.autoRate;
+        delete priceInput.dataset.suggested;
       }
     }
     App.Bill.renderRateConflict(row, null);
@@ -1603,7 +1633,13 @@ document.addEventListener('DOMContentLoaded', () => {
       App.Utils.followItemSize(e.target, '.b-item-name', '.b-item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.b-item-name', '.b-item-size', '.item-unit');
       const row = e.target.closest('tr');
-      if (row) App.Bill.refreshNarrationList(row);
+      if (row) App.Bill.refreshNarrationList(row, { fill: true });
+    }
+    if (e.target.matches('#billItemsBody .item-unit')) {
+      App.Utils.applyDefaultBaseUnit(e.target, '.b-item-name', '.b-item-size', '.item-unit');
+    }
+    if (e.target.matches('.b-item-price, .b-item-narration')) {
+      delete e.target.dataset.suggested;
     }
 
     // A unit the operator picked re-quotes a suggested rate in it.
@@ -1612,9 +1648,6 @@ document.addEventListener('DOMContentLoaded', () => {
       if (row) {
         App.Bill.autoFillRate(row);
       }
-    }
-    if (e.target.matches('.b-item-price')) {
-      delete e.target.dataset.autoRate;
     }
     if (e.target.matches('.b-item-name, .b-item-size, .b-item-qty, #billItemsBody .item-unit')) {
       App.Utils.refreshUnitHint(e.target.closest('tr'), '.b-item-name', '.b-item-size', '.b-item-qty');
@@ -1657,14 +1690,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('billDateInput')?.addEventListener('change', () => App.Bill.runAutoMatch());
 
-  document.getElementById('billVendor')?.addEventListener('change', function () {
-    App.Bill.updateBillContactForVendor(this.value);
-    App.Bill.refreshRowNarrationLists();
+  App.Utils.onPick('billVendor', vendor => {
+    App.Bill.updateBillContactForVendor(vendor);
     $$('#billItemsBody tr').forEach(row => {
-      const priceInput = $('.b-item-price', row);
-      if (priceInput && (!Number(priceInput.value) || priceInput.dataset.autoRate === '1')) {
-        App.Bill.autoFillRate(row);
-      }
+      App.Bill.refreshNarrationList(row, { fill: true });
+      App.Bill.autoFillRate(row);
     });
     App.Bill.runAutoMatch();
   });

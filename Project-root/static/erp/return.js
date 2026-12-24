@@ -1323,9 +1323,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('wastageForm')?.addEventListener('submit', e => App.Wastage.submit(e));
 
-  document.getElementById('returnVendor')?.addEventListener('change', function () {
-    App.Return.updateReturnContactForVendor(this.value);
-  });
+  App.Utils.onPick('returnVendor', vendor => App.Return.updateReturnContactForVendor(vendor));
 
   // Filter each return/wastage row's size choices to sizes valid for the
   // entered item name.
@@ -1337,11 +1335,11 @@ document.addEventListener('DOMContentLoaded', () => {
       App.Utils.applyDependentSizeList(e.target, '.w-item-size');
     }
     // A line is in its item's Base Unit unless the operator picks another.
-    if (e.target.matches('#returnItemsBody .r-item-name, #returnItemsBody .r-item-size')) {
+    if (e.target.matches('#returnItemsBody .r-item-name, #returnItemsBody .r-item-size, #returnItemsBody .item-unit')) {
       App.Utils.followItemSize(e.target, '.r-item-name', '.r-item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.r-item-name', '.r-item-size', '.item-unit');
     }
-    if (e.target.matches('#wastageItemsBody .w-item-name, #wastageItemsBody .w-item-size')) {
+    if (e.target.matches('#wastageItemsBody .w-item-name, #wastageItemsBody .w-item-size, #wastageItemsBody .item-unit')) {
       App.Utils.followItemSize(e.target, '.w-item-name', '.w-item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.w-item-name', '.w-item-size', '.item-unit');
     }

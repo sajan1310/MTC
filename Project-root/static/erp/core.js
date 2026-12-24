@@ -1770,8 +1770,8 @@ const App = {
       if (triggerEl === sizeInput) {
         sizeInput.dataset.ownSize = sizeInput.value.trim();
         sizeInput.dataset.ownFor = name;
-        return;
       }
+      if (triggerEl !== nameInput) return;
 
       // What the row was opened with, until the operator types a size.
       const own = sizeInput.dataset.ownSize ?? sizeInput.defaultValue;
@@ -1838,6 +1838,29 @@ const App = {
       return Math.round(perBase * per * 10000) / 10000;
     },
 
+    // Puts a suggestion for a line -- its narration, its rate -- in `input`,
+    // or takes the last one out when there is none ('') for the item and
+    // vendor the line has now. Only over an empty box or an earlier
+    // suggestion: what was typed, or saved with the line, is the operator's.
+    // The mark is what tells the two apart, so typing has to clear it.
+    suggest(input, value) {
+      if (input.value.trim() !== '' && input.dataset.suggested !== '1') return;
+      input.value = value;
+      if (value === '') delete input.dataset.suggested;
+      else input.dataset.suggested = '1';
+    },
+
+    // Runs `handler` with the value the operator picks in a select. Select2
+    // reports a pick through jQuery alone, which a plain `change` listener
+    // never hears, and the `change` it triggers there also fires when a
+    // saved record is opened or the list is rebuilt -- neither is a pick.
+    onPick(id, handler) {
+      const select = document.getElementById(id);
+      if (!select) return;
+      select.addEventListener('change', () => handler(select.value));
+      if (window.jQuery) window.jQuery(select).on('select2:select', () => handler(select.value));
+    },
+
     // What a row's quantity comes to in its item's Base Unit -- "= 28800
     // Pcs" -- whenever it is entered in a unit that converts; '' otherwise.
     unitHintText(item, qty, unit) {
@@ -1884,6 +1907,11 @@ const App = {
     // to the unit its line used -- so the same spoke defaulted to Gross on
     // one bill and to Pcs on the next, and one bill typed in pieces turned
     // the next PO to pieces too.
+    //
+    // A name not in Items Master has no unit to give, so the row goes back
+    // to the one it was opened with or the operator picked. The unit of the
+    // item before it used to stay: "Spoke Nipple", typed past "Spoke", was
+    // put on file in Gross.
     applyDefaultBaseUnit(triggerEl, nameSelector, sizeSelector, unitSelector) {
       const row = triggerEl.closest('tr');
       if (!row) return;
@@ -1894,21 +1922,29 @@ const App = {
       const name = nameInput.value.trim();
       const sizeInput = row.querySelector(sizeSelector);
       const size = sizeInput ? sizeInput.value.trim() : '';
-      if (!name) return;
-
-      const item = App.Utils.findItemRecord(name, size);
-      if (!item) return;
-
       const key = App.Utils.itemUnitKey(name, size);
-      if (row.dataset.unitItem === key) return;
-      row.dataset.unitItem = key;
-      unitInput.value = item.baseUnit || 'Pcs';
+      if (triggerEl === unitInput) {
+        unitInput.dataset.ownUnit = unitInput.value.trim();
+        row.dataset.unitItem = key;
+        return;
+      }
+
+      const own = unitInput.dataset.ownUnit ?? unitInput.defaultValue;
+      const item = name && row.dataset.unitItem !== key ? App.Utils.findItemRecord(name, size) : null;
+      unitInput.value = item ? item.baseUnit || 'Pcs' : own;
     },
 
-    // The data-unit-item stamp a row carries for the item its unit was set
-    // for (see applyDefaultBaseUnit).
+    // The data-unit-item stamp of a row: the item its own unit is for, the
+    // one it was saved with or the operator picked (applyDefaultBaseUnit).
     itemUnitKey(name, size) {
       return `${String(name || '').trim().toLowerCase()}|${String(size || '').trim().toLowerCase()}`;
+    },
+
+    // Whether a line still, or again, has the item it was opened with. A
+    // name typed over and put back leaves the line as it was saved.
+    onSavedItem(nameInput, sizeInput) {
+      return !!nameInput.defaultValue && App.Utils.itemUnitKey(nameInput.value, sizeInput.value)
+        === App.Utils.itemUnitKey(nameInput.defaultValue, sizeInput.defaultValue);
     },
 
     // Aggregates outstanding (ordered - billed) quantity per item (name+size)
