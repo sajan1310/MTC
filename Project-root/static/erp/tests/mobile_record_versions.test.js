@@ -122,6 +122,20 @@ describe.each(FORMS)('%s', (name, record, open, save, method, sheet, reader) => 
     return reread;
   };
 
+  // The answer may have got lost on its way back: under the same id the
+  // server does it once (api.js).
+  test('pressed again after a gateway error, it goes out under the same mutation id', async () => {
+    const ids = [];
+    Api.mutateWithId = jest.fn(async (m, id) => {
+      ids.push(id);
+      throw Object.assign(new Error('No answer came back from the server.'), { isHttpError: true, status: 504 });
+    });
+    await saveFrom({ ...record, version: 'version-1' });
+    await save(MApp);
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
+  });
+
   test('a save carries the version the form was opened on, and a refusal leaves the form open', async () => {
     const reread = await saveFrom({ ...record, version: 'version-1' });
     expect(sent).toHaveLength(1);

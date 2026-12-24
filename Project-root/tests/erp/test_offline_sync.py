@@ -77,6 +77,9 @@ def test_replayed_mutation_id_ignores_changed_args_on_success(erp_client):
         mutation_id,
     )
     assert second.get_json() == first.get_json()
+    # The screen tells the user that nothing was done twice (api.js).
+    assert "X-Mutation-Replayed" not in first.headers
+    assert second.headers["X-Mutation-Replayed"] == "1"
 
     listed = erp_client.post("/api/erp/rpc/getStockData", json={"args": []}).get_json()[
         "data"

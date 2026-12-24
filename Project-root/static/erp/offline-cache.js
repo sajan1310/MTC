@@ -112,24 +112,32 @@ const OfflineCache = (() => {
   }
 
   // ── Outbox (Phase 6 Round 3) ─────────────────────────────────────────
-  // mutationId is generated once by the caller (see api.js's
-  // Api.newMutationId) and stored here as-is -- it must be reused
+  // mutationId is settled once by the caller (see api.js's
+  // Api.actionId) and stored here as-is -- it must be reused
   // unchanged on replay, never regenerated, or the idempotency guarantee
   // this whole design leans on breaks. `id` (the auto-increment primary
   // key) is what gives listPending() its FIFO ordering for free.
+  //
+  // Resolves false when the entry could not be kept, so the caller doesn't
+  // report it as saved: no storage on this phone, or none left. A lack of
+  // room shows only when the transaction ends, long after add() returned.
   async function outboxEnqueue(mutationId, method, args) {
     const db = await open();
-    if (!db) return;
+    if (!db) return false;
 
-    try {
-      const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
-      tx.objectStore(OUTBOX_STORE_NAME).add({
-        mutationId, method, args, queuedAt: Date.now(), status: 'pending', lastError: null
-      });
-    } catch (err) {
-      // Best-effort, same as put() above -- a queueing failure here just
-      // means this one action didn't get an offline fallback.
-    }
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
+        tx.oncomplete = () => resolve(true);
+        tx.onabort = () => resolve(false);
+        tx.onerror = () => resolve(false);
+        tx.objectStore(OUTBOX_STORE_NAME).add({
+          mutationId, method, args, queuedAt: Date.now(), status: 'pending', lastError: null
+        });
+      } catch (err) {
+        resolve(false);
+      }
+    });
   }
 
   async function outboxListPending() {
@@ -194,6 +202,11 @@ const OfflineCache = (() => {
   // whatever caused it (a missing reason, a deleted process) is fixed.
   // The caller (MApp.SyncIssues.retry()) mints a fresh one for exactly
   // this reason.
+  //
+  // An entry that failed without an answer from the app (`unanswered`: a
+  // gateway error, a lapsed session) keeps its own id. The server may have
+  // stored it before the gateway gave up, and under a new id it was stored
+  // a second time.
   async function outboxRetry(id, newMutationId) {
     const db = await open();
     if (!db) return;
@@ -207,7 +220,7 @@ const OfflineCache = (() => {
         if (!row) return;
         row.status = 'pending';
         row.lastError = null;
-        if (newMutationId) row.mutationId = newMutationId;
+        if (newMutationId && !row.unanswered) row.mutationId = newMutationId;
         store.put(row);
       };
     } catch (err) {
@@ -223,7 +236,7 @@ const OfflineCache = (() => {
     return outboxMarkDone(id);
   }
 
-  async function outboxMarkFailed(id, message) {
+  async function outboxMarkFailed(id, message, unanswered = false) {
     const db = await open();
     if (!db) return;
 
@@ -236,6 +249,7 @@ const OfflineCache = (() => {
         if (!row) return;
         row.status = 'failed';
         row.lastError = message || 'Unknown error';
+        row.unanswered = unanswered;
         store.put(row);
       };
     } catch (err) {

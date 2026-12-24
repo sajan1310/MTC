@@ -199,7 +199,10 @@ def call(method: str):
             ), 409
 
         if cached is not None:
-            return jsonify(_for_viewer(method, cached, prices)), 200
+            replay = jsonify(_for_viewer(method, cached, prices))
+            # So that the screen can say nothing was done twice (api.js).
+            replay.headers["X-Mutation-Replayed"] = "1"
+            return replay, 200
 
     payload = request.get_json(silent=True) or {}
     args = payload.get("args") or []

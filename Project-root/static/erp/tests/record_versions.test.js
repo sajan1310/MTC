@@ -55,6 +55,21 @@ describe.each(FORMS)('%s', (name, list, record, open, create, formId, method, re
     }
   });
 
+  // The answer may have got lost on its way back: with the same contents
+  // api.js gives it the same mutation id, and the server does it once.
+  test('pressed again because no answer came, it stays open and sends exactly the same', async () => {
+    App.State[list] = [{ ...record, version: 'version-1' }];
+    await open(App);
+    await flush();
+    Api.mutate.mockRejectedValue(Object.assign(new Error('No answer came back from the server.'), { isNetworkError: true }));
+    await submit(formId);
+    await submit(formId);
+    const calls = Api.mutate.mock.calls.filter(([m]) => m === method);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(hide).not.toHaveBeenCalled();
+  });
+
   test('a new one opened after it has none', async () => {
     App.State[list] = [{ ...record, version: 'version-1' }];
     await open(App);

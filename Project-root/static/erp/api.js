@@ -4,19 +4,19 @@
 // to /api/erp/rpc/<method> (app/erp/rpc.py) the same way, adding the two
 // things Apps Script's transport handled for free: CSRF (this Flask app's
 // erp_rpc_bp is not CSRF-exempt -- see app/__init__.py) and X-Mutation-Id
-// (rpc.py requires one, a fresh UUID per call, for any RPC method whose
-// registry.py spec has mutation=True -- replays of the same id return the
-// cached first-execution result instead of re-running the method).
+// (rpc.py requires one, a UUID, for any RPC method whose registry.py spec has
+// mutation=True -- replays of the same id return the cached first-execution
+// result instead of re-running the method).
 //
 // Api.call(method, ...args) is for read-only methods. Api.mutate(method, ...args)
 // is for mutating ones -- callers must pick the right one; there is no way to
 // ask the server which a method is without an extra round trip, and every
 // ported view already knows which of its own calls are saves/deletes.
 //
-// Api.mutateWithId(method, mutationId, ...args) + Api.newMutationId() (Phase
-// 6 Round 3) exist for the mobile offline outbox: it needs the exact same
-// mutation-id on both a live attempt and any later replay of that same user
-// action, which .mutate()'s always-fresh-UUID behavior can't provide.
+// Api.mutateWithId(method, mutationId, ...args) + Api.actionId(method, ...args)
+// (Phase 6 Round 3) exist for the mobile offline outbox: it needs the exact
+// same mutation-id on both a live attempt and any later replay of that same
+// user action, so the caller has to hold it, where .mutate() keeps it inside.
 //
 // Phase 6 (Background Sync): this file is also loaded inside the mobile
 // service worker (mobile-sw.js's importScripts) so a background sync event
@@ -125,9 +125,16 @@ const Api = (() => {
     });
   }
 
-  function _timeoutError() {
-    const err = new Error(
-      `The server did not respond within ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s. It may still be working — check before retrying.`
+  function _networkError(cause, mutationId) {
+    const err = new Error(mutationId ? NO_ANSWER : (cause && cause.message) || 'Network request failed.');
+    err.isNetworkError = true;
+    err.isTimeout = false;
+    return err;
+  }
+
+  function _timeoutError(mutationId) {
+    const err = new Error(mutationId ? NO_ANSWER
+      : `The server did not respond within ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s. It may still be working — check before retrying.`
     );
     err.isNetworkError = true;
     err.isTimeout = true;
@@ -277,11 +284,8 @@ const Api = (() => {
       // CORS, a dropped connection before any response arrived, or our own
       // abort above. This is the ONLY case that means "still offline, retry
       // later"; see isNetworkError below.
-      if (networkErr && networkErr.name === 'AbortError') throw _timeoutError();
-      const err = new Error((networkErr && networkErr.message) || 'Network request failed.');
-      err.isNetworkError = true;
-      err.isTimeout = false;
-      throw err;
+      if (networkErr && networkErr.name === 'AbortError') throw _timeoutError(mutationId);
+      throw _networkError(networkErr, mutationId);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -312,7 +316,9 @@ const Api = (() => {
       // blindly forever would never succeed on its own, unlike a genuine
       // outage. Callers (the offline outbox) must mark this failed, not
       // silently requeue it -- see mobile.js's MApp.Outbox.flush().
-      let message = `Backend method "${method}" failed (HTTP ${res.status}).`;
+      let message = mutationId && res.status >= 500
+        ? NO_ANSWER
+        : `Backend method "${method}" failed (HTTP ${res.status}).`;
       try {
         const body = await res.json();
         if (body && (body.message || body.error)) {
@@ -367,7 +373,13 @@ const Api = (() => {
       throw err;
     }
 
-    return res.json();
+    const body = await res.json().catch(err => {
+      // Cut off halfway: as good as no answer.
+      throw err && err.name === 'TypeError' ? _networkError(err, mutationId) : err;
+    });
+    // The server ran this id before and sent what it answered then.
+    if (body && res.headers?.get?.('X-Mutation-Replayed')) body.replayed = true;
+    return body;
   }
 
   function _newMutationId() {
@@ -380,17 +392,42 @@ const Api = (() => {
   }
 
   // ── One id per user action (DATA-003) ──────────────────────────────────
-  // Two submissions of the same save within this window are treated as the
-  // same action and share a mutation id, so the server executes them once.
+  // The server runs a mutation id once and answers every repeat of it with
+  // the stored result. The same call sent again is the same action, and goes
+  // out under the same id, if nothing else was sent in between and
   //
-  // 10s covers a double-click, an Enter-key repeat, an impatient second click
-  // while a slow save is in flight, and a user retrying after a stall -- the
-  // realistic ways one intended action becomes two requests. It is short
-  // enough that deliberately repeating an identical save (adding the same
-  // item twice on purpose) is not swallowed: that takes longer than ten
-  // seconds to do, and the args would usually differ anyway.
+  //  - it has no answer yet: it is in flight, the connection dropped, it
+  //    timed out, or a gateway answered in the server's place. It may well
+  //    have gone through. The id used to be dropped here, and a payment of
+  //    5,000 whose reply got lost was stored again by the second press.
+  //  - or it was saved within the last 10 s: an Enter-key repeat, an
+  //    impatient click.
+  //
+  // Once anything else has been sent it is a new action. A quantity set to 6,
+  // to 5 and to 6 again is three saves; the third used to be given the first
+  // one's answer, and 5 stayed. Only a call that adds a record each time
+  // (ADDS_A_RECORD) keeps its id for as long as it has no answer, whatever
+  // was sent since: the others do no harm twice.
+  //
+  // Refused, nothing was stored, so trying again is a new attempt.
   const DEDUPE_WINDOW_MS = 10_000;
-  const _actionIds = new Map();   // key -> {id, at}
+  const MAX_ACTIONS = 200;
+  const _actions = new Map();   // key -> { id, savedAt }, savedAt 0 until then
+  let _lastKey = null;
+
+  // Sent twice under two ids, these store two records. The rest set or remove
+  // something, or are refused the second time: the name or number is taken.
+  const ADDS_A_RECORD = new Set([
+    'savePO', 'saveReturn', 'saveClientOrder', 'saveDispatch', 'saveDispatchPlanLine',
+    'saveProduction', 'saveProductionReceipt', 'saveIssueStock', 'saveWastage',
+    'saveWarehousePoolOpening', 'saveBOM', 'recordContractorPayment'
+  ]);
+
+  // An edit carries the version it was opened on, so each one is a different
+  // call -- but for a line of the dispatch plan, which has none.
+  function _addsARecord(method, args) {
+    return ADDS_A_RECORD.has(method) && !(args[0] && args[0].lineId);
+  }
 
   function _actionKey(method, args) {
     try {
@@ -403,27 +440,62 @@ const Api = (() => {
     }
   }
 
-  function _actionMutationId(method, args) {
+  function _actionId(method, args) {
     const key = _actionKey(method, args);
-    const now = Date.now();
-
-    // Opportunistic sweep -- this map must not grow for the life of the page.
-    if (_actionIds.size > 200) {
-      for (const [k, v] of _actionIds) {
-        if ((now - v.at) > DEDUPE_WINDOW_MS) _actionIds.delete(k);
-      }
+    const nothingSince = key === _lastKey;
+    _lastKey = key;
+    const hit = _actions.get(key);
+    if (hit) {
+      const same = hit.savedAt
+        ? nothingSince && Date.now() - hit.savedAt < DEDUPE_WINDOW_MS
+        : nothingSince || _addsARecord(method, args);
+      if (same) return hit.id;
     }
 
-    const hit = _actionIds.get(key);
-    if (hit && (now - hit.at) < DEDUPE_WINDOW_MS) return hit.id;
-
+    // This one is new, so whatever was saved before it is over. Those without
+    // an answer are kept, though not without end.
+    _actions.forEach((action, k) => { if (action.savedAt || k === key) _actions.delete(k); });
+    if (_actions.size >= MAX_ACTIONS) _actions.delete(_actions.keys().next().value);
     const id = _newMutationId();
-    _actionIds.set(key, { id, at: now });
+    _actions.set(key, { id, savedAt: 0 });
     return id;
   }
 
-  function _forgetActionId(method, args) {
-    _actionIds.delete(_actionKey(method, args));
+  function _forgetAction(id) {
+    _actions.forEach((action, key) => { if (action.id === id) _actions.delete(key); });
+  }
+
+  const NO_ANSWER = 'No answer came back from the server. Try again without changing anything: '
+    + 'if it already went through, it will not be done twice.';
+  const ALREADY_DONE = 'It had already gone through the first time and was not done twice.';
+
+  function _send(method, id, args) {
+    return _request(method, args, id).then(
+      res => {
+        _invalidateCache();
+        _notifyMutation(method);
+        if (!res || !res.success) {
+          _forgetAction(id);
+        } else if (res.replayed) {
+          // Said out loud, for somebody who did mean a second one. Sent once
+          // more, it is one.
+          res.message = `${res.message || ''} ${ALREADY_DONE}`.trim();
+          _forgetAction(id);
+        } else {
+          _actions.forEach(action => { if (action.id === id) action.savedAt = Date.now(); });
+        }
+        return res;
+      },
+      err => {
+        _invalidateCache();
+        // Notified on failure for the same reason the cache is cleared on
+        // failure: a network error may have masked a write that actually
+        // landed. A refresh that turns out to have been unnecessary costs
+        // one read; missing a save that did commit shows stale data.
+        _notifyMutation(method);
+        throw err;
+      }
+    );
   }
 
   return {
@@ -444,53 +516,37 @@ const Api = (() => {
     // mobile outbox reconciling after a background sync).
     invalidateCache: _invalidateCache,
 
-    // One mutation id per USER ACTION, not per network call (DATA-003).
+    // One mutation id per USER ACTION, not per network call (DATA-003): see
+    // _actionId above.
     //
     // This used to mint a fresh UUID on every invocation, which meant the
     // server-side idempotency table could never match for ordinary desktop
     // use -- it was pure write amplification, and double-submit protection
     // rested entirely on client-side button disabling (defeated by a second
     // tab, an Enter-key repeat, or a user retrying after a network stall).
-    //
-    // The id is now derived from the method plus its arguments and held for
-    // DEDUPE_WINDOW_MS, so the same save fired twice in quick succession
-    // carries the same id and the server executes it once. A genuinely
-    // different save -- different args -- gets its own id immediately, and
-    // the same save repeated deliberately after the window is a new action,
-    // which it is.
     mutate(method, ...args) {
-      const mutationId = _actionMutationId(method, args);
-      return _request(method, args, mutationId).then(
-        res => { _invalidateCache(); _notifyMutation(method); return res; },
-        err => {
-          _invalidateCache();
-          // Notified on failure for the same reason the cache is cleared on
-          // failure: a network error may have masked a write that actually
-          // landed. A refresh that turns out to have been unnecessary costs
-          // one read; missing a save that did commit shows stale data.
-          _notifyMutation(method);
-          // A request that never reached the server did not consume its id.
-          // Forgetting it lets an immediate retry start cleanly instead of
-          // colliding with a claim that was never taken.
-          if (err && err.isNetworkError) _forgetActionId(method, args);
-          throw err;
-        }
-      );
+      return _send(method, _actionId(method, args), args);
     },
 
-    // Phase 6 Round 3 -- for callers (the offline outbox) that need the
-    // SAME mutation-id across a live attempt and a later replay, so a
-    // request that reached the server but lost its response on the way
-    // back doesn't execute twice when retried. Ordinary callers should
-    // keep using .mutate(), which generates a fresh id per call same as
-    // before.
+    // For the phone, whose saves can end up in the offline outbox: the SAME
+    // mutation id has to serve the live attempt and a replay hours later, so
+    // that a request which reached the server but lost its answer on the way
+    // back doesn't run twice.
+    //
+    // actionId gives the id of an earlier press that got no answer, else a
+    // new one. An answered save is over at once here, so the same thing
+    // entered twice on purpose is stored twice. Once the outbox has the save,
+    // forgetAction says that this action is over as well.
+    actionId(method, ...args) {
+      return _actionId(method, args);
+    },
+
+    forgetAction: _forgetAction,
+
     newMutationId: _newMutationId,
 
     mutateWithId(method, mutationId, ...args) {
-      return _request(method, args, mutationId).then(
-        res => { _invalidateCache(); _notifyMutation(method); return res; },
-        err => { _invalidateCache(); _notifyMutation(method); throw err; }
-      );
+      return _send(method, mutationId, args).then(res => { _forgetAction(mutationId); return res; });
     },
 
     // Phase 6 (Background Sync) -- lets the service worker (which has no

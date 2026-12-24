@@ -535,8 +535,9 @@ async function flushOutboxInBackground() {
         break;
       }
       // A real HTTP-level failure (e.g. a CSRF token that went stale
-      // while this page was closed) -- not safe to retry blindly.
-      await OfflineCache.outbox.markFailed(entry.id, err.message);
+      // while this page was closed) -- not safe to retry blindly. Marked
+      // unanswered, so that a Retry carries the same mutation id.
+      await OfflineCache.outbox.markFailed(entry.id, err.message, true);
       settled += 1;
       continue;
     }

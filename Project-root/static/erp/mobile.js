@@ -35,6 +35,11 @@ const MApp = {};
 // ================================================================
 MApp.Api = { call: Api.call, mutate: Api.mutate };
 
+// One press, one save. Pressed again because no answer came back, it goes out
+// under the same id, and the server doesn't do it twice. Once answered it is
+// over: the same thing entered again is a second one.
+MApp.Api.save = (method, ...args) => Api.mutateWithId(method, Api.actionId(method, ...args), ...args);
+
 // ── OFFLINE READ CACHE (Phase 6 Round 1) ────────────────────────────
 // callCached(method) is for the small, deliberately short list of
 // read-only, zero-argument calls a field worker is likely to want a
@@ -122,6 +127,24 @@ MApp.OfflineWrites = {
 MApp.Outbox = {
   _flushing: false,
 
+  // Takes over a save that got no answer, under the id it was sent with, so
+  // that it is not done twice if the server had it all along. False when it
+  // can't: the failure wasn't the connection, or the phone could not store
+  // it. That one used to be reported as "Saved" all the same, and was gone.
+  async keep(err, mutationId, method, args) {
+    if (!err || !err.isNetworkError) return false;
+    if (await OfflineCache.outbox.enqueue(mutationId, method, args) === false) {
+      err.message = 'No answer came back from the server, and this phone could not keep the entry for later: '
+        + 'its storage may be full. It is not saved. Leave this open and try again when you are back online.';
+      return false;
+    }
+    // The queue's from here on: the same thing entered again is a second one.
+    Api.forgetAction(mutationId);
+    this.updateBadge();
+    this.requestSync();
+    return true;
+  },
+
   async flush() {
     if (this._flushing) return;
     this._flushing = true;
@@ -148,7 +171,9 @@ MApp.Outbox = {
           // failed (visible in Sync Issues, retryable there with a fresh
           // token once the page is open again) and move on to the rest
           // of the queue, same as an ordinary {success:false} below.
-          await OfflineCache.outbox.markFailed(entry.id, err.message);
+          // Marked unanswered: it may have been stored, so a Retry has to
+          // carry the same mutation id.
+          await OfflineCache.outbox.markFailed(entry.id, err.message, true);
           settled += 1;
           continue;
         }
@@ -647,22 +672,28 @@ MApp.Util = {
   // Return, PO, Stock Adjust), these are ordinarily done with a normal
   // connection, so a network failure here is just a retryable error, not
   // something to queue for a later background sync. `args` is the
-  // positional argument list Api.mutateWithId forwards as-is (most of
+  // positional argument list MApp.Api.save forwards as-is (most of
   // these RPCs take a single form_data object; a few, like deleteItem,
   // take multiple plain args).
   async mutateSimple(method, args, successMsg) {
     try {
-      const res = await Api.mutateWithId(method, Api.newMutationId(), ...args);
+      const res = await MApp.Api.save(method, ...args);
       if (!res || !res.success) {
         this.saveRefused(res, 'Could not save. Please try again.');
         return res || { success: false };
       }
-      if (successMsg) MApp.Toast.success(successMsg);
+      if (successMsg) MApp.Toast.success(this.savedText(res, successMsg));
       return res;
     } catch (err) {
       MApp.Toast.error(err.message || 'Could not reach the server. Please try again.');
       return { success: false, _networkError: true };
     }
+  },
+
+  // The screen's own words for a save -- unless this press found an earlier
+  // one already saved: then the server's message, which says so (api.js).
+  savedText(res, text) {
+    return res.replayed ? res.message : text;
   },
 
   // Every edit form sends back the version of the record it was opened on
@@ -4989,10 +5020,10 @@ MApp.Stock = {
   // verb (no CSRF/mutation-id needed under google.script.run) -- this
   // Flask backend's adjustStockManually is mutation=True (registry.py).
   //
-  // Phase 6 Round 3: the mutation-id is generated ONCE, up front, and
+  // Phase 6 Round 3: the mutation-id is settled ONCE, up front, and
   // reused for both this live attempt and any later outbox replay (via
-  // Api.mutateWithId, not Api.mutate, which would generate a fresh one
-  // per call) -- so if this request actually reaches the server but its
+  // Api.mutateWithId, not Api.mutate, which keeps its id to itself)
+  // -- so if this request actually reaches the server but its
   // response is lost (a connection drop mid-response, not mid-request),
   // a later replay under the SAME id is recognized as a duplicate and
   // returns the cached result instead of adjusting stock twice.
@@ -5012,8 +5043,8 @@ MApp.Stock = {
       return;
     }
 
-    const mutationId = Api.newMutationId();
     const args = [item.name, item.size, newValue, reason];
+    const mutationId = Api.actionId('adjustStockManually', ...args);
     // When the shelf was counted. Sent only with a count that has to wait in
     // the outbox: it may reach the server hours later, and anything entered
     // in between happened after the count, so the count takes effect when it
@@ -5037,12 +5068,7 @@ MApp.Stock = {
       this._forgetMovements(item);
       this.load({ keep: true });
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue it under the
-        // same mutationId instead of failing outright.
-        await OfflineCache.outbox.enqueue(mutationId, 'adjustStockManually', [...args, countedAt]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      if (await MApp.Outbox.keep(err, mutationId, 'adjustStockManually', [...args, countedAt])) {
         MApp.Toast.success('Saved — will sync when back online.');
         this.closeAdjustSheet();
         MApp.Util.setSheetBusy('stock-adjust-body', 'stock-adjust-save-btn', false, null, 'Save Correction');
@@ -6952,9 +6978,7 @@ MApp.Production = {
     if (note && !window.confirm(note)) return false;
 
     try {
-      const res = await Api.mutateWithId(
-        'updateProductionStatus', Api.newMutationId(), lot.rowIdx, lot.qty, newStatus
-      );
+      const res = await MApp.Api.save('updateProductionStatus', lot.rowIdx, lot.qty, newStatus);
       if (!res || !res.success) {
         MApp.Toast.error((res && res.message) || 'Could not update the status.');
         return false;
@@ -7173,7 +7197,7 @@ MApp.Production = {
     const btn = document.getElementById('receive-lot-save-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     try {
-      const res = await Api.mutateWithId('saveProductionReceipt', Api.newMutationId(), {
+      const res = await MApp.Api.save('saveProductionReceipt', {
         rowIdx: lot.rowIdx,
         date: (document.getElementById('receive-lot-date') || {}).value || '',
         remarks: ((document.getElementById('receive-lot-remarks') || {}).value || '').trim(),
@@ -8599,10 +8623,10 @@ MApp.Production = {
     const lotRefs = MApp.LotRef.payload();
     if (lotRefs !== null) formData.lotRefs = lotRefs;
 
-    // Phase 6: mutation-id generated once, reused for both this live
-    // attempt and any later outbox replay (see MApp.Stock.submitAdjust's
-    // own comment for why -- same reasoning applies to every mutation).
-    const mutationId = Api.newMutationId();
+    // Phase 6: one mutation-id, reused for both this live attempt and any
+    // later outbox replay (see MApp.Stock.submitAdjust's own comment for
+    // why -- same reasoning applies to every mutation).
+    const mutationId = Api.actionId('saveProduction', formData);
 
     const isEdit = !!this.editingLot;
     const busyLabel = isEdit ? 'Saving…' : 'Logging…';
@@ -8622,17 +8646,12 @@ MApp.Production = {
       // component was dropped or a pool bucket will go negative.
       saved = { message: res.message || (isEdit ? 'Lot updated.' : `Lot logged${res.data && res.data.lotNumber ? ' — ' + res.data.lotNumber : ''}.`) };
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue under the
-        // same mutationId. A stale processId/productId reference (the
-        // process was deleted/deactivated by replay time) isn't a gap
-        // here: it just surfaces as an ordinary {success:false} on
-        // replay, which MApp.Outbox.flush() already handles (marks this
-        // one entry failed with the real server message, doesn't block
-        // the rest of the queue).
-        await OfflineCache.outbox.enqueue(mutationId, 'saveProduction', [formData]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      // A stale processId/productId reference (the process was
+      // deleted/deactivated by replay time) isn't a gap here: it just
+      // surfaces as an ordinary {success:false} on replay, which
+      // MApp.Outbox.flush() already handles (marks this one entry failed
+      // with the real server message, doesn't block the rest of the queue).
+      if (await MApp.Outbox.keep(err, mutationId, 'saveProduction', [formData])) {
         saved = { message: 'Saved — will sync when back online.', offline: true };
       } else {
         // Reached the server but got a real HTTP-level failure -- not safe
@@ -9517,7 +9536,7 @@ MApp.Dispatch = {
 
     const isEdit = !!this.editingDispatchNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Save Dispatch';
-    const mutationId = Api.newMutationId();
+    const mutationId = Api.actionId('saveDispatch', formData);
 
     MApp.Util.setSheetBusy('new-dispatch-body', 'new-dispatch-save-btn', true, 'Saving…');
     try {
@@ -9527,16 +9546,13 @@ MApp.Dispatch = {
         MApp.Util.setSheetBusy('new-dispatch-body', 'new-dispatch-save-btn', false, null, idleLabel);
         return;
       }
-      this._onDispatchSaved(isEdit ? 'Dispatch updated.' : `Dispatch saved${res.data && res.data.dispatchNumber ? ' — ' + res.data.dispatchNumber : ''}.`);
+      this._onDispatchSaved(MApp.Util.savedText(res,
+        isEdit ? 'Dispatch updated.' : `Dispatch saved${res.data && res.data.dispatchNumber ? ' — ' + res.data.dispatchNumber : ''}.`));
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue under the
-        // same mutationId. A stale Ready-to-Dispatch reference by replay
-        // time isn't a gap: it surfaces as an ordinary {success:false},
-        // already handled by MApp.Outbox.flush()'s markFailed branch.
-        await OfflineCache.outbox.enqueue(mutationId, 'saveDispatch', [formData]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      // A stale Ready-to-Dispatch reference by replay time isn't a gap: it
+      // surfaces as an ordinary {success:false}, already handled by
+      // MApp.Outbox.flush()'s markFailed branch.
+      if (await MApp.Outbox.keep(err, mutationId, 'saveDispatch', [formData])) {
         this._onDispatchSaved('Saved — will sync when back online.');
         return;
       }
@@ -9932,7 +9948,7 @@ MApp.Returns = {
 
     const isEdit = !!this.editingReturnNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Log Return';
-    const mutationId = Api.newMutationId();
+    const mutationId = Api.actionId('saveReturn', formData);
 
     MApp.Util.setSheetBusy('log-return-body', 'log-return-save-btn', true, 'Saving…');
     try {
@@ -9942,15 +9958,12 @@ MApp.Returns = {
         MApp.Util.setSheetBusy('log-return-body', 'log-return-save-btn', false, null, idleLabel);
         return;
       }
-      this._onReturnSaved(isEdit ? 'Return updated.' : `Return logged${res.data && res.data.returnNumber ? ' — ' + res.data.returnNumber : ''}.`);
+      this._onReturnSaved(MApp.Util.savedText(res,
+        isEdit ? 'Return updated.' : `Return logged${res.data && res.data.returnNumber ? ' — ' + res.data.returnNumber : ''}.`));
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue under the
-        // same mutationId. Vendor/item are matched by name (not an
-        // opaque row ID), same low staleness risk as adjustStockManually.
-        await OfflineCache.outbox.enqueue(mutationId, 'saveReturn', [formData]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      // Vendor/item are matched by name (not an opaque row ID), same low
+      // staleness risk as adjustStockManually.
+      if (await MApp.Outbox.keep(err, mutationId, 'saveReturn', [formData])) {
         this._onReturnSaved('Saved — will sync when back online.');
         return;
       }
@@ -10896,7 +10909,7 @@ MApp.PO = {
 
     const isEdit = !!this.editingPoNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Save PO';
-    const mutationId = Api.newMutationId();
+    const mutationId = Api.actionId('savePO', formData);
 
     MApp.Util.setSheetBusy('new-po-body', 'new-po-save-btn', true, 'Saving…');
     try {
@@ -10906,15 +10919,12 @@ MApp.PO = {
         MApp.Util.setSheetBusy('new-po-body', 'new-po-save-btn', false, null, idleLabel);
         return;
       }
-      this._onPoSaved(isEdit ? 'PO updated.' : `PO saved${res.data && res.data.poNumber ? ' — ' + res.data.poNumber : ''}.`, idleLabel);
+      this._onPoSaved(MApp.Util.savedText(res,
+        isEdit ? 'PO updated.' : `PO saved${res.data && res.data.poNumber ? ' — ' + res.data.poNumber : ''}.`), idleLabel);
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue under the
-        // same mutationId. Vendor/item are matched by name (not an
-        // opaque row ID), same low staleness risk as adjustStockManually.
-        await OfflineCache.outbox.enqueue(mutationId, 'savePO', [formData]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      // Vendor/item are matched by name (not an opaque row ID), same low
+      // staleness risk as adjustStockManually.
+      if (await MApp.Outbox.keep(err, mutationId, 'savePO', [formData])) {
         this._onPoSaved('Saved — will sync when back online.', idleLabel);
         return;
       }
@@ -15790,14 +15800,14 @@ document.getElementById('bom-form-body').innerHTML = this._formHtml(product);
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
 
     try {
-      const res = await Api.mutateWithId('saveBOM', Api.newMutationId(), formData, this.token);
+      const res = await MApp.Api.save('saveBOM', formData, this.token);
       if (!res || !res.success) {
         if (this._isAccessError(res)) { this.closeForm(); this._resetToken(); return; }
         if (MApp.Util.saveRefused(res, 'Could not save this recipe.')) this._loadList();
         if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Recipe'; }
         return;
       }
-      MApp.Toast.success(isEdit ? 'Recipe updated.' : 'Recipe saved.');
+      MApp.Toast.success(MApp.Util.savedText(res, isEdit ? 'Recipe updated.' : 'Recipe saved.'));
       this.closeForm();
       this._loadList();
     } catch (err) {
@@ -15811,7 +15821,7 @@ document.getElementById('bom-form-body').innerHTML = this._formHtml(product);
     if (!MApp.Util.confirmDelete(this.editingProduct.productName)) return;
 
     try {
-      const res = await Api.mutateWithId('deleteBOM', Api.newMutationId(), this.editingProduct.productId, this.token);
+      const res = await MApp.Api.save('deleteBOM', this.editingProduct.productId, this.token);
       if (!res || !res.success) {
         if (this._isAccessError(res)) { this.closeForm(); this._resetToken(); return; }
         MApp.Toast.error((res && res.message) || 'Could not delete this recipe.');
@@ -15900,11 +15910,10 @@ MApp.SyncIssues = {
   },
 
   async retry(id) {
-    // A fresh mutation_id, not the original one -- see offline-cache.js's
-    // outboxRetry() comment: the entry already got a definitive server
-    // response once (that's why it's `failed`, not still `pending`), and
-    // the server caches that response under its mutation_id forever, so
-    // reusing it here would just replay the same stale rejection.
+    // A fresh mutation_id for one the server refused -- see
+    // offline-cache.js's outboxRetry() comment: the server keeps that
+    // answer under the old id, so reusing it would just replay the same
+    // stale rejection. One that got no answer keeps its own.
     await OfflineCache.outbox.retry(id, Api.newMutationId());
     await this.load();
     MApp.Outbox.updateBadge();
@@ -20394,9 +20403,8 @@ MApp.ProductionSheet = {
     // possibility. Sent exactly as desktop sends them.
     let res;
     try {
-      res = await Api.mutateWithId(
-        'saveProductionSheet', Api.newMutationId(),
-        lot.rowIdx, lot.productId, lot.qty, JSON.stringify(components), remarks
+      res = await MApp.Api.save(
+        'saveProductionSheet', lot.rowIdx, lot.productId, lot.qty, JSON.stringify(components), remarks
       );
     } catch (err) {
       MApp.Toast.error(err.message || 'Could not reach the server. Please try again.');
@@ -21426,8 +21434,8 @@ MApp.Pool = {
 
     let res;
     try {
-      res = await Api.mutateWithId(
-        'adjustWarehousePoolManually', Api.newMutationId(),
+      res = await MApp.Api.save(
+        'adjustWarehousePoolManually',
         row.outputItemName, row.processId, row.productTag || '', row.color || '',
         newQty, reason
       );
