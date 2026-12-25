@@ -75,6 +75,7 @@ import psycopg2.extras
 import database
 from . import contractors_service
 from . import edit_guard
+from . import entry_time
 from . import locks
 from . import process_service
 from . import units_service
@@ -1181,8 +1182,8 @@ def save_dispatch(conn, cur, form_data):
             INSERT INTO {headers_table}
                 (dispatch_number, dispatch_date, order_number, client_name, transport, remarks,
                  invoice_number, private_mark, gr_number, logistics_contractor, contractor_id,
-                 logistics_rate, updated_by)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 logistics_rate, updated_by, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
             RETURNING id
             """,
             (
@@ -1199,6 +1200,9 @@ def save_dispatch(conn, cur, form_data):
                 resolved_contractor_id,
                 logistics_rate,
                 user_id,
+                # When it left, for one logged offline: the pool may have
+                # been recounted since (warehouse_service._effective_at).
+                entry_time.made_at(cur, form_data.get("enteredAt")),
             ),
         )
         header_id = cur.fetchone()["id"]

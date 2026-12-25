@@ -59,6 +59,7 @@ import psycopg2.extras
 import database
 from . import contractors_service
 from . import edit_guard
+from . import entry_time
 from . import items_service
 from . import locks
 from . import lot_receipts
@@ -75,24 +76,32 @@ from ..registry import rpc_method
 
 _PRODUCTION_STATUS_OPTIONS = ("Pending", "In Progress", "Completed", "Cancelled")
 
-# erp.production.completed_at (migration 051): the FIRST time a lot was marked
-# Completed. warehouse_service judges a lot entered ahead of its date by it,
-# so a pool count taken before the work was finished cannot swallow the lot.
-# Both status writes use this one expression; its single placeholder is
-# "will this write leave the lot Completed?". In an UPDATE the right-hand
-# side reads the row as it was, so `status` here is the OLD status.
-#   - becoming Completed stamps NOW(), once;
-#   - an edit that keeps a lot Completed keeps what it had -- NULL included,
-#     for a lot finished before the activity log began, which then goes on
-#     being judged by its date;
-#   - leaving Completed keeps the stamp, so switching a finished lot back
-#     and forth never turns it into new stock. A lot that has no stamp gets
-#     the moment it was being judged by, for the same reason.
-_COMPLETED_AT_SQL = """
+_COLOR_GROUP_COMMON = config_maps.COMPONENT_COLOR_GROUP_COMMON
+_COLOR_COMBO_DELIMITER = config_maps.COLOR_COMBO_DELIMITER
+
+
+def _completed_at_sql(clicked: str = "NOW()") -> str:
+    """erp.production.completed_at (migration 051): the FIRST time a lot was
+    marked Completed. warehouse_service judges a lot entered ahead of its date
+    by it, so a pool count taken before the work was finished cannot swallow
+    the lot.
+
+    Every write of a lot's status uses this one expression; its placeholder is
+    "will this write leave the lot Completed?". In an UPDATE the right-hand
+    side reads the row as it was, so `status` here is the OLD status.
+      - becoming Completed stamps `clicked`, once;
+      - an edit that keeps a lot Completed keeps what it had -- NULL included,
+        for a lot finished before the activity log began, which then goes on
+        being judged by its date;
+      - leaving Completed keeps the stamp, so switching a finished lot back
+        and forth never turns it into new stock. A lot that has no stamp gets
+        the moment it was being judged by, for the same reason.
+    """
+    return f"""
     CASE
         WHEN %s THEN COALESCE(
             completed_at,
-            CASE WHEN lower(status) = 'completed' THEN NULL ELSE NOW() END
+            CASE WHEN lower(status) = 'completed' THEN NULL ELSE {clicked} END
         )
         WHEN lower(status) = 'completed' THEN COALESCE(
             completed_at,
@@ -102,8 +111,6 @@ _COMPLETED_AT_SQL = """
         ELSE completed_at
     END
 """
-_COLOR_GROUP_COMMON = config_maps.COMPONENT_COLOR_GROUP_COMMON
-_COLOR_COMBO_DELIMITER = config_maps.COLOR_COMBO_DELIMITER
 
 
 def _coerce_row_id(row_idx, message: str) -> int:
@@ -1682,6 +1689,9 @@ def save_production(conn, cur, form_data):
     )
     resolved_contractor_id = _find_contractor_id_by_name(cur, assigned_to)
     user_id = get_current_user_id()
+    # A lot logged or finished offline says when that was: the shelf and the
+    # pool may have been counted since.
+    queued_at = entry_time.made_at(cur, form_data.get("enteredAt"))
 
     sheet_reset = False
     if is_edit:
@@ -1690,7 +1700,7 @@ def save_production(conn, cur, form_data):
             UPDATE erp.production SET
                 production_date = %s, product_id = %s, product_name = %s, bom_product_id = %s,
                 qty = %s, assigned_by = %s, assigned_to = %s, contractor_id = %s, status = %s,
-                completed_at = {_COMPLETED_AT_SQL}, remarks = %s,
+                completed_at = {_completed_at_sql("COALESCE(%s, NOW())")}, remarks = %s,
                 process_id = %s, process_master_id = %s, lot_number = %s,
                 contractor_rate = %s, contractor_payable = %s, extra_charge_type = %s, extra_charge_amount = %s,
                 output_item_name = %s,
@@ -1708,6 +1718,7 @@ def save_production(conn, cur, form_data):
                 resolved_contractor_id,
                 status,
                 status.lower() == "completed",
+                queued_at,
                 remarks,
                 process_id,
                 resolved_process_master_id,
@@ -1752,9 +1763,11 @@ def save_production(conn, cur, form_data):
                  contractor_id, status, completed_at, remarks, process_id, process_master_id, lot_number,
                  contractor_rate, contractor_payable, extra_charge_type, extra_charge_amount,
                  output_item_name, components_consumed, color,
-                 color_breakdown, updated_by)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN NOW() END,
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 color_breakdown, updated_by, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    CASE WHEN %s THEN COALESCE(%s, NOW()) END,
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                    COALESCE(%s, NOW()))
             RETURNING id
             """,
             (
@@ -1768,6 +1781,7 @@ def save_production(conn, cur, form_data):
                 resolved_contractor_id,
                 status,
                 status.lower() == "completed",
+                queued_at,
                 remarks,
                 process_id,
                 resolved_process_master_id,
@@ -1781,6 +1795,7 @@ def save_production(conn, cur, form_data):
                 color,
                 color_breakdown_json,
                 user_id,
+                queued_at,
             ),
         )
         new_row_idx = cur.fetchone()["id"]
@@ -1974,7 +1989,7 @@ def update_production_status(conn, cur, row_idx, expected_qty, new_status):
         )
 
     cur.execute(
-        f"UPDATE erp.production SET status = %s, completed_at = {_COMPLETED_AT_SQL}, "
+        f"UPDATE erp.production SET status = %s, completed_at = {_completed_at_sql()}, "
         "updated_by = %s WHERE id = %s",
         (status, status.lower() == "completed", get_current_user_id(), target_id),
     )
@@ -2213,7 +2228,7 @@ def save_production_receipt(conn, cur, form_data):
         new_status = "In Progress"
     if new_status:
         cur.execute(
-            f"UPDATE erp.production SET status = %s, completed_at = {_COMPLETED_AT_SQL}, "
+            f"UPDATE erp.production SET status = %s, completed_at = {_completed_at_sql()}, "
             "updated_by = %s WHERE id = %s",
             (new_status, new_status == "Completed", user_id, target_id),
         )

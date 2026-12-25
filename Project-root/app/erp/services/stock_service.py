@@ -30,12 +30,12 @@ rename path).
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta
 from typing import NamedTuple
 
 import psycopg2.extras
 
 import database
+from . import entry_time
 from . import items_service
 from . import locks
 from . import lot_receipts
@@ -1007,17 +1007,6 @@ def update_dead_stock(conn, cur, item_name, size, is_dead_stock):
     return build_response(True, {"deadStock": dead_stock_val}, dead_stock_message)
 
 
-# A count the phone saved with no connection waits in its outbox and reaches
-# the server when the phone is back online -- minutes, hours or days later.
-# Stamped on arrival, it swallowed everything entered in between: an issue
-# made after the shelf was counted, but saved before the phone reconnected,
-# never came off. The phone now sends when the count was made, and that is
-# when it takes effect, within these bounds -- a moment ahead of the
-# server's clock, or older than a week, is a clock to distrust, and the
-# count takes effect on arrival as before.
-_QUEUED_COUNT_MAX_AGE = timedelta(days=7)
-
-
 # A return, a wastage note and an issue: its lines, its header, its date.
 _ENTRY_TABLES = {
     "return": ("erp.return_lines", "erp.return_headers", "h.return_date"),
@@ -1069,25 +1058,6 @@ def stock_recount_note(cur, entry: str, header_id) -> str:
     return recount_note(counted.items(), "Items Stock")
 
 
-def _queued_count_moment(cur, counted_at):
-    """When a count queued offline was made (`counted_at`, an ISO time), or
-    None for "now" -- a count saved online, or a time out of bounds."""
-    text = str(counted_at or "").strip()
-    if not text:
-        return None
-    try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if moment.tzinfo is None:
-        return None
-    cur.execute("SELECT NOW() AS now")
-    now = cur.fetchone()["now"]
-    if moment >= now or moment < now - _QUEUED_COUNT_MAX_AGE:
-        return None
-    return moment
-
-
 @rpc_method("adjustStockManually", mutation=True)
 @database.transactional
 def adjust_stock_manually(
@@ -1100,7 +1070,7 @@ def adjust_stock_manually(
     "nothing to adjust" (as it used to be), the shelf's confirmation was
     lost: the item's starting point stayed an older count, and anything
     dated between the two that reached the books later still moved it. A
-    queued phone count (see _queued_count_moment) also arrived as a failed
+    queued phone count (see entry_time) also arrived as a failed
     sync.
 
     `counted_at` is sent only by the phone's offline outbox: when the count
@@ -1140,7 +1110,7 @@ def adjust_stock_manually(
     # The book when the count reaches the server: what the ledger shows as
     # the count's "book" (bookAtCount).
     old_current_stock = terms.current(key, row["initial_stock"])
-    moment = _queued_count_moment(cur, counted_at)
+    moment = entry_time.made_at(cur, counted_at)
 
     # The row inserted below IS the count from here on: _get_stock_terms
     # starts this item from new_value and adds only what takes effect after

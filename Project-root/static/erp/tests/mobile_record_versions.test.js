@@ -186,6 +186,28 @@ test.each([
   delete global.OfflineCache;
 });
 
+// It counts from then, not from when the phone is back online: the shelf may
+// have been counted in between (tests/erp/test_offline_entries.py).
+test.each(FORMS.slice(0, 3))('a %s saved with no signal waits with the moment Save was pressed', async (name, record, open, save, method, sheet, reader) => {
+  global.OfflineCache = { outbox: { enqueue: jest.fn(async () => {}), countPendingAndFailed: async () => 1 } };
+  let tried;
+  Api.mutateWithId = jest.fn(async (m, id, formData) => {
+    tried = { formData, at: Date.now() };
+    await new Promise(resolve => { setTimeout(resolve, 20); }); // and then the connection gives up
+    throw Object.assign(new Error('Failed to fetch'), { isNetworkError: true });
+  });
+  await open(MApp, record);
+  const [owner, loader] = reader(MApp);
+  jest.spyOn(owner, loader).mockImplementation(async () => {});
+  await save(MApp);
+  const [[, queued, [kept]]] = OfflineCache.outbox.enqueue.mock.calls;
+  expect(queued).toBe(method);
+  expect(tried.formData).not.toHaveProperty('enteredAt');
+  expect(kept).toEqual({ ...tried.formData, enteredAt: expect.stringMatching(/^\d{4}-.*Z$/) });
+  expect(Date.parse(kept.enteredAt)).toBeLessThanOrEqual(tried.at);
+  delete global.OfflineCache;
+});
+
 describe('the recipe of a process, which the form reads as it opens', () => {
   test('has a version of its own, sent back too', async () => {
     await MApp.Process.openForm({ ...PROCESS, version: 'version-1' });

@@ -131,6 +131,11 @@ MApp.Outbox = {
   // that it is not done twice if the server had it all along. False when it
   // can't: the failure wasn't the connection, or the phone could not store
   // it. That one used to be reported as "Saved" all the same, and was gone.
+  //
+  // `args` of anything that moves stock say when Save was pressed. It may
+  // reach the server hours later, with the shelf counted in between, and
+  // takes effect when it was made, not on arrival (entry_time.py). A live
+  // save leaves that out: the server's clock knows better.
   async keep(err, mutationId, method, args) {
     if (!err || !err.isNetworkError) return false;
     if (await OfflineCache.outbox.enqueue(mutationId, method, args) === false) {
@@ -5148,11 +5153,7 @@ MApp.Stock = {
 
     const args = [item.name, item.size, newValue, reason];
     const mutationId = Api.actionId('adjustStockManually', ...args);
-    // When the shelf was counted. Sent only with a count that has to wait in
-    // the outbox: it may reach the server hours later, and anything entered
-    // in between happened after the count, so the count takes effect when it
-    // was made, not on arrival (stock_service._queued_count_moment). A live
-    // save leaves it to the server's clock.
+    // When the shelf was counted (see MApp.Outbox.keep).
     const countedAt = new Date().toISOString();
 
     MApp.Util.setSheetBusy('stock-adjust-body', 'stock-adjust-save-btn', true, 'Saving…');
@@ -8735,6 +8736,7 @@ MApp.Production = {
     const busyLabel = isEdit ? 'Saving…' : 'Logging…';
     const idleLabel = isEdit ? 'Save Changes' : 'Log Lot';
 
+    const enteredAt = new Date().toISOString();
     MApp.Util.setSheetBusy('log-lot-body', 'log-lot-save-btn', true, busyLabel);
     let saved = null;
     try {
@@ -8754,7 +8756,7 @@ MApp.Production = {
       // surfaces as an ordinary {success:false} on replay, which
       // MApp.Outbox.flush() already handles (marks this one entry failed
       // with the real server message, doesn't block the rest of the queue).
-      if (await MApp.Outbox.keep(err, mutationId, 'saveProduction', [formData])) {
+      if (await MApp.Outbox.keep(err, mutationId, 'saveProduction', [{ ...formData, enteredAt }])) {
         saved = { message: 'Saved — will sync when back online.', offline: true };
       } else {
         // Reached the server but got a real HTTP-level failure -- not safe
@@ -9699,6 +9701,7 @@ MApp.Dispatch = {
     const idleLabel = isEdit ? 'Save Changes' : 'Save Dispatch';
     const mutationId = Api.actionId('saveDispatch', formData);
 
+    const enteredAt = new Date().toISOString();
     MApp.Util.setSheetBusy('new-dispatch-body', 'new-dispatch-save-btn', true, 'Saving…');
     try {
       const res = await Api.mutateWithId('saveDispatch', mutationId, formData);
@@ -9713,7 +9716,7 @@ MApp.Dispatch = {
       // A stale Ready-to-Dispatch reference by replay time isn't a gap: it
       // surfaces as an ordinary {success:false}, already handled by
       // MApp.Outbox.flush()'s markFailed branch.
-      if (await MApp.Outbox.keep(err, mutationId, 'saveDispatch', [formData])) {
+      if (await MApp.Outbox.keep(err, mutationId, 'saveDispatch', [{ ...formData, enteredAt }])) {
         this._onDispatchSaved('Saved — will sync when back online.');
         return;
       }
@@ -10300,6 +10303,7 @@ MApp.Returns = {
     const idleLabel = isEdit ? 'Save Changes' : 'Log Return';
     const mutationId = Api.actionId('saveReturn', formData);
 
+    const enteredAt = new Date().toISOString();
     MApp.Util.setSheetBusy('log-return-body', 'log-return-save-btn', true, 'Saving…');
     try {
       const res = await Api.mutateWithId('saveReturn', mutationId, formData);
@@ -10313,7 +10317,7 @@ MApp.Returns = {
     } catch (err) {
       // Vendor/item are matched by name (not an opaque row ID), same low
       // staleness risk as adjustStockManually.
-      if (await MApp.Outbox.keep(err, mutationId, 'saveReturn', [formData])) {
+      if (await MApp.Outbox.keep(err, mutationId, 'saveReturn', [{ ...formData, enteredAt }])) {
         this._onReturnSaved('Saved — will sync when back online.');
         return;
       }

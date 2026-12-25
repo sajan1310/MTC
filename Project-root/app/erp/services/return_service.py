@@ -33,6 +33,7 @@ import psycopg2.extras
 
 import database
 from . import edit_guard
+from . import entry_time
 from . import items_service
 from . import locks
 from . import pool_lines
@@ -283,8 +284,9 @@ def save_return(conn, cur, form_data):
     already_taken, item_lines = {}, []
     # With its date, what places the return against a recount
     # (warehouse_service._effective_at). An edit keeps the moment it was
-    # first written.
-    entered_at = datetime.now()
+    # first written, and one made offline sends its own.
+    queued_at = entry_time.made_at(cur, form_data.get("enteredAt"))
+    entered_at = queued_at or datetime.now()
     if is_edit:
         cur.execute(
             """
@@ -442,8 +444,8 @@ def save_return(conn, cur, form_data):
         cur.execute(
             """
             INSERT INTO erp.return_headers (return_number, return_date, vendor, vendor_id, contact,
-                bill_number, remarks, updated_by)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                bill_number, remarks, updated_by, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
             RETURNING id
             """,
             (
@@ -455,6 +457,7 @@ def save_return(conn, cur, form_data):
                 bill_number,
                 remarks,
                 user_id,
+                queued_at,
             ),
         )
         header_id = cur.fetchone()["id"]
