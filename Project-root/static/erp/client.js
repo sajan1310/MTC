@@ -1067,7 +1067,9 @@ document.addEventListener('DOMContentLoaded', function () {
       try {
         const res = await Api.mutate('saveClientOrder', formData);
         if (res.success) {
-          if (typeof App.Dispatch !== 'undefined') await App.Dispatch.loadReadyData();
+          if (typeof App.Dispatch !== 'undefined' && App.Navigation.canOpen('dispatchTab')) {
+            await App.Dispatch.loadReadyData();
+          }
 
           if (isEdit) {
             // Save (edit mode): patch just this one order's data + <tr> in

@@ -1054,9 +1054,8 @@ const App = {
 
       // An alert is for somebody who can open the page it points at. For a
       // custom role without that page the fetch would only be refused.
-      const canOpen = tab => !App.Navigation.isLimited() || App.Navigation.isValidTab(tab);
-      const seesStock = canOpen('stockTab');
-      const seesPOs = canOpen('poLedger');
+      const seesStock = App.Navigation.canOpen('stockTab');
+      const seesPOs = App.Navigation.canOpen('poLedger');
 
       // Fetch stock data if state is empty
       if (seesStock && (!App.State?.globalStock || App.State.globalStock.length === 0) && typeof Api !== 'undefined') {
@@ -3094,6 +3093,12 @@ const App = {
     isLimited() {
       const meta = document.querySelector('meta[name="current-user-access"]');
       return !!meta && meta.content === 'limited';
+    },
+
+    // Whether this person has that page. Asked before reading a list that
+    // only its own page shows: the server refuses it to a role without it.
+    canOpen(id) {
+      return !this.isLimited() || this.isValidTab(id);
     },
 
     // Where a load with nothing to restore opens. A custom role has no

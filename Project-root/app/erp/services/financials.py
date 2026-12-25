@@ -18,7 +18,8 @@ holds zeros, and saving it would write those zeros over the real figures, so
 any save that takes a price from the form needs price_access() == "edit"
 (FINANCIAL_SAVES), on top of Editor on its page. A
 production lot is not on that list: saveProduction reads its rates from the
-stored lot and the rate card, never from the form.
+stored lot and the rate card, never from the form. Neither is a PI / Estimate:
+it lists products and quantities, and holds no price at all.
 """
 
 from __future__ import annotations
@@ -78,7 +79,6 @@ FINANCIAL_SAVES = frozenset(
     {
         "saveBill",
         "saveBOM",
-        "saveClientOrder",
         "saveContractorRate",
         "deleteContractorRate",
         "deleteContractorRatesBulk",

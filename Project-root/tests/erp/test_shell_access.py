@@ -163,6 +163,14 @@ def test_a_user_keeps_only_the_jobs_with_no_price_in_them(client_as):
     assert "App.Wastage.openWastageModal" in dashboard
 
 
+def test_a_pi_has_no_price_in_it_so_its_button_stays(client_as):
+    html = _desktop(client_as(None, {"clientsTab": "editor"}))
+
+    assert 'class="no-price-entry"' in html
+    button = html.split("App.Client.openCreateOrderModal()")[0].rsplit("<button", 1)[1]
+    assert "finance-only" not in button
+
+
 def test_an_admin_keeps_every_job(client_as):
     html = _desktop(client_as("admin"))
 
