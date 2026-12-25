@@ -21632,8 +21632,10 @@ MApp.Pool = {
       MApp.Toast.error('A reason is required — the server records it against this correction.');
       return;
     }
-    if (newQty === row.availableQty) {
-      MApp.Toast.error('That is the value it already has.');
+    // The same figure is a count too: it confirms the shelf, and the pool
+    // starts from it. Not below zero, where there is nothing to confirm.
+    if (newQty === row.availableQty && newQty < 0) {
+      MApp.Toast.error('The pool shows this shortfall already. Enter what is on the shelf.');
       return;
     }
 
@@ -21652,8 +21654,10 @@ MApp.Pool = {
     const delta = newQty - row.availableQty;
     const label = row.outputItemName + (row.color ? ' · ' + row.color : '');
     if (!window.confirm(
-      `Correct ${label} from ${MApp.Util.formatQty(row.availableQty)} to ${MApp.Util.formatQty(newQty)}`
-      + ` (${delta > 0 ? '+' : ''}${MApp.Util.formatQty(delta)})?`
+      (delta === 0
+        ? `Record a count of ${MApp.Util.formatQty(newQty)} for ${label}? It agrees with the pool, which starts from this count.`
+        : `Correct ${label} from ${MApp.Util.formatQty(row.availableQty)} to ${MApp.Util.formatQty(newQty)}`
+          + ` (${delta > 0 ? '+' : ''}${MApp.Util.formatQty(delta)})?`)
       + ' This is logged against your name in the adjustment history.')) return;
 
     const btn = document.getElementById('pool-adjust-save-btn');

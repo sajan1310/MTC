@@ -602,9 +602,11 @@ def _get_warehouse_pool_opening_rows(cur, exclude_ids=frozenset()) -> list:
             continue
         # Zero is skipped (no-op); negative IS kept -- a downward manual
         # correction appends a negative delta row and it must survive this
-        # read or the correction silently reverts on the next rebuild.
+        # read or the correction silently reverts on the next rebuild. A count
+        # is kept whatever its delta: zero says the shelf agreed with the
+        # book, and _get_bucket_anchors starts the bucket from it.
         qty = float(row["qty"] or 0)
-        if qty == 0:
+        if qty == 0 and row["counted_qty"] is None:
             continue
         rows.append(
             {
@@ -3124,14 +3126,19 @@ def adjust_warehouse_pool_manually(
 
     old_qty = _get_warehouse_pool_bucket_available_qty(cur, item_name, tag, color_val)
     delta = new_qty - old_qty
-    if delta == 0:
+    # A shelf that agrees with the book is a count like any other, and is
+    # recorded, as stock_service.adjust_stock_manually does: turned away as
+    # "nothing to adjust", the bucket went on starting from an older count,
+    # and a lot dated before this one still moved it. Below zero there is no
+    # shelf to agree with.
+    if delta == 0 and new_qty < 0:
         # buildResponse() forces data to null on failure -- bypassed here
         # (matches the source) so the UI can reconcile a stale on-screen
         # value instead of being stuck re-submitting a rejected no-op edit.
         return {
             "success": False,
             "data": {"oldAvailableQty": old_qty, "newAvailableQty": old_qty},
-            "message": "New quantity is the same as the current value -- nothing to adjust.",
+            "message": "The Warehouse Pool shows this shortfall already. Enter what is on the shelf.",
         }
 
     if delta < 0:
@@ -3216,6 +3223,11 @@ def adjust_warehouse_pool_manually(
             f"{abs(moved_since):g} was {direction} it by movement dated after the "
             f"count, which carries forward on top of it. Open the ledger to see "
             f"what moved."
+        )
+    elif delta == 0:
+        message = (
+            f"Counted {new_qty:g}, the same as the book. "
+            "The Warehouse Pool starts from this count."
         )
     else:
         message = "Warehouse Pool stock adjusted successfully."

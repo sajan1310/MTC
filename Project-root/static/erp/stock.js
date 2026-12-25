@@ -1766,8 +1766,14 @@ App.Stock = {
     input.focus();
     input.select();
 
+    const outputItemName = decodeURIComponent(encName || '');
+    const processId = decodeURIComponent(encProcessId || '');
+    const productTag = decodeURIComponent(encTag || '');
+    const color = decodeURIComponent(encColor || '');
+
     let settled = false;
-    const finish = async () => {
+    let entered = false;
+    const finish = () => {
       if (settled) return;
       settled = true;
 
@@ -1777,22 +1783,29 @@ App.Stock = {
         revert();
         return;
       }
-      if (newQty === oldQty) {
-        revert();
+      if (newQty !== oldQty) {
+        save(newQty);
         return;
       }
+      revert();
+      // Left as it was: a look, unless Enter says it was counted. A shelf
+      // that agrees is a count too, and the pool starts from it.
+      if (entered && newQty >= 0) {
+        const label = [outputItemName, color, productTag].filter(Boolean).join(' · ');
+        App.Utils.confirmAction(
+          `Record a count of ${App.Production.formatQty(newQty)} for ${label}? It agrees with the pool, which starts from this count.`,
+          () => save(newQty)
+        );
+      }
+    };
 
-      const outputItemName = decodeURIComponent(encName || '');
-      const processId = decodeURIComponent(encProcessId || '');
-      const productTag = decodeURIComponent(encTag || '');
-      const color = decodeURIComponent(encColor || '');
+    const save = async (newQty) => {
       try {
         const res = await Api.mutate('adjustWarehousePoolManually', outputItemName, processId, productTag, color, newQty, 'Inline edit via Warehouse Pool table');
         if (!res?.success) {
           App.Utils.showToast(res?.message || 'Failed to update stock.', true);
-          // The server's "nothing to adjust" rejection means its fresh
-          // read of Available Qty already equals newQty -- i.e. our
-          // on-screen oldQty was stale (e.g. another user's change
+          // A refusal that carries the server's own Available Qty means our
+          // on-screen oldQty may be stale (e.g. another user's change
           // landed after this table last loaded). Reconcile the display
           // to that authoritative value instead of reverting to the
           // stale one, or the cell would keep showing a wrong number
@@ -1835,7 +1848,7 @@ App.Stock = {
         // dated after the count carries forward on top of it, which is
         // correct and worth saying out loud rather than leaving the operator
         // to wonder why the figure they typed is not the figure on screen.
-        if (Math.abs(settledQty - newQty) > 0.0001) App.Utils.showToast(res.message);
+        if (Math.abs(settledQty - newQty) > 0.0001 || newQty === oldQty) App.Utils.showToast(res.message);
 
         if (!App.State.globalWarehousePool) App.State.globalWarehousePool = [];
         let bucket = App.State.globalWarehousePool.find(b =>
@@ -1882,6 +1895,7 @@ App.Stock = {
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
+        entered = true;
         input.blur();
       } else if (e.key === 'Escape') {
         settled = true;

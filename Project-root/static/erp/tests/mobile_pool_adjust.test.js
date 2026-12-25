@@ -253,10 +253,24 @@ describe('what gets sent', () => {
     expect(Api.mutateWithId).not.toHaveBeenCalled();
   });
 
-  test('re-entering the value it already has is refused locally', async () => {
-    Api.mutateWithId = jest.fn();
+  test('a count that agrees with the pool is recorded too', async () => {
+    Api.mutateWithId = jest.fn(async () => ({ success: true, data: {} }));
+    MApp.Pool.open = jest.fn();
     MApp.Pool.openAdjust(row(3));
-    fill(20, 'no change');
+    fill(20, 'recount found 20');
+
+    await MApp.Pool.submitAdjust();
+
+    const asked = window.confirm.mock.calls[0][0];
+    expect(asked).toContain('Record a count of 20 for Hub 26');
+    expect(asked).not.toContain('Correct');
+    expect(Api.mutateWithId.mock.calls[0].slice(2)).toEqual(['Hub 26', 'P2', 'KALPI', '', 20, 'recount found 20']);
+  });
+
+  test('a shortfall is not a count', async () => {
+    Api.mutateWithId = jest.fn();
+    MApp.Pool.openAdjust({ ...row(3), availableQty: -4 });
+    fill(-4, 'same');
 
     await MApp.Pool.submitAdjust();
 
@@ -292,21 +306,21 @@ describe('what gets sent', () => {
 describe('what comes back', () => {
   beforeEach(mount);
 
-  test('a no-op refusal reconciles the stale value on screen', async () => {
+  test('a refusal that brings the current value corrects the screen', async () => {
     // The server bypasses build_response on this one path specifically so
     // the current value rides along with the failure, letting the screen
     // correct itself instead of arguing with a stale number.
     Api.mutateWithId = jest.fn(async () => ({
       success: false,
-      data: { oldAvailableQty: 18, newAvailableQty: 18 },
-      message: 'New quantity is the same as the current value -- nothing to adjust.',
+      data: { oldAvailableQty: -5, newAvailableQty: -5 },
+      message: 'The Warehouse Pool shows this shortfall already. Enter what is on the shelf.',
     }));
     MApp.Pool.openAdjust(row(3));
-    fill(18, 'recount');
+    fill(-5, 'recount');
 
     await MApp.Pool.submitAdjust();
 
-    expect(document.getElementById('pool-adjust-old').value).toBe('18');
+    expect(document.getElementById('pool-adjust-old').value).toBe('-5');
   });
 
   test('a produced-would-go-negative refusal is reported as it comes back', async () => {

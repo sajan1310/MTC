@@ -3541,7 +3541,9 @@ function bindGlobalEvents() {
         App.PO.share(toNumber(btn.dataset.index), btn);
         break;
       case 'po-delete':
-        App.PO.delete(decodeURIComponent(btn.dataset.ponumber || ''));
+        // As the button holds it: a PO, bill or return number is not
+        // URI-encoded there, and decoding one with a % in it threw.
+        App.PO.delete(btn.dataset.ponumber || '');
         break;
       case 'po-page':
         App.PO.changePage(toNumber(btn.dataset.page, 1));
@@ -3570,7 +3572,7 @@ function bindGlobalEvents() {
         App.Bill.openEditModal(toNumber(btn.dataset.index));
         break;
       case 'bill-delete':
-        App.Bill.delete(decodeURIComponent(btn.dataset.vendor || ''), decodeURIComponent(btn.dataset.billnumber || ''));
+        App.Bill.delete(btn.dataset.vendor || '', btn.dataset.billnumber || '');
         break;
       case 'bill-page':
         App.Bill.changePage(toNumber(btn.dataset.page, 1));
@@ -3585,7 +3587,7 @@ function bindGlobalEvents() {
         App.Return.openEditModal(toNumber(btn.dataset.index));
         break;
       case 'return-delete':
-        App.Return.delete(decodeURIComponent(btn.dataset.returnnumber || ''));
+        App.Return.delete(btn.dataset.returnnumber || '');
         break;
       case 'return-page':
         App.Return.changePage(toNumber(btn.dataset.page, 1));

@@ -783,6 +783,12 @@ App.Bill = {
     return App.Bill.isLaborMode() ? App.Utils.poolUnitItem(item) : item;
   },
 
+  // The GST a new line starts at: 18 % on goods, as on the phone and on the
+  // server; none on job work. A saved line shows its own.
+  _startingGst(isLabor) {
+    return isLabor ? '0' : '18';
+  },
+
   getRowHtml(item = {}) {
     const rowUid = `bill-${++App.State.rowSeq}`;
     // A saved line keeps the unit it was billed in (see
@@ -806,7 +812,7 @@ App.Bill = {
       <td><input type="text"   class="form-control item-unit"    list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
       <td><input type="number" class="form-control b-item-price" step="any"      value="${escapeHtml(String(item.price ?? ''))}" required>
           <div class="rate-conflict-info small mt-1" data-role="rate-conflict-info"></div></td>
-      <td><input type="number" class="form-control b-item-gst"   step="0.01"     value="${escapeHtml(String(item.gstRatePct ?? 0))}"></td>
+      <td><input type="number" class="form-control b-item-gst"   step="0.01"     value="${escapeHtml(String(item.gstRatePct ?? this._startingGst(this.isLaborMode())))}"${item.gstRatePct == null ? ' data-starting-gst' : ''}></td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>
     </tr>`;
   },
@@ -840,6 +846,10 @@ App.Bill = {
     if (title) title.textContent = isLabor ? 'Labor Job Lines' : 'Items Received';
 
     $$('#billItemsBody .b-item-name').forEach(el => { el.required = !isLabor; });
+    // A new line nobody typed a GST on starts where this bill type starts.
+    $$('#billItemsBody .b-item-gst[data-starting-gst]').forEach(el => {
+      if (el.value === el.defaultValue) el.value = el.defaultValue = this._startingGst(isLabor);
+    });
 
     // Whichever this bill type's vendor dropdown needs -- PO/Vendor Master
     // for Goods, Contractors for Labor -- may not have loaded yet this

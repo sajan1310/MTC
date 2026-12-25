@@ -312,7 +312,7 @@ def test_an_edit_keeps_the_moment_the_return_was_made(erp_client):
         _rpc(
             erp_client,
             "adjustWarehousePoolManually",
-            [name, process_id, "", "", 16, "Physical recount"],
+            [name, process_id, "", "", 17, "Physical recount"],
             mutation=True,
         ).get_json()
     )
@@ -321,7 +321,7 @@ def test_an_edit_keeps_the_moment_the_return_was_made(erp_client):
         erp_client, [_pool_line(name, 3)], existing=number, remarks="Sent by tempo"
     )
     assert "recounted" in _ok(body)["message"]
-    assert _bucket(erp_client, name)["availableQty"] == 16
+    assert _bucket(erp_client, name)["availableQty"] == 17
 
 
 def test_finished_goods_returned_are_not_reported_as_dispatched(erp_client):

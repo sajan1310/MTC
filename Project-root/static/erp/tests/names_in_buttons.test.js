@@ -297,6 +297,32 @@ describe('a name with quotes in it', () => {
   });
 });
 
+// These three hold the number as it is; the page's one click handler used to
+// decode it, and threw on RET-5% -- the button did nothing.
+describe('the number of a document, with a % in it', () => {
+  const NUMBER = '100%/26 <A&B> %41';
+  beforeAll(() => window.bindGlobalEvents());
+  beforeEach(() => resetDesktop({ success: true, data: {} }));
+  afterEach(() => jest.restoreAllMocks());
+
+  const DOCUMENTS = [
+    ['PO', () => App.PO, { poNumber: NUMBER, vendor: '5% Traders', items: LINES }, 'POs', '[data-action="po-delete"]', [NUMBER]],
+    ['bill', () => App.Bill, { billNumber: NUMBER, vendor: '5% Traders', items: LINES }, 'Bills', '[data-action="bill-delete"]', ['5% Traders', NUMBER]],
+    ['return', () => App.Return, { returnNumber: NUMBER, vendor: '5% Traders', items: LINES }, 'Returns', '[data-action="return-delete"]', [NUMBER]]
+  ];
+
+  test.each(DOCUMENTS)('%s: Delete gets it, letter for letter', (_what, moduleOf, record, list, selector, expected) => {
+    App.State[`global${list}`] = [record];
+    App.State[`filtered${list}`] = [record];
+    moduleOf().renderTable();
+    const spy = jest.spyOn(moduleOf(), 'delete').mockImplementation(() => {});
+
+    document.querySelector(selector).click();
+
+    expect(spy.mock.calls).toEqual([expected]);
+  });
+});
+
 test('the company logo is only ever a picture', () => {
   App.companyLogo = 'data:image/png;base64,AA==" alt="<b>x</b>';
   const holder = document.createElement('div');
