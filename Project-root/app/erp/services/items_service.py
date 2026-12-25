@@ -394,7 +394,6 @@ def _propagate_item_identity_change(
         "PO_LINES",
         "BILL_LINES",
         "BOM_LINES",
-        "RETURN_LINES",
         "ISSUE_LINES",
     ):
         table = config_maps.TABLE_NAMES.get(sheet_key)
@@ -403,22 +402,24 @@ def _propagate_item_identity_change(
                 cur, table, "item_name", "size", old_name, old_size, new_name, new_size
             )
 
-    # Wastage: only ITEM lines, for the reason Process Components below
-    # gives -- a line written off the Warehouse Pool (migration 048) names an
-    # upstream process's Output Item Name, which process_service's
-    # _rename_pool_output_item_name_everywhere renames.
-    if table := config_maps.TABLE_NAMES.get("WASTAGE_LINES"):
-        rename_utils.rename_composite_key(
-            cur,
-            table,
-            "item_name",
-            "size",
-            old_name,
-            old_size,
-            new_name,
-            new_size,
-            extra_where=" AND source_type != 'POOL'",
-        )
+    # Returns and Wastage: only ITEM lines, for the reason Process Components
+    # below gives -- a line that takes goods off the Warehouse Pool
+    # (migrations 048 and 062) names an upstream process's Output Item Name,
+    # which process_service's _rename_pool_output_item_name_everywhere
+    # renames.
+    for sheet_key in ("RETURN_LINES", "WASTAGE_LINES"):
+        if table := config_maps.TABLE_NAMES.get(sheet_key):
+            rename_utils.rename_composite_key(
+                cur,
+                table,
+                "item_name",
+                "size",
+                old_name,
+                old_size,
+                new_name,
+                new_size,
+                extra_where=" AND source_type != 'POOL'",
+            )
 
     # Stock Group membership is a set, one row per item/size per group, and
     # the only rename target here with a unique index on the key. Merging two
@@ -488,7 +489,7 @@ _ITEM_IN_USE = (
 
 def _get_item_keys_with_entries(cur, keys: set, in_base_unit_only: bool = False) -> set:
     """Which of `keys` ("nameLower|sizeLower") a live document or stock figure
-    stands on: a bill, PO, return, issue, ITEM wastage or ITEM lot component,
+    stands on: a bill, PO, issue, ITEM return or wastage, ITEM lot component,
     a stock adjustment, or opening stock. POOL rows name a Warehouse Pool
     bucket, not an item. Every one of these is a quantity in the item's Base
     Unit or a reason its row must stay on the Stock page.
@@ -512,7 +513,7 @@ def _get_item_keys_with_entries(cur, keys: set, in_base_unit_only: bool = False)
             UNION ALL
             SELECT l.item_name, l.size FROM erp.return_lines l
               JOIN erp.return_headers h ON h.id = l.header_id
-             WHERE h.deleted_at IS NULL
+             WHERE h.deleted_at IS NULL AND l.source_type != 'POOL'
             UNION ALL
             SELECT l.item_name, l.size FROM erp.issue_lines l
               JOIN erp.issue_headers h ON h.id = l.header_id
@@ -768,7 +769,7 @@ def get_item_identity_drift_report():
             """
             SELECT h.return_number, l.item_name, l.size
             FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
-            WHERE h.deleted_at IS NULL
+            WHERE h.deleted_at IS NULL AND l.source_type != 'POOL'
             """
         )
         for row in cur.fetchall():
@@ -2551,6 +2552,7 @@ def build_item_ledger(item_name, production=None, terms=None):
             FROM erp.return_lines l
             JOIN erp.return_headers h ON h.id = l.header_id
             WHERE h.deleted_at IS NULL AND lower(btrim(l.item_name)) = %s
+              AND l.source_type != 'POOL'
             """,
             (target_lower,),
         )

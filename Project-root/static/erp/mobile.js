@@ -640,6 +640,18 @@ MApp.Util = {
     }
   },
 
+  // Why a form's item lines can't be saved yet, or ''. A line left blank is
+  // skipped. One with an item and no quantity, or the other way round, is
+  // named: skipped too, it would be missing from the record with nothing
+  // said.
+  linesProblem(lines, nameOf = l => l.name) {
+    const used = lines.filter(l => nameOf(l) || l.qty > 0);
+    if (!used.length) return 'Add at least one item with a quantity greater than zero.';
+    if (!used.every(nameOf)) return 'One line has a quantity but no item. Choose its item, or remove the line.';
+    const noQty = used.find(l => !(l.qty > 0));
+    return noQty ? `Enter a quantity for "${nameOf(noQty)}".` : '';
+  },
+
   // Mirrors App.Production.formatQty() on desktop -- round to 4dp then
   // strip trailing zeros via the Number()->toString() round-trip, so
   // quantities never show binary-float noise like "3.0000000000000004".
@@ -9732,6 +9744,184 @@ MApp.Dispatch = {
   }
 };
 // ================================================================
+// WAREHOUSE POOL LINES — a processed item off the Warehouse Pool, as the
+// Log Return and Log Wastage forms take it: the item, then the colour (and
+// product, if tagged) it was made in, which together name one bucket.
+// Desktop's App.PoolRows asks for the same.
+//
+// `form` is the screen's own object: its `lines`, and its _renderLines().
+// ================================================================
+MApp.PoolLines = {
+  // Sub-group buckets excluded: they hold no stock of their own, and the
+  // server refuses them.
+  buckets: [],
+  processNames: {},
+  loadFailed: false,
+
+  // Asked for each time a form opens, so the colours and Available figures
+  // are today's. A pool that won't load leaves the other lines working; the
+  // process names are only labels.
+  async load() {
+    const [poolRes, procRes] = await Promise.all([
+      MApp.Api.call('getWarehousePoolData').catch(() => null),
+      MApp.Api.callCached('getProcessData').catch(() => null)
+    ]);
+    this.loadFailed = !(poolRes && poolRes.success);
+    this.buckets = (this.loadFailed ? [] : (poolRes.data || []))
+      .filter(b => String(b.outputItemName || '').trim() && b.countsTowardTotal !== false);
+    this.processNames = {};
+    (procRes && procRes.success ? (procRes.data || []) : []).forEach(p => {
+      this.processNames[p.processId] = p.processName;
+    });
+  },
+
+  blank() {
+    return { sourceType: 'POOL', name: '', color: '', productTag: '', unit: 'Pcs', qty: '', reason: '', picked: false };
+  },
+
+  // A saved line, as the form holds it.
+  fromSaved(it) {
+    return {
+      sourceType: 'POOL', name: it.name || '', color: it.color || '', productTag: it.productTag || '',
+      unit: 'Pcs', qty: it.qty, reason: it.reason || '', picked: true
+    };
+  },
+
+  forSave(line) {
+    return {
+      sourceType: 'POOL', name: line.name, color: line.color || '', productTag: line.productTag || '',
+      unit: 'Pcs', qty: line.qty, reason: line.reason || ''
+    };
+  },
+
+  // A pool line is told apart by its colour (and product, if tagged), an
+  // Items Stock line by its size.
+  lineName(it) {
+    if (!it) return '';
+    const detail = it.sourceType === 'POOL'
+      ? [it.color, it.productTag].filter(Boolean).join(' · ')
+      : it.size;
+    return `${it.name || ''}${detail ? ` (${detail})` : ''}`;
+  },
+
+  // As MApp.Util.linesProblem, for a form that takes both kinds of line.
+  // `gone` is what happened to the goods.
+  problem(lines, gone) {
+    const unpicked = lines.find(l => l.sourceType === 'POOL' && l.name && !l.picked);
+    return unpicked
+      ? `Choose which colour of "${unpicked.name}" was ${gone}.`
+      : MApp.Util.linesProblem(lines);
+  },
+
+  // `ns` is what the page calls the form: 'MApp.Returns'.
+  fieldsHtml(ns, line, i) {
+    const esc = MApp.Util.escapeHtml;
+    return `
+        <div class="mb-card-sub mb-mb-2">From Warehouse Pool</div>
+        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
+          <label>Processed item</label>
+          <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.PoolLines.pickItem(${ns}, ${i})">${line.name ? esc(line.name) : 'Choose a processed item...'}</button>
+        </div>
+        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
+          <label>Colour</label>
+          <button type="button" class="mb-picker-field${line.picked ? '' : ' mb-placeholder'}" onclick="MApp.PoolLines.pickBucket(${ns}, ${i})"${line.name ? '' : ' disabled'}>${line.picked ? esc(this._bucketLabel(line.productTag, line.color)) : 'Choose a colour...'}</button>
+        </div>
+        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
+          <label>Quantity (pcs)</label>
+          <input type="number" inputmode="numeric" min="0" step="1" value="${line.qty || ''}" oninput="${ns}.updateLine(${i}, 'qty', this.value)">
+        </div>`;
+  },
+
+  // A bucket is (Output Item Name, Product Tag, Colour) -- desktop's form
+  // keys it the same way, with the same U+241F separator.
+  _bucketKey(productTag, color) {
+    return `${productTag || ''}␟${color || ''}`;
+  },
+
+  _bucketLabel(productTag, color) {
+    return [color || 'No colour', productTag ? `Product ${productTag}` : ''].filter(Boolean).join(' · ');
+  },
+
+  _bucketsFor(name) {
+    const key = String(name || '').trim().toLowerCase();
+    return this.buckets
+      .filter(b => String(b.outputItemName).trim().toLowerCase() === key)
+      .sort((a, b) => String(a.color || '').localeCompare(String(b.color || ''))
+        || String(a.productTag || '').localeCompare(String(b.productTag || '')));
+  },
+
+  async pickItem(form, i) {
+    const line = form.lines[i];
+    if (!line) return;
+    const byName = new Map();
+    this.buckets.forEach(b => {
+      const name = String(b.outputItemName).trim();
+      const entry = byName.get(name.toLowerCase()) || { name, processes: new Set(), available: 0 };
+      if (this.processNames[b.processId]) entry.processes.add(this.processNames[b.processId]);
+      entry.available += Number(b.availableQty) || 0;
+      byName.set(name.toLowerCase(), entry);
+    });
+    if (!byName.size) {
+      MApp.Toast.error(this.loadFailed
+        ? 'The Warehouse Pool could not be loaded. Close this form and open it again.'
+        : 'There is nothing in the Warehouse Pool.');
+      return;
+    }
+    const items = [...byName.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(e => ({
+        value: e.name, label: e.name, sublabel: [...e.processes].join(', '),
+        detail: `${MApp.Util.formatQty(e.available)} available`
+      }));
+    const picked = await MApp.Picker.open({ title: 'Choose a processed item', items, selectedValue: line.name });
+    if (!picked || form.lines[i] !== line) return;
+    if (picked.value !== line.name) {
+      // Another item, other buckets: a colour chosen for the last one would
+      // be the wrong shelf.
+      line.color = '';
+      line.productTag = '';
+      line.picked = false;
+    }
+    line.name = picked.value;
+    const buckets = this._bucketsFor(line.name);
+    if (buckets.length === 1) {
+      line.color = buckets[0].color || '';
+      line.productTag = buckets[0].productTag || '';
+      line.picked = true;
+    }
+    form._renderLines();
+  },
+
+  async pickBucket(form, i) {
+    const line = form.lines[i];
+    if (!line || !line.name) return;
+    const buckets = this._bucketsFor(line.name);
+    if (!buckets.length) {
+      MApp.Toast.error(`"${line.name}" is not in the Warehouse Pool any more.`);
+      return;
+    }
+    const items = buckets.map(b => ({
+      value: this._bucketKey(b.productTag, b.color),
+      label: b.color || 'No colour',
+      sublabel: b.productTag ? `Product ${b.productTag}` : '',
+      detail: `${MApp.Util.formatQty(b.availableQty)} available`
+    }));
+    const picked = await MApp.Picker.open({
+      title: 'Choose the colour',
+      items,
+      selectedValue: line.picked ? this._bucketKey(line.productTag, line.color) : null,
+      searchable: items.length > 6
+    });
+    if (!picked || form.lines[i] !== line) return;
+    const bucket = buckets.find(b => this._bucketKey(b.productTag, b.color) === picked.value);
+    if (!bucket) return;
+    line.color = bucket.color || '';
+    line.productTag = bucket.productTag || '';
+    line.picked = true;
+    form._renderLines();
+  }
+};
+// ================================================================
 // RETURNS — card list (recent only, quick field glance) + "Log Return"
 // sheet. Logs one item per return, unlike desktop's multi-item form —
 // a deliberate scope narrowing for fast field entry (saveReturn accepts
@@ -9900,10 +10090,12 @@ MApp.Returns = {
     // The contact and the narrations have no box here; they are carried so
     // that the save sends them back. Sent as blank, they were wiped.
     this.selection = { vendor: record.vendor || '', contact: record.contact || '' };
-    this.lines = (record.items || []).map(it => ({
-      name: it.name, size: it.size || '', narration: it.narration || '', unit: it.unit || 'Pcs',
-      qty: it.qty, price: it.price, reason: it.reason || ''
-    }));
+    this.lines = (record.items || []).map(it => (it.sourceType === 'POOL'
+      ? { ...MApp.PoolLines.fromSaved(it), price: it.price }
+      : {
+        sourceType: 'ITEM', name: it.name, size: it.size || '', narration: it.narration || '',
+        unit: it.unit || 'Pcs', qty: it.qty, price: it.price, reason: it.reason || ''
+      }));
     if (this.lines.length === 0) this.lines.push(this._blankLine());
 
     const titleEl = document.querySelector('#sheet-log-return h2');
@@ -9949,7 +10141,8 @@ MApp.Returns = {
   async _ensureRefData() {
     const [vendorsRes, itemsRes] = await Promise.all([
       MApp.Api.call('getVendorsData'),
-      MApp.Api.call('getItemsData')
+      MApp.Api.call('getItemsData'),
+      MApp.PoolLines.load()
     ]);
     this.vendors = (vendorsRes && vendorsRes.success) ? (vendorsRes.data || []) : [];
     this.items = (itemsRes && itemsRes.success) ? (itemsRes.data || []) : [];
@@ -9969,7 +10162,8 @@ MApp.Returns = {
 
       <div class="mapp-section-label">Items</div>
       <div id="return-lines">${this._linesHtml()}</div>
-      <button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Returns.addLine()">+ Add Item</button>
+      <button type="button" class="mb-btn mb-btn-secondary mb-mt-2" onclick="MApp.Returns.addLine()">+ Add Item</button>
+      <button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Returns.addLine('POOL')">+ Add from Warehouse Pool</button>
 
       <div class="mb-field">
         <label for="return-remarks">Remarks (optional)</label>
@@ -9991,14 +10185,17 @@ MApp.Returns = {
   },
 
   // ── Line items (Phase 2) ─────────────────────────────────────────────
-  _blankLine() {
-    return { name: '', size: '', narration: '', unit: 'Pcs', qty: '', price: '', reason: '' };
+  _blankLine(sourceType = 'ITEM') {
+    return sourceType === 'POOL'
+      ? { ...MApp.PoolLines.blank(), price: '' }
+      : { sourceType: 'ITEM', name: '', size: '', narration: '', unit: 'Pcs', qty: '', price: '', reason: '' };
   },
 
   _linesHtml() {
     if (this.lines.length === 0) return '<div class="mb-text-sm mb-text-steel mb-mb-2">No items added yet.</div>';
     return this.lines.map((line, i) => `
       <div class="mb-card" style="padding:var(--mb-sp-3);">
+        ${line.sourceType === 'POOL' ? MApp.PoolLines.fieldsHtml('MApp.Returns', line, i) : `
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Item</label>
           <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.Returns.pickLineItem(${i})">${line.name ? MApp.Util.escapeHtml(line.name) + (line.size ? ` (${MApp.Util.escapeHtml(line.size)})` : '') : 'Choose an item...'}</button>
@@ -10006,7 +10203,7 @@ MApp.Returns = {
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Quantity</label>
           <input type="number" inputmode="decimal" min="0" step="1" value="${line.qty || ''}" oninput="MApp.Returns.updateLine(${i}, 'qty', this.value)">
-        </div>
+        </div>`}
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Rate (per unit)</label>
           <input type="number" inputmode="decimal" min="0" step="0.01" value="${line.price || ''}" oninput="MApp.Returns.updateLine(${i}, 'price', this.value)">
@@ -10020,17 +10217,20 @@ MApp.Returns = {
     `).join('');
   },
 
-  addLine() {
-    this.lines.push(this._blankLine());
+  _renderLines() {
     const el = document.getElementById('return-lines');
     if (el) el.innerHTML = this._linesHtml();
+  },
+
+  addLine(sourceType = 'ITEM') {
+    this.lines.push(this._blankLine(sourceType));
+    this._renderLines();
   },
 
   removeLine(i) {
     this.lines.splice(i, 1);
     if (this.lines.length === 0) this.lines.push(this._blankLine());
-    const el = document.getElementById('return-lines');
-    if (el) el.innerHTML = this._linesHtml();
+    this._renderLines();
   },
 
   updateLine(i, key, value) {
@@ -10054,9 +10254,7 @@ MApp.Returns = {
     this.lines[i].name = match ? match.name : picked.label;
     this.lines[i].size = match ? match.size : '';
     this.lines[i].unit = match ? match.baseUnit : 'Pcs';
-
-    const el = document.getElementById('return-lines');
-    if (el) el.innerHTML = this._linesHtml();
+    this._renderLines();
   },
 
   // Note: source's own single-verb _apiCall handled both reads and
@@ -10067,12 +10265,13 @@ MApp.Returns = {
       MApp.Toast.error('Choose a vendor first.');
       return;
     }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.PoolLines.problem(this.lines, 'returned');
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
-    if (validLines.some(l => !l.reason)) {
+    const lines = this.lines.filter(l => l.name);
+    if (lines.some(l => !l.reason)) {
       MApp.Toast.error('Enter a reason for every item.');
       return;
     }
@@ -10082,10 +10281,12 @@ MApp.Returns = {
       vendor: this.selection.vendor,
       contact: this.selection.contact || '',
       remarks: (document.getElementById('return-remarks')?.value || '').trim(),
-      items: JSON.stringify(validLines.map(l => ({
-        name: l.name, size: l.size || '', narration: l.narration || '', unit: l.unit || 'Pcs',
-        qty: l.qty, price: l.price || 0, reason: l.reason
-      })))
+      items: JSON.stringify(lines.map(l => (l.sourceType === 'POOL'
+        ? { ...MApp.PoolLines.forSave(l), price: l.price || 0 }
+        : {
+          sourceType: 'ITEM', name: l.name, size: l.size || '', narration: l.narration || '',
+          unit: l.unit || 'Pcs', qty: l.qty, price: l.price || 0, reason: l.reason
+        })))
     };
     // The original bill number is not shown here, so it is left out: the
     // server keeps what a save doesn't mention.
@@ -12381,27 +12582,12 @@ MApp.Wastage = {
   filtered: [],
   searchTerm: '',
   items: [],
-  // Warehouse Pool buckets a line can be written off (sub-group buckets
-  // excluded -- they hold no stock of their own), and process names for
-  // the picker, both fetched as the form opens.
-  poolBuckets: [],
-  processNames: {},
   lines: [],
 
   _blankLine(sourceType = 'ITEM') {
     return sourceType === 'POOL'
-      ? { sourceType: 'POOL', name: '', color: '', productTag: '', unit: 'Pcs', qty: '', reason: '', picked: false }
+      ? MApp.PoolLines.blank()
       : { sourceType: 'ITEM', name: '', size: '', unit: 'Pcs', qty: '', reason: '' };
-  },
-
-  // A pool line is told apart by its colour (and product, if tagged), an
-  // item line by its size.
-  _lineName(it) {
-    if (!it) return '';
-    const detail = it.sourceType === 'POOL'
-      ? [it.color, it.productTag].filter(Boolean).join(' · ')
-      : it.size;
-    return `${it.name || ''}${detail ? ` (${detail})` : ''}`;
   },
 
   // Opened again while it is open -- a write-off saved or deleted from it
@@ -12454,7 +12640,7 @@ MApp.Wastage = {
         { label: 'Date', get: r => MApp.Util.formatDateDisplay(r.rec.dateRaw) },
         { label: 'Vendor', get: r => MApp.Util.formatNameCase(r.rec.vendor || '') },
         // A pool line's colour goes with its name; it has no size.
-        { label: 'Item', get: r => (r.it && r.it.sourceType === 'POOL' ? this._lineName(r.it) : (r.it && r.it.name)) || '' },
+        { label: 'Item', get: r => (r.it && r.it.sourceType === 'POOL' ? MApp.PoolLines.lineName(r.it) : (r.it && r.it.name)) || '' },
         { label: 'Size', get: r => (r.it && r.it.size) || '' },
         { label: 'Qty', align: 'right', get: r => MApp.Util.formatQty(r.it && r.it.qty) },
         { label: 'Remarks', get: r => r.rec.remarks || '' }
@@ -12603,10 +12789,7 @@ MApp.Wastage = {
     this._editingRecord = record || null;
     this.lines = record && (record.items || []).length
       ? record.items.map(it => (it.sourceType === 'POOL'
-        ? {
-          sourceType: 'POOL', name: it.name || '', color: it.color || '', productTag: it.productTag || '',
-          unit: 'Pcs', qty: it.qty, reason: it.reason || '', picked: true
-        }
+        ? MApp.PoolLines.fromSaved(it)
         : {
           sourceType: 'ITEM', name: it.name || '', size: it.size || '', unit: it.unit || 'Pcs',
           qty: it.qty, reason: it.reason || ''
@@ -12628,24 +12811,10 @@ MApp.Wastage = {
 
     try {
       // Always refetch (not just "if empty") so an item added earlier in
-      // this same session shows up in the picker without a page reload --
-      // and the pool's colours and Available figures are today's. A pool
-      // that will not load leaves Items Stock lines working; the process
-      // names are only labels.
-      const [itemsRes, poolRes, procRes] = await Promise.all([
-        MApp.Api.call('getItemsData'),
-        MApp.Api.call('getWarehousePoolData').catch(() => null),
-        MApp.Api.callCached('getProcessData').catch(() => null)
-      ]);
+      // this same session shows up in the picker without a page reload.
+      const [itemsRes] = await Promise.all([MApp.Api.call('getItemsData'), MApp.PoolLines.load()]);
       if (stale()) return;
       this.items = (itemsRes && itemsRes.success) ? (itemsRes.data || []) : [];
-      this.poolLoadFailed = !(poolRes && poolRes.success);
-      this.poolBuckets = (poolRes && poolRes.success ? (poolRes.data || []) : [])
-        .filter(b => String(b.outputItemName || '').trim() && b.countsTowardTotal !== false);
-      this.processNames = {};
-      (procRes && procRes.success ? (procRes.data || []) : []).forEach(p => {
-        this.processNames[p.processId] = p.processName;
-      });
       document.getElementById('wastage-form-body').innerHTML = this._formHtml();
     } catch (err) {
       MApp.Toast.error('Could not load reference data: ' + (err.message || ''));
@@ -12692,20 +12861,7 @@ MApp.Wastage = {
     const esc = MApp.Util.escapeHtml;
     return this.lines.map((line, i) => `
       <div class="mb-card" style="padding:var(--mb-sp-3);">
-        ${line.sourceType === 'POOL' ? `
-        <div class="mb-card-sub mb-mb-2">From Warehouse Pool</div>
-        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
-          <label>Processed item</label>
-          <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.Wastage.pickPoolItem(${i})">${line.name ? esc(line.name) : 'Choose a processed item...'}</button>
-        </div>
-        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
-          <label>Colour</label>
-          <button type="button" class="mb-picker-field${line.picked ? '' : ' mb-placeholder'}" onclick="MApp.Wastage.pickPoolBucket(${i})"${line.name ? '' : ' disabled'}>${line.picked ? esc(this._bucketLabel(line.productTag, line.color)) : 'Choose a colour...'}</button>
-        </div>
-        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
-          <label>Quantity (pcs)</label>
-          <input type="number" inputmode="numeric" min="0" step="1" value="${line.qty === '' ? '' : line.qty}" oninput="MApp.Wastage.updateLine(${i}, 'qty', this.value)">
-        </div>` : `
+        ${line.sourceType === 'POOL' ? MApp.PoolLines.fieldsHtml('MApp.Wastage', line, i) : `
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Item</label>
           <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.Wastage.pickLineItem(${i})">${line.name ? esc(line.name) + (line.size ? ` (${esc(line.size)})` : '') : 'Choose an item...'}</button>
@@ -12739,96 +12895,6 @@ MApp.Wastage = {
     this._renderLines();
   },
 
-  // ── Warehouse Pool lines ─────────────────────────────────────────────
-  // A bucket is (Output Item Name, Product Tag, Colour) -- desktop's form
-  // keys it the same way, with the same U+241F separator.
-  _bucketKey(productTag, color) {
-    return `${productTag || ''}␟${color || ''}`;
-  },
-
-  _bucketLabel(productTag, color) {
-    return [color || 'No colour', productTag ? `Product ${productTag}` : ''].filter(Boolean).join(' · ');
-  },
-
-  _bucketsFor(name) {
-    const key = String(name || '').trim().toLowerCase();
-    return (this.poolBuckets || [])
-      .filter(b => String(b.outputItemName).trim().toLowerCase() === key)
-      .sort((a, b) => String(a.color || '').localeCompare(String(b.color || ''))
-        || String(a.productTag || '').localeCompare(String(b.productTag || '')));
-  },
-
-  async pickPoolItem(i) {
-    const line = this.lines[i];
-    if (!line) return;
-    const byName = new Map();
-    (this.poolBuckets || []).forEach(b => {
-      const name = String(b.outputItemName).trim();
-      const entry = byName.get(name.toLowerCase()) || { name, processes: new Set(), available: 0 };
-      if (this.processNames[b.processId]) entry.processes.add(this.processNames[b.processId]);
-      entry.available += Number(b.availableQty) || 0;
-      byName.set(name.toLowerCase(), entry);
-    });
-    if (!byName.size) {
-      MApp.Toast.error(this.poolLoadFailed
-        ? 'The Warehouse Pool could not be loaded. Close this form and open it again.'
-        : 'There is nothing in the Warehouse Pool to write off.');
-      return;
-    }
-    const items = [...byName.values()]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(e => ({
-        value: e.name, label: e.name, sublabel: [...e.processes].join(', '),
-        detail: `${MApp.Util.formatQty(e.available)} available`
-      }));
-    const picked = await MApp.Picker.open({ title: 'Choose a processed item', items, selectedValue: line.name });
-    if (!picked || this.lines[i] !== line) return;
-    if (picked.value !== line.name) {
-      // Another item, other buckets: a colour chosen for the last one would
-      // be the wrong shelf.
-      line.color = '';
-      line.productTag = '';
-      line.picked = false;
-    }
-    line.name = picked.value;
-    const buckets = this._bucketsFor(line.name);
-    if (buckets.length === 1) {
-      line.color = buckets[0].color || '';
-      line.productTag = buckets[0].productTag || '';
-      line.picked = true;
-    }
-    this._renderLines();
-  },
-
-  async pickPoolBucket(i) {
-    const line = this.lines[i];
-    if (!line || !line.name) return;
-    const buckets = this._bucketsFor(line.name);
-    if (!buckets.length) {
-      MApp.Toast.error(`"${line.name}" is not in the Warehouse Pool any more.`);
-      return;
-    }
-    const items = buckets.map(b => ({
-      value: this._bucketKey(b.productTag, b.color),
-      label: b.color || 'No colour',
-      sublabel: b.productTag ? `Product ${b.productTag}` : '',
-      detail: `${MApp.Util.formatQty(b.availableQty)} available`
-    }));
-    const picked = await MApp.Picker.open({
-      title: 'Choose the colour',
-      items,
-      selectedValue: line.picked ? this._bucketKey(line.productTag, line.color) : null,
-      searchable: items.length > 6
-    });
-    if (!picked || this.lines[i] !== line) return;
-    const bucket = buckets.find(b => this._bucketKey(b.productTag, b.color) === picked.value);
-    if (!bucket) return;
-    line.color = bucket.color || '';
-    line.productTag = bucket.productTag || '';
-    line.picked = true;
-    this._renderLines();
-  },
-
   updateLine(i, key, value) {
     if (!this.lines[i]) return;
     this.lines[i][key] = MApp.Util.toNumber(value);
@@ -12857,14 +12923,9 @@ MApp.Wastage = {
   },
 
   async save() {
-    const unpicked = this.lines.find(l => l.sourceType === 'POOL' && l.name && !l.picked);
-    if (unpicked) {
-      MApp.Toast.error(`Choose which colour of "${unpicked.name}" was wasted.`);
-      return;
-    }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.PoolLines.problem(this.lines, 'wasted');
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
 
@@ -12872,11 +12933,8 @@ MApp.Wastage = {
       date: document.getElementById('wastage-form-date')?.value || MApp.Util.todayInputValue(),
       vendor: (document.getElementById('wastage-form-vendor')?.value || '').trim(),
       remarks: (document.getElementById('wastage-form-remarks')?.value || '').trim(),
-      items: JSON.stringify(validLines.map(l => (l.sourceType === 'POOL'
-        ? {
-          sourceType: 'POOL', name: l.name, color: l.color || '', productTag: l.productTag || '',
-          unit: 'Pcs', qty: l.qty, reason: l.reason || ''
-        }
+      items: JSON.stringify(this.lines.filter(l => l.name).map(l => (l.sourceType === 'POOL'
+        ? MApp.PoolLines.forSave(l)
         : {
           sourceType: 'ITEM', name: l.name, size: l.size || '', unit: l.unit || 'Pcs',
           qty: l.qty, reason: l.reason || ''

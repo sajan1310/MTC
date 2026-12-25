@@ -403,12 +403,19 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
             cur, table, config_maps.to_snake_case("outputItemName"), old, new
         )
 
-    # Wastage written off the pool (migration 048) names its bucket by this
-    # same Output Item Name. ITEM lines are Items Master's to rename.
-    if table := config_maps.TABLE_NAMES.get("WASTAGE_LINES"):
-        rename_utils.rename_in_column(
-            cur, table, "item_name", old, new, extra_where=" AND source_type = 'POOL'"
-        )
+    # A wastage or return line that takes goods off the pool (migrations 048
+    # and 062) names its bucket by this same Output Item Name. ITEM lines are
+    # Items Master's to rename.
+    for sheet_key in ("WASTAGE_LINES", "RETURN_LINES"):
+        if table := config_maps.TABLE_NAMES.get(sheet_key):
+            rename_utils.rename_in_column(
+                cur,
+                table,
+                "item_name",
+                old,
+                new,
+                extra_where=" AND source_type = 'POOL'",
+            )
 
     # The pool item's photos (migrations 058, 060), one per colour. Where the
     # new name already has a photo of a colour, that one stays and the old

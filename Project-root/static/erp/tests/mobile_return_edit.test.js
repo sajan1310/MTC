@@ -28,8 +28,8 @@ const RETURN = {
   returnNumber: 'RTV/26/7', returnDate: '01/12/2026', returnDateRaw: '2026-12-01',
   vendor: 'Ralson', contact: '98765 43210', billNumber: 'INV-998', remarks: 'first',
   items: [
-    { name: 'TUBE', size: '26', narration: 'butyl', unit: 'Pcs', qty: 4, price: 90, reason: 'Defective' },
-    { name: 'TYRE', size: '26', narration: '', unit: 'Pcs', qty: 2, price: 310, reason: 'Excess' },
+    { sourceType: 'ITEM', name: 'TUBE', size: '26', narration: 'butyl', unit: 'Pcs', qty: 4, price: 90, reason: 'Defective' },
+    { sourceType: 'ITEM', name: 'TYRE', size: '26', narration: '', unit: 'Pcs', qty: 2, price: 310, reason: 'Excess' },
   ],
 };
 

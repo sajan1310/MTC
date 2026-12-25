@@ -1307,7 +1307,7 @@ def _check_units(ctx: _Context) -> list:
             UNION ALL
             SELECT lower(btrim(l.unit)), count(*), min('Return ' || h.return_number)
               FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
-             WHERE h.deleted_at IS NULL GROUP BY 1
+             WHERE h.deleted_at IS NULL AND l.source_type <> 'POOL' GROUP BY 1
             UNION ALL
             SELECT lower(btrim(l.unit)), count(*), min('Wastage ' || h.wastage_id)
               FROM erp.wastage_lines l JOIN erp.wastage_headers h ON h.id = l.header_id
@@ -2066,7 +2066,7 @@ _BASE_QTY_SOURCES = (
         SELECT 'Return ' || h.return_number AS ref, h.return_date AS d,
                l.item_name, COALESCE(l.size, '') AS size, l.qty, l.unit, l.base_qty
           FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
-         WHERE h.deleted_at IS NULL
+         WHERE h.deleted_at IS NULL AND l.source_type <> 'POOL'
         """,
     ),
     (
@@ -2572,9 +2572,7 @@ def _check_dispatch(ctx: _Context) -> list:
     # Ready to Dispatch is the pool's finished goods, however it is grouped.
     ready: dict = defaultdict(float)
     for entry in dispatch_service._compute_ready_to_dispatch_map(cur).values():
-        ready[entry["baseKey"]] += (
-            entry["producedQty"] - entry["dispatchedQty"] - entry["wastedQty"]
-        )
+        ready[entry["baseKey"]] += dispatch_service._ready_of(entry)
     cur.execute(
         "SELECT output_item_name, product_tag, process_id, available_qty "
         "FROM erp.warehouse_pool WHERE counts_toward_total"
@@ -3989,7 +3987,11 @@ _LEDGERS = (
     ),
     ("issues", "Issue Stock", "its item and the party it went to"),
     ("wastage", "Wastage Ledger", "Items Stock or the pool bucket it names"),
-    ("returns", "Returns Ledger", "its item, its vendor and its bill"),
+    (
+        "returns",
+        "Returns Ledger",
+        "Items Stock or the pool bucket it names, its vendor and its bill",
+    ),
     ("pos", "PO Ledger", "the PO line each bill was entered against"),
     ("references", "Party ledgers", "the vendor, client or contractor it names"),
     (
@@ -4050,6 +4052,8 @@ _LANDING_CHECKS = frozenset(
         "return_exceeds_bill",
         "return_item_never_billed",
         "return_item_not_on_bill",
+        "return_not_in_pool",
+        "return_wrong_source",
         "stock_paths_disagree",
         "stock_row_missing",
         "stock_statement_mismatch",

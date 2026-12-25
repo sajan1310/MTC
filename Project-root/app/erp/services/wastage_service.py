@@ -40,7 +40,8 @@ default, every line before 048) debits Items Stock as above; 'POOL' names a
 pool bucket by Output Item Name, Product Tag and Color, and debits that
 bucket in _recalculate_warehouse_pool's Pass 2b instead. The Warehouse Pool
 is a stored cache, unlike Stock, so a save or delete that touches a POOL
-line rebuilds it.
+line rebuilds it. The rules of a POOL line are in pool_lines, shared with
+Return.
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ import database
 from . import edit_guard
 from . import items_service
 from . import locks
+from . import pool_lines
 from . import return_service
 from . import stock_service
 from . import units_service
@@ -64,9 +66,6 @@ from .current_user import get_current_user_id
 from .. import date_utils
 from ..envelope import build_response
 from ..registry import rpc_method
-
-_SOURCE_ITEM = "ITEM"
-_SOURCE_POOL = "POOL"
 
 
 def _find_vendor_id(cur, name: str):
@@ -85,141 +84,6 @@ def _find_item_id(cur, name: str, size: str):
     )
     row = cur.fetchone()
     return row["id"] if row else None
-
-
-def _pool_key(name: str, tag: str, color: str) -> tuple:
-    """A pool bucket's identity, keyed exactly as warehouse_service's
-    get_bucket() keys one: name, tag, colour, case-insensitively."""
-    return (name.strip().lower(), tag.strip().lower(), color.strip().lower())
-
-
-def _pool_label(name: str, tag: str, color: str) -> str:
-    label = f'"{name}"'
-    if color:
-        label += f' in "{color}"'
-    if tag:
-        label += f" (Product {tag})"
-    return label
-
-
-def _get_pool_bucket(cur, name: str, tag: str, color: str):
-    cur.execute(
-        """
-        SELECT output_item_name, product_tag, color, available_qty, counts_toward_total
-        FROM erp.warehouse_pool
-        WHERE lower(output_item_name) = lower(%s) AND lower(COALESCE(product_tag, '')) = lower(%s)
-              AND lower(COALESCE(color, '')) = lower(%s)
-        """,
-        (name, tag, color),
-    )
-    return cur.fetchone()
-
-
-def _pool_qty_by_bucket(cur, header_id) -> dict:
-    """{bucket key: qty} this record's POOL lines take -- read before an
-    edit rewrites them, so the edit is judged against the pool as it stands
-    without this record in it."""
-    cur.execute(
-        "SELECT item_name, product_tag, color, base_qty, qty FROM erp.wastage_lines "
-        "WHERE header_id = %s AND source_type = %s",
-        (header_id, _SOURCE_POOL),
-    )
-    taken: dict = {}
-    for row in cur.fetchall():
-        key = _pool_key(
-            row["item_name"] or "", row["product_tag"] or "", row["color"] or ""
-        )
-        taken[key] = taken.get(key, 0.0) + (
-            float(row["base_qty"] or 0) or float(row["qty"] or 0)
-        )
-    return taken
-
-
-def _item_lines(cur, header_id) -> list:
-    """(name, size) of each Items Stock line a record holds before an edit."""
-    cur.execute(
-        "SELECT item_name, size FROM erp.wastage_lines "
-        "WHERE header_id = %s AND source_type = %s",
-        (header_id, _SOURCE_ITEM),
-    )
-    return [(row["item_name"], row["size"]) for row in cur.fetchall()]
-
-
-def _check_pool_lines(
-    cur, normalized: list, previously_taken: dict, wastage_at
-) -> tuple[list, str]:
-    """Validates every POOL line against the live Warehouse Pool, rewrites
-    each to its bucket's stored spelling, and returns (shortfall warnings,
-    recount note).
-
-    A bucket must exist and must hold units. A non-counting bucket is a
-    sub-group recorded per colour on units its primary axis already counted
-    (migration 043), so a write-off there would come off something that
-    holds no stock of its own -- and, excluded from every total, it would
-    vanish from them. Both checks are skipped for a bucket this record was
-    already writing off before the edit, so a record whose bucket has since
-    changed can still have its date or remarks corrected.
-
-    Over-drawing is a warning, never a refusal -- the same call Production
-    makes for a lot drawing more than the pool holds. The negative it leaves
-    is how somebody learns a count is owed.
-
-    A write-off dated at or before its bucket's latest recount is already
-    inside that count, so Pass 2b leaves the bucket where it is (see
-    warehouse_service's frozen()). That is correct, and silent: the operator
-    would log three frames and watch the pool not move. So it is said, and
-    such a line is not measured against availability it will never draw on.
-    """
-    anchors = warehouse_service._get_bucket_anchors(cur)
-    need: dict = {}
-    counted: dict = {}
-    for n in normalized:
-        if n["sourceType"] != _SOURCE_POOL:
-            continue
-        key = _pool_key(n["name"], n["productTag"], n["color"])
-        bucket = _get_pool_bucket(cur, n["name"], n["productTag"], n["color"])
-        if key not in previously_taken:
-            label = _pool_label(n["name"], n["productTag"], n["color"])
-            if bucket is None:
-                raise ValueError(
-                    f"{label} is not in the Warehouse Pool. Pick the item and "
-                    "colour from the Warehouse Pool list."
-                )
-            if not bucket["counts_toward_total"]:
-                raise ValueError(
-                    f"{label} is a sub-group recorded on units already counted "
-                    "under their main colour, so it holds no stock of its own. "
-                    "Log the wastage against the main colour instead."
-                )
-        if bucket is not None:
-            n["name"] = bucket["output_item_name"]
-            n["productTag"] = bucket["product_tag"] or ""
-            n["color"] = bucket["color"] or ""
-
-        anchor = anchors.get(key)
-        if anchor is not None and wastage_at <= anchor[0]:
-            counted.setdefault(
-                key, (_pool_label(n["name"], n["productTag"], n["color"]), anchor[0])
-            )
-            continue
-
-        entry = need.setdefault(
-            key,
-            {
-                "label": _pool_label(n["name"], n["productTag"], n["color"]),
-                "available": (float(bucket["available_qty"]) if bucket else 0.0)
-                + previously_taken.get(key, 0.0),
-                "qty": 0.0,
-            },
-        )
-        entry["qty"] += n["baseQty"]
-
-    warnings = [
-        f"Only {e['available']:g} unit(s) of {e['label']} are available in the Warehouse Pool."
-        for e in need.values()
-        if e["qty"] > e["available"] + 0.0001
-    ]
-    return warnings, stock_service.recount_note(counted.values(), "the Warehouse Pool")
 
 
 def _load_wastage_list(cur, only_header_id=None) -> list:
@@ -276,7 +140,7 @@ def _load_wastage_list(cur, only_header_id=None) -> list:
                 "baseQty": base_qty,
                 # 'POOL' lines name a Warehouse Pool bucket: `name` is its
                 # Output Item Name, and color/productTag complete the key.
-                "sourceType": row["source_type"] or _SOURCE_ITEM,
+                "sourceType": row["source_type"] or pool_lines.ITEM,
                 "color": row["color"] or "",
                 "productTag": row["product_tag"] or "",
             }
@@ -365,21 +229,17 @@ def save_wastage(conn, cur, form_data):
     normalized = []
     for item in items:
         item = item or {}
-        source_type = str(item.get("sourceType") or _SOURCE_ITEM).strip().upper()
-        if source_type not in (_SOURCE_ITEM, _SOURCE_POOL):
-            raise ValueError(
-                "Each wastage line must come from Items Stock or the Warehouse Pool."
-            )
+        source_type = pool_lines.source_type_of(item, "wastage")
         name = str(item.get("name") or "").strip()
         qty = return_service._to_valid_number(item.get("qty"), "Qty", allow_zero=False)
         reason = str(item.get("reason") or "").strip()
 
-        if source_type == _SOURCE_POOL:
+        if source_type == pool_lines.POOL:
             # A bucket has no size, and the pool counts units -- whatever a
             # client sends for either, a pool line is stored as pieces.
             normalized.append(
                 {
-                    "sourceType": _SOURCE_POOL,
+                    "sourceType": pool_lines.POOL,
                     "name": name,
                     "size": "",
                     "qty": qty,
@@ -405,7 +265,7 @@ def save_wastage(conn, cur, form_data):
 
         normalized.append(
             {
-                "sourceType": _SOURCE_ITEM,
+                "sourceType": pool_lines.ITEM,
                 "name": name,
                 "size": size,
                 "qty": qty,
@@ -421,30 +281,34 @@ def save_wastage(conn, cur, form_data):
     if not normalized:
         raise ValueError("Cannot save wastage with zero items. Add at least one item.")
 
+    already_taken, item_lines = (
+        pool_lines.saved_before(cur, "erp.wastage_lines", header_id)
+        if is_edit
+        else ({}, [])
+    )
     items_service.refuse_unknown_items(
         cur,
-        [(n["name"], n["size"]) for n in normalized if n["sourceType"] == _SOURCE_ITEM],
-        already=_item_lines(cur, header_id) if is_edit else (),
+        [
+            (n["name"], n["size"])
+            for n in normalized
+            if n["sourceType"] == pool_lines.ITEM
+        ],
+        already=item_lines,
         pool_lines=True,
     )
 
-    # What this record already takes from the pool, if it is an edit -- read
-    # before its lines are rewritten below.
-    previously_taken = _pool_qty_by_bucket(cur, header_id) if is_edit else {}
-    touches_pool = bool(previously_taken) or any(
-        n["sourceType"] == _SOURCE_POOL for n in normalized
+    touches_pool = bool(already_taken) or any(
+        n["sourceType"] == pool_lines.POOL for n in normalized
     )
-    pool_warnings, pool_note = [], ""
+    pool_message = ""
     if touches_pool:
-        # The same lock Production's availability check and the pool rebuild
-        # take, so this decision and the rebuild that applies it cannot
-        # interleave with another write to the pool.
         locks.lock_namespace(cur, locks.POOL)
-        pool_warnings, pool_note = _check_pool_lines(
+        pool_message = pool_lines.check(
             cur,
             normalized,
-            previously_taken,
+            already_taken,
             warehouse_service._effective_at(wastage_date, entered_at),
+            "Log the wastage against the main colour instead.",
         )
 
     vendor_id = _find_vendor_id(cur, vendor) if vendor else None
@@ -483,7 +347,7 @@ def save_wastage(conn, cur, form_data):
         # on a coincidence of names.
         item_id = (
             _find_item_id(cur, n["name"], n["size"])
-            if n["sourceType"] == _SOURCE_ITEM
+            if n["sourceType"] == pool_lines.ITEM
             else None
         )
         cur.execute(
@@ -519,12 +383,9 @@ def save_wastage(conn, cur, form_data):
         if is_edit
         else f"Wastage {wastage_id} logged successfully."
     )
-    if pool_warnings:
-        message = (
-            f"{message} Warning: {' '.join(pool_warnings)} "
-            "Warehouse Pool stock will now show negative for this item."
-        )
-    message += pool_note + stock_service.stock_recount_note(cur, "wastage", header_id)
+    message += pool_message + stock_service.stock_recount_note(
+        cur, "wastage", header_id
+    )
     return build_response(True, {"wastageId": wastage_id}, message)
 
 
@@ -551,14 +412,8 @@ def delete_wastage_bulk(conn, cur, wastage_ids):
     deleted_header_ids = [row["id"] for row in cur.fetchall()]
     rows_deleted = len(deleted_header_ids)
 
-    if deleted_header_ids:
-        cur.execute(
-            "SELECT 1 FROM erp.wastage_lines WHERE header_id = ANY(%s) AND source_type = %s LIMIT 1",
-            (deleted_header_ids, _SOURCE_POOL),
-        )
-        if cur.fetchone() is not None:
-            # Deleting a write-off puts its units back in the pool.
-            warehouse_service._recalculate_warehouse_pool(cur)
+    if pool_lines.any_in(cur, "erp.wastage_lines", deleted_header_ids):
+        warehouse_service._recalculate_warehouse_pool(cur)
 
     return build_response(
         True,

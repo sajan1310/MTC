@@ -2116,6 +2116,8 @@ App.Stock = {
     'Production Credit': 'bg-success',
     'Production Consumption': 'bg-danger',
     'Colour-agnostic Consumption': 'bg-danger',
+    Wastage: 'bg-danger',
+    Return: 'bg-danger',
     Dispatch: 'bg-danger',
   },
 

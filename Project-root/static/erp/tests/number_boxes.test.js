@@ -68,7 +68,7 @@ test('the lines and cards that are added by hand', () => {
   const row = html => `<table><tbody>${html}</tbody></table>`;
   holder.innerHTML = [
     App.PO.getRowHtml(), App.Bill.getRowHtml(), App.Return.getRowHtml(), App.Wastage.getRowHtml(),
-    App.Wastage.getPoolRowHtml(), App.Issue.getRowHtml(), App.Contractor.renderRateRow({}),
+    App.PoolRows.rowHtml({}, true), App.Issue.getRowHtml(), App.Contractor.renderRateRow({}),
     App.Contractor.renderServiceChargeRow({})
   ].map(row).join('');
   App.BOM.addCostRow();

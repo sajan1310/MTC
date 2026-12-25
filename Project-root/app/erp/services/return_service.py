@@ -13,12 +13,20 @@ the source either (confirmed by reading the whole file), so
 items_service._propagate_item_identity_change has no Return target,
 matching that. initReturnSheet/_getReturnSheet (GAS self-healing sheet
 bootstrap) -- same category as every prior round's dropped init functions.
+
+A line can also take goods off the Warehouse Pool (migration 062): a frame a
+vendor's labour bill put there, sent back to be painted again. `sourceType`
+says which, as on a wastage line -- the rules of a POOL line are in
+pool_lines, shared with Wastage. Its quantity is in pieces, and it still has
+a rate: what the vendor owes back.
 """
 
 from __future__ import annotations
 
 import json
 import math
+from datetime import datetime
+
 from . import document_numbers
 
 import psycopg2.extras
@@ -26,8 +34,11 @@ import psycopg2.extras
 import database
 from . import edit_guard
 from . import items_service
+from . import locks
+from . import pool_lines
 from . import stock_service
 from . import units_service
+from . import warehouse_service
 from .current_user import get_current_user_id
 from .. import date_utils
 from ..envelope import build_response
@@ -84,6 +95,10 @@ def _keep_saved_narrations(items: list, saved_rows: list) -> None:
         same_item=lambda item, row: (
             text(item.get("name")) == text(row["name"])
             and text(item.get("size")) == text(row["size"])
+            and text(item.get("sourceType") or pool_lines.ITEM)
+            == text(row["source_type"])
+            and text(item.get("color")) == text(row["color"])
+            and text(item.get("productTag")) == text(row["product_tag"])
         ),
         unchanged=lambda item, row: (
             number(item.get("qty")) == float(row["qty"])
@@ -93,6 +108,61 @@ def _keep_saved_narrations(items: list, saved_rows: list) -> None:
     for item, row in zip(items, was):
         if row and "narration" not in item:
             item["narration"] = row["narration"]
+
+
+def _lines_to_save(cur, items: list) -> list:
+    """The lines of a save, checked one by one and in base units."""
+    item_unit_map = items_service.get_item_unit_info_map(cur)
+    units_map = units_service.get_units_map(cur)
+    lines = []
+    for row_number, item in enumerate(items, start=1):
+        item = item or {}
+        name = str(item.get("name") or "").strip()
+        if not name:
+            raise ValueError(f"Item name at row {row_number} must not be empty.")
+        source_type = pool_lines.source_type_of(item, "return")
+        # A return of zero quantity is meaningless -- allow_zero=False,
+        # unlike PO/Bill lines where qty=0 is tolerated.
+        qty = _to_valid_number(item.get("qty"), "Qty", allow_zero=False)
+        price = _to_valid_number(item.get("price"), "Price")
+        line = {
+            "sourceType": source_type,
+            "name": name,
+            "size": "",
+            "narration": str(item.get("narration") or "").strip(),
+            "qty": qty,
+            "unit": "Pcs",
+            "price": price,
+            "reason": str(item.get("reason") or "").strip(),
+            "baseQty": qty,
+            "baseRate": price,
+            "color": "",
+            "productTag": "",
+        }
+        lines.append(line)
+        if source_type == pool_lines.POOL:
+            # A bucket has no size and counts pieces, whatever a client sends.
+            line["color"] = str(item.get("color") or "").strip()
+            line["productTag"] = str(item.get("productTag") or "").strip()
+            continue
+
+        line["size"] = str(item.get("size") or "").strip()
+        line["unit"] = str(item.get("unit") or "Pcs").strip() or "Pcs"
+        # An unconvertible unit must never block saving the return.
+        unit_info = items_service.lookup_item_unit_info(
+            item_unit_map, name, line["size"]
+        )
+        try:
+            base_qty = units_service.convert_qty_to_base_unit(
+                qty, line["unit"], unit_info, units_map
+            )
+            base_rate = units_service.convert_rate_to_base_unit(
+                price, line["unit"], unit_info, units_map
+            )
+        except ValueError:
+            continue
+        line["baseQty"], line["baseRate"] = base_qty, base_rate
+    return lines
 
 
 def _load_return_list(cur, only_header_id=None) -> list:
@@ -105,7 +175,7 @@ def _load_return_list(cur, only_header_id=None) -> list:
         SELECT h.id AS header_id, h.return_number, h.return_date, h.vendor, h.contact,
                h.bill_number, h.remarks,
                l.item_name, l.size, l.narration, l.unit, l.qty, l.price, l.reason,
-               l.base_qty, l.base_rate
+               l.base_qty, l.base_rate, l.source_type, l.color, l.product_tag
         FROM erp.return_headers h
         JOIN erp.return_lines l ON l.header_id = h.id
         WHERE h.deleted_at IS NULL
@@ -157,6 +227,11 @@ def _load_return_list(cur, only_header_id=None) -> list:
                 "reason": row["reason"] or "",
                 "baseQty": float(row["base_qty"]),
                 "baseRate": float(row["base_rate"]),
+                # As on a wastage line: 'POOL' names a Warehouse Pool bucket,
+                # `name` being its Output Item Name.
+                "sourceType": row["source_type"] or pool_lines.ITEM,
+                "color": row["color"] or "",
+                "productTag": row["product_tag"] or "",
             }
         )
         r["totalQty"] += qty
@@ -205,11 +280,15 @@ def save_return(conn, cur, form_data):
 
     header_id = None
     saved = {}
-    saved_lines: list = []
+    already_taken, item_lines = {}, []
+    # With its date, what places the return against a recount
+    # (warehouse_service._effective_at). An edit keeps the moment it was
+    # first written.
+    entered_at = datetime.now()
     if is_edit:
         cur.execute(
             """
-            SELECT id, return_number, vendor, contact, bill_number, remarks
+            SELECT id, return_number, vendor, contact, bill_number, remarks, created_at
             FROM erp.return_headers
             WHERE lower(return_number) = lower(%s) AND deleted_at IS NULL
             FOR UPDATE
@@ -230,6 +309,21 @@ def save_return(conn, cur, form_data):
             lambda: _load_return_list(cur, only_header_id=header_id),
             f"Return #{old_return_number}",
         )
+        entered_at = saved["created_at"] or entered_at
+
+        already_taken, item_lines = pool_lines.saved_before(
+            cur, "erp.return_lines", header_id
+        )
+        if already_taken and not any("sourceType" in (i or {}) for i in items):
+            # An app from before migration 062 shows a POOL line as an item
+            # and can't send back what it was: saved, it would come off Items
+            # Stock.
+            raise ValueError(
+                f"Return #{old_return_number} holds goods from the Warehouse Pool, "
+                "and this version of the app can't edit one. Nothing was changed. "
+                "Close the app and open it again to update it, or edit the return "
+                "on a computer."
+            )
 
         # The phone's form shows no return number, contact or narration. Until
         # its v128 it sent the last two all the same, always blank, and a
@@ -244,13 +338,13 @@ def save_return(conn, cur, form_data):
 
         cur.execute(
             """
-            SELECT item_name AS name, size, narration, qty, price
+            SELECT item_name AS name, size, narration, qty, price,
+                   source_type, color, product_tag
             FROM erp.return_lines WHERE header_id = %s ORDER BY id
             """,
             (header_id,),
         )
-        saved_lines = cur.fetchall()
-        _keep_saved_narrations(items, saved_lines)
+        _keep_saved_narrations(items, cur.fetchall())
 
     # Left out or blank on an edit, a return keeps the number it has (it is on
     # the note that went with the goods); blank on a new one, it gets the next.
@@ -298,22 +392,28 @@ def save_return(conn, cur, form_data):
     )
     remarks = edit_guard.kept_text(form_data, "remarks", saved.get("remarks"))
 
-    items = [
-        {**(item or {}), "name": str((item or {}).get("name") or "").strip()}
-        for item in items
-    ]
-    for row_number, item in enumerate(items, start=1):
-        if not item["name"]:
-            raise ValueError(f"Item name at row {row_number} must not be empty.")
-        item["size"] = str(item.get("size") or "").strip()
+    lines = _lines_to_save(cur, items)
     items_service.refuse_unknown_items(
         cur,
-        [(item["name"], item["size"]) for item in items],
-        already=[(row["name"], row["size"]) for row in saved_lines],
+        [(n["name"], n["size"]) for n in lines if n["sourceType"] == pool_lines.ITEM],
+        already=item_lines,
+        pool_lines=True,
     )
 
-    item_unit_map = items_service.get_item_unit_info_map(cur)
-    units_map = units_service.get_units_map(cur)
+    touches_pool = bool(already_taken) or any(
+        n["sourceType"] == pool_lines.POOL for n in lines
+    )
+    pool_message = ""
+    if touches_pool:
+        locks.lock_namespace(cur, locks.POOL)
+        pool_message = pool_lines.check(
+            cur,
+            lines,
+            already_taken,
+            warehouse_service._effective_at(return_date, entered_at),
+            "Return it under the main colour instead.",
+        )
+
     vendor_id = _find_vendor_id(cur, vendor)
     user_id = get_current_user_id()
 
@@ -359,58 +459,50 @@ def save_return(conn, cur, form_data):
         )
         header_id = cur.fetchone()["id"]
 
-    for item in items:
-        name, size = item["name"], item["size"]
-        narration = str(item.get("narration") or "").strip()
-
-        # A return of zero quantity is meaningless -- allow_zero=False,
-        # unlike PO/Bill lines where qty=0 is tolerated.
-        qty = _to_valid_number(item.get("qty"), "Qty", allow_zero=False)
-        price = _to_valid_number(item.get("price"), "Price")
-
-        unit = str(item.get("unit") or "Pcs").strip() or "Pcs"
-        reason = str(item.get("reason") or "").strip()
-
-        # An unconvertible unit must never block saving the return.
-        unit_info = items_service.lookup_item_unit_info(item_unit_map, name, size)
-        try:
-            base_qty = units_service.convert_qty_to_base_unit(
-                qty, unit, unit_info, units_map
-            )
-            base_rate = units_service.convert_rate_to_base_unit(
-                price, unit, unit_info, units_map
-            )
-        except ValueError:
-            base_qty = qty
-            base_rate = price
-
-        item_id = _find_item_id(cur, name, size)
+    for n in lines:
+        # A pool line's name is an Output Item Name -- a different identity
+        # space from Items Master -- so it is never linked to an item, even
+        # on a coincidence of names.
+        item_id = (
+            _find_item_id(cur, n["name"], n["size"])
+            if n["sourceType"] == pool_lines.ITEM
+            else None
+        )
         cur.execute(
             """
             INSERT INTO erp.return_lines (header_id, item_name, size, narration, qty, unit, price,
-                reason, base_qty, base_rate, item_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                reason, base_qty, base_rate, item_id, source_type, color, product_tag)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 header_id,
-                name,
-                size,
-                narration,
-                qty,
-                unit,
-                price,
-                reason,
-                base_qty,
-                base_rate,
+                n["name"],
+                n["size"],
+                n["narration"],
+                n["qty"],
+                n["unit"],
+                n["price"],
+                n["reason"],
+                n["baseQty"],
+                n["baseRate"],
                 item_id,
+                n["sourceType"],
+                n["color"],
+                n["productTag"],
             ),
         )
+
+    if touches_pool:
+        # Including an edit that removed its pool lines, or moved its date
+        # across a recount.
+        warehouse_service._recalculate_warehouse_pool(cur)
 
     message = (
         f"Return #{return_number} updated successfully."
         if is_edit
         else f"Return #{return_number} recorded successfully."
-    ) + stock_service.stock_recount_note(cur, "return", header_id)
+    )
+    message += pool_message + stock_service.stock_recount_note(cur, "return", header_id)
 
     # Read this return's own just-written rows back so the client can patch
     # it into an already-loaded Return Ledger in place instead of a full
@@ -442,6 +534,8 @@ def delete_return(conn, cur, return_number):
         "UPDATE erp.return_headers SET deleted_at = NOW(), updated_by = %s WHERE id = %s",
         (get_current_user_id(), row["id"]),
     )
+    if pool_lines.any_in(cur, "erp.return_lines", [row["id"]]):
+        warehouse_service._recalculate_warehouse_pool(cur)
     return build_response(True, None, f"Return #{target} deleted successfully.")
 
 
@@ -461,11 +555,16 @@ def delete_returns_bulk(conn, cur, return_numbers):
         """
         UPDATE erp.return_headers SET deleted_at = NOW(), updated_by = %s
         WHERE deleted_at IS NULL AND lower(return_number) = ANY(%s)
+        RETURNING id
         """,
         (user_id, list(targets)),
     )
-    rows_deleted = cur.rowcount
+    deleted_header_ids = [row["id"] for row in cur.fetchall()]
+    if pool_lines.any_in(cur, "erp.return_lines", deleted_header_ids):
+        warehouse_service._recalculate_warehouse_pool(cur)
 
     return build_response(
-        True, {"deletedIds": list(targets)}, f"Deleted {rows_deleted} return(s)."
+        True,
+        {"deletedIds": list(targets)},
+        f"Deleted {len(deleted_header_ids)} return(s).",
     )

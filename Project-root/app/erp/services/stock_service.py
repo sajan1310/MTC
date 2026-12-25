@@ -288,10 +288,10 @@ def _iter_completed_production_components(cur):
 #   - a blank item name is skipped (`if not key.split("|")[0]: continue`)
 #   - keys are lower(strip(...)), matching f'{name.strip().lower()}|{size...}'
 #
-# A wastage line written off the Warehouse Pool (source_type 'POOL',
-# migration 048) is excluded: it names a pool bucket, not an Items Master
-# item, and debits the pool instead -- the same split production's POOL
-# components already have.
+# A return or wastage line that takes goods off the Warehouse Pool
+# (source_type 'POOL', migrations 062 and 048) is excluded: it names a pool
+# bucket, not an Items Master item, and debits the pool instead -- the same
+# split production's POOL components already have.
 #
 # A fifth branch carries merges (migration 049): a MERGE row in
 # erp.stock_adjustments moves the kept item by new_value - old_value at the
@@ -315,7 +315,7 @@ _MOVEMENT_ROWS_SQL = f"""
                -l.base_qty, {_doc_moment_sql("h.return_date", "h.created_at")}
           FROM erp.return_lines l
           JOIN erp.return_headers h ON h.id = l.header_id
-         WHERE h.deleted_at IS NULL{{line_keys}}
+         WHERE h.deleted_at IS NULL AND l.source_type <> 'POOL'{{line_keys}}
         UNION ALL
         SELECT lower(btrim(l.item_name)), lower(btrim(COALESCE(l.size, ''))),
                -l.base_qty, {_doc_moment_sql("h.wastage_date", "h.created_at")}
@@ -1055,7 +1055,7 @@ def stock_recount_note(cur, entry: str, header_id) -> str:
           JOIN anchor a ON a.name_k = lower(btrim(l.item_name))
                        AND a.size_k = lower(btrim(COALESCE(l.size, '')))
          WHERE h.id = %s AND {_doc_moment_sql(day, "h.created_at")} <= a.at
-           {"AND l.source_type <> 'POOL'" if entry == "wastage" else ""}
+           {"" if entry == "issue" else "AND l.source_type <> 'POOL'"}
          ORDER BY l.id
         """,
         (header_id,),

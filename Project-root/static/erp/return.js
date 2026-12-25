@@ -34,8 +34,223 @@
 //   section the source nested under the returns table, which took a scroll
 //   past every return to reach.
 // - A wastage line can be written off the Warehouse Pool as well as Items
-//   Stock (migration 048): the form has a second table for processed items,
-//   filled from getWarehousePoolData.
+//   Stock (migration 048), and goods can be returned from it (062): each
+//   form has a second table for processed items, App.PoolRows.
+
+// A row somebody typed in without naming its item. Skipped like a blank one,
+// it would be lost without a word.
+function typedWithoutItem(row, nameBox) {
+  return !$(nameBox, row)?.value?.trim()
+    && $$('input:not(.item-unit)', row).some(box => box.value.trim());
+}
+
+// ── Rows that take goods off the Warehouse Pool ────────────────────────
+// The second table of the wastage and the return form: a processed item, and
+// which of its buckets. The table body says the rest in its dataset:
+// `emptyHint`, the line shown while it has no rows, and `priced`, whether
+// its rows carry a rate.
+App.PoolRows = {
+  // Asked for each time a form opens, so colours and Available are no older
+  // than Api.call's 15-second read cache, which any save clears.
+  _buckets: [],
+
+  // Every bucket a line can take from: the pool's own rows, less the
+  // sub-group ones (countsTowardTotal false) -- a packing set recorded per
+  // colour on units already counted under their main colour holds no stock
+  // of its own, and the server refuses them.
+  async load() {
+    try {
+      const res = await Api.call('getWarehousePoolData');
+      if (!res?.success) throw new Error(res?.message || 'The server refused the request.');
+      this._buckets = (Array.isArray(res.data) ? res.data : [])
+        .filter(b => String(b.outputItemName || '').trim() && b.countsTowardTotal !== false);
+    } catch (err) {
+      this._buckets = [];
+      App.Utils.showToast(`Warehouse Pool items could not be loaded: ${err.message || err}`, true);
+    }
+  },
+
+  // What the Processed Item box suggests (App.KeywordSuggest): each pool
+  // item once, with the processes that make it -- searched too, so
+  // "painting" finds the painted frames -- and what is on hand across its
+  // colours, as the phone's picker shows it.
+  itemOptions() {
+    const processNames = new Map((App.State.globalProcesses || []).map(p => [p.processId, p.processName]));
+    const byName = new Map();
+    this._buckets.forEach(b => {
+      const name = String(b.outputItemName).trim();
+      const entry = byName.get(name.toLowerCase()) || { name, processes: new Set(), available: 0 };
+      if (processNames.get(b.processId)) entry.processes.add(processNames.get(b.processId));
+      entry.available += Number(b.availableQty) || 0;
+      byName.set(name.toLowerCase(), entry);
+    });
+    return [...byName.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(e => ({
+        value: e.name,
+        label: e.name,
+        sub: [...e.processes].join(', '),
+        detail: `${formatQty(e.available)} available`
+      }));
+  },
+
+  // One bucket per (Output Item Name, Product Tag, Colour), the key
+  // warehouse_service gives it. The <select> carries tag and colour joined
+  // by U+241F, the separator the Notify links already use for two-part keys.
+  SEP: '␟',
+
+  bucketValue(productTag, color) {
+    return `${productTag || ''}${this.SEP}${color || ''}`;
+  },
+
+  bucketsFor(name) {
+    const key = String(name || '').trim().toLowerCase();
+    if (!key) return [];
+    return this._buckets
+      .filter(b => String(b.outputItemName).trim().toLowerCase() === key)
+      .sort((a, b) => String(a.color || '').localeCompare(String(b.color || ''))
+        || String(a.productTag || '').localeCompare(String(b.productTag || '')));
+  },
+
+  _bucketLabel(productTag, color) {
+    return [color || 'No colour', productTag ? `Product ${productTag}` : ''].filter(Boolean).join(' · ');
+  },
+
+  // `selected` is the line's saved {productTag, color} when editing, else
+  // null. An item with just one bucket picks it; with several, nothing is
+  // picked until the operator chooses -- a colour guessed for them would
+  // take the units off the wrong shelf.
+  _bucketOptionsHtml(name, selected) {
+    const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    const buckets = this.bucketsFor(name);
+    const chosen = selected
+      ? buckets.find(b => same(b.productTag, selected.productTag) && same(b.color, selected.color))
+      : (buckets.length === 1 ? buckets[0] : null);
+
+    const options = buckets.map(b => `<option value="${escapeHtml(this.bucketValue(b.productTag, b.color))}"${
+      b === chosen ? ' selected' : ''}>${escapeHtml(`${this._bucketLabel(b.productTag, b.color)} — ${formatQty(b.availableQty)} available`)}</option>`);
+
+    // A record saved against a bucket the pool no longer lists keeps it, so
+    // opening the record to correct its date does not quietly move or drop
+    // the line. The server accepts a bucket the record already had.
+    if (selected && !chosen && String(name || '').trim()) {
+      options.unshift(`<option value="${escapeHtml(this.bucketValue(selected.productTag, selected.color))}" selected>${
+        escapeHtml(`${this._bucketLabel(selected.productTag, selected.color)} — no longer in the pool`)}</option>`);
+    }
+    if (!options.length) {
+      return `<option value="">${String(name || '').trim() ? 'Not in the Warehouse Pool' : 'Choose the item first'}</option>`;
+    }
+    if (!selected && !chosen) options.unshift('<option value="" selected>Choose a colour…</option>');
+    return options.join('');
+  },
+
+  rowHtml(item = {}, priced = false) {
+    const selected = item.name ? { productTag: item.productTag || '', color: item.color || '' } : null;
+    const priceCell = priced ? `
+      <td><input type="number" class="form-control wp-price" step="any" min="0" value="${escapeHtml(String(item.price ?? ''))}" placeholder="Rate" aria-label="Rate per piece"></td>` : '';
+    return `
+    <tr data-row-uid="pool-${++App.State.rowSeq}">
+      <td><input type="text" class="form-control wp-item-name" data-suggest="poolItems" value="${escapeHtml(item.name || '')}" placeholder="Painted frame, fitted rim…" aria-label="Processed item"></td>
+      <td><select class="form-select wp-bucket" aria-label="Colour / Product">${this._bucketOptionsHtml(item.name || '', selected)}</select></td>
+      <td><input type="number" class="form-control wp-qty" step="1" min="1" value="${escapeHtml(String(item.qty ?? ''))}" placeholder="Qty" aria-label="Qty in pieces"></td>${priceCell}
+      <td><input type="text" class="form-control wp-reason" value="${escapeHtml(item.reason || '')}" placeholder="e.g. Paint run, dent, weld crack…" aria-label="Reason"></td>
+      <td><button type="button" class="btn btn-outline-danger btn-sm wp-remove" onclick="App.PoolRows.remove(this)" aria-label="Remove">✕</button></td>
+    </tr>`;
+  },
+
+  // The rows of a record being edited; none for a new one.
+  fill(bodyId, items = []) {
+    const tbody = document.getElementById(bodyId);
+    if (!tbody) return;
+    tbody.innerHTML = items.filter(it => it.sourceType === 'POOL')
+      .map(it => this.rowHtml(it, 'priced' in tbody.dataset)).join('');
+    this._showHint(tbody);
+  },
+
+  add(bodyId) {
+    const tbody = document.getElementById(bodyId);
+    if (!tbody) return;
+    tbody.insertAdjacentHTML('beforeend', this.rowHtml({}, 'priced' in tbody.dataset));
+    this._showHint(tbody);
+    tbody.lastElementChild?.querySelector('.wp-item-name')?.focus();
+  },
+
+  // Unlike an Items Stock row (App.Utils.removeRow keeps the last one), the
+  // last pool row can go too: most records take nothing from the pool.
+  remove(btn) {
+    const tbody = btn?.closest('tbody');
+    btn?.closest('tr')?.remove();
+    if (tbody) this._showHint(tbody);
+  },
+
+  _showHint(tbody) {
+    const hasRows = !!tbody.querySelector('tr');
+    const wrap = tbody.closest('.table-responsive');
+    if (wrap) wrap.style.display = hasRows ? '' : 'none';
+    const hint = document.getElementById(tbody.dataset.emptyHint);
+    if (hint) hint.style.display = hasRows ? 'none' : '';
+  },
+
+  // A new item name means a new set of buckets; a colour picked for the old
+  // one would be the wrong shelf.
+  onItemInput(input) {
+    const select = input.closest('tr')?.querySelector('.wp-bucket');
+    if (select) select.innerHTML = this._bucketOptionsHtml(input.value, null);
+  },
+
+  // The table's rows as lines for the server, and what stops a save: items
+  // with no colour chosen, and rows with no item. A blank row is skipped.
+  read(bodyId) {
+    const lines = [];
+    const unpicked = [];
+    let unnamed = false;
+    $$(`#${bodyId} tr`).forEach(row => {
+      const name = $('.wp-item-name', row)?.value?.trim();
+      if (!name) {
+        unnamed = unnamed || typedWithoutItem(row, '.wp-item-name');
+        return;
+      }
+      const bucket = $('.wp-bucket', row)?.value || '';
+      if (!bucket) {
+        unpicked.push(name);
+        return;
+      }
+      const [productTag, color] = bucket.split(this.SEP);
+      const price = $('.wp-price', row);
+      lines.push({
+        sourceType: 'POOL',
+        name,
+        productTag: productTag || '',
+        color: color || '',
+        qty: toNumber($('.wp-qty', row)?.value),
+        unit: 'Pcs',
+        ...(price ? { price: toNumber(price.value) } : {}),
+        reason: $('.wp-reason', row)?.value?.trim() || ''
+      });
+    });
+    return { lines, unpicked, unnamed };
+  },
+
+  lineLabel(it) {
+    return it.sourceType === 'POOL' && it.color ? `${it.name} (${it.color})` : it.name;
+  },
+
+  // Why a form with such a table can't be saved yet, or ''. `gone` is what
+  // happened to the goods, `none` the text for a form with no lines.
+  problem({ items, unpicked, unnamed }, gone, none) {
+    if (unnamed) return 'One row has no item. Choose its item, or remove the row.';
+    if (unpicked.length) {
+      return this.bucketsFor(unpicked[0]).length
+        ? `Choose which colour of "${unpicked[0]}" was ${gone}.`
+        : `"${unpicked[0]}" is not in the Warehouse Pool. Pick it from the list.`;
+    }
+    if (!items.length) return none;
+    const noQty = items.find(it => !(it.qty > 0));
+    return noQty ? `Enter a quantity for "${this.lineLabel(noQty)}".` : '';
+  }
+};
+
+App.KeywordSuggest.register('poolItems', () => App.PoolRows.itemOptions());
 
 App.Return = {
   // Mirrors App.Item.ensureLoaded -- lets a caller outside the Return
@@ -135,7 +350,11 @@ App.Return = {
       if (!App.Utils.inDateRange(ret.returnDateRaw, ret.returnDate, range.from, range.to)) return false;
 
       if (term) {
-        const itemsText = (ret.items || []).map(it => `${it.name || ''} ${it.size || ''} ${it.narration || ''}`).join(' ');
+        // "pool" finds every return of goods from the Warehouse Pool.
+        const itemsText = (ret.items || []).map(it =>
+          `${it.name || ''} ${it.size || ''} ${it.narration || ''} ${it.color || ''} ${it.productTag || ''}`
+          + (it.sourceType === 'POOL' ? ' warehouse pool' : '')
+        ).join(' ');
         const haystack = `${ret.returnNumber || ''} ${ret.billNumber || ''} ${ret.vendor || ''} ${itemsText}`;
         if (!App.Utils.matchesKeywords(haystack, term)) return false;
       }
@@ -359,12 +578,16 @@ App.Return = {
   // without loadData at all -- so on a session that had not first visited
   // Items Master, PO, Bill or Production, every row's item list was empty
   // (and, from the Dashboard, the vendor dropdown too). Ensured before the
-  // form is shown, as App.PO.openCreateModal does.
+  // form is shown, as App.PO.openCreateModal does. The Warehouse Pool rows
+  // read the pool's buckets, and Process Master for the process names beside
+  // them.
   async ensureFormData() {
     await Promise.all([
       App.Item ? App.Item.ensureLoaded() : Promise.resolve(),
       App.Vendor ? App.Vendor.ensureLoaded() : Promise.resolve(),
-      App.Bill ? App.Bill.ensureLoaded() : Promise.resolve()
+      App.Bill ? App.Bill.ensureLoaded() : Promise.resolve(),
+      App.Process ? App.Process.ensureLoaded() : Promise.resolve(),
+      App.PoolRows.load()
     ]);
   },
 
@@ -404,6 +627,7 @@ App.Return = {
 
     const tbody = document.getElementById('returnItemsBody');
     if (tbody) tbody.innerHTML = this.getRowHtml();
+    App.PoolRows.fill('returnPoolItemsBody');
 
     const printBtn = document.getElementById('returnModalPrintBtn');
     if (printBtn) printBtn.style.display = 'none';
@@ -484,9 +708,10 @@ App.Return = {
     const tbody = document.getElementById('returnItemsBody');
     if (tbody) {
       tbody.innerHTML =
-        (ret.items || []).map(item => this.getRowHtml(item)).join('') ||
+        (ret.items || []).filter(item => item.sourceType !== 'POOL').map(item => this.getRowHtml(item)).join('') ||
         this.getRowHtml();
     }
+    App.PoolRows.fill('returnPoolItemsBody', ret.items);
 
     const printBtn = document.getElementById('returnModalPrintBtn');
     if (printBtn) printBtn.style.display = '';
@@ -510,6 +735,13 @@ App.Return = {
     tbody.insertAdjacentHTML('beforeend', this.getRowHtml());
   },
 
+  addPoolRow() {
+    App.PoolRows.add('returnPoolItemsBody');
+  },
+
+  // No `required` on a row's fields: a return can be all pool lines, and a
+  // browser-required blank row here would refuse to submit it. The submit
+  // handler says what is missing (App.PoolRows.problem).
   getRowHtml(item = {}) {
     const rowUid = `return-${++App.State.rowSeq}`;
     // A saved line keeps the unit it was entered in until a different item
@@ -517,11 +749,11 @@ App.Return = {
     const unitItem = item.name ? App.Utils.itemUnitKey(item.name, item.size) : '';
     return `
     <tr data-row-uid="${rowUid}"${unitItem ? ` data-unit-item="${escapeHtml(unitItem)}"` : ''}>
-      <td><input type="text"   class="form-control r-item-name"  data-suggest="items" data-suggest-size=".r-item-size" value="${escapeHtml(item.name || '')}" required></td>
+      <td><input type="text"   class="form-control r-item-name"  data-suggest="items" data-suggest-size=".r-item-size" value="${escapeHtml(item.name || '')}"></td>
       <td><input type="text"   class="form-control r-item-size"  list="sizeList-${rowUid}" value="${escapeHtml(item.size || '')}">
           <datalist class="row-size-list" id="sizeList-${rowUid}"></datalist></td>
       <td><input type="text"   class="form-control r-item-narration" value="${escapeHtml(item.narration || '')}"></td>
-      <td><input type="number" class="form-control r-item-qty"  step="any" value="${escapeHtml(String(item.qty ?? ''))}" required></td>
+      <td><input type="number" class="form-control r-item-qty"  step="any" value="${escapeHtml(String(item.qty ?? ''))}"></td>
       <td><input type="text"   class="form-control item-unit"   list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
       <td><input type="number" class="form-control r-item-price" step="any"   value="${escapeHtml(String(item.price ?? ''))}"></td>
       <td><input type="text"   class="form-control r-item-reason" value="${escapeHtml(item.reason || '')}" placeholder="Defective, excess..."></td>
@@ -540,11 +772,16 @@ App.Return = {
     if (wasDisabled && returnVendor) returnVendor.disabled = true;
 
     const items = [];
+    let unnamed = false;
     $$('#returnItemsBody tr').forEach(row => {
       const name = $('.r-item-name', row)?.value?.trim();
-      if (!name) return;
+      if (!name) {
+        unnamed = unnamed || typedWithoutItem(row, '.r-item-name');
+        return;
+      }
 
       items.push({
+        sourceType: 'ITEM',
         name,
         size: $('.r-item-size', row)?.value?.trim() || '',
         narration: $('.r-item-narration', row)?.value?.trim() || '',
@@ -554,9 +791,11 @@ App.Return = {
         reason: $('.r-item-reason', row)?.value?.trim() || ''
       });
     });
+    const pool = App.PoolRows.read('returnPoolItemsBody');
+    items.push(...pool.lines);
 
     formData.items = JSON.stringify(items);
-    return { formData, items };
+    return { formData, items, unpicked: pool.unpicked, unnamed: unnamed || pool.unnamed };
   },
 
   async delete(returnNumber) {
@@ -580,11 +819,6 @@ App.Return = {
 
 // ── Wastage Log -- the Return Ledger tab's Wastage sub-tab ─────────────
 App.Wastage = {
-  // Warehouse Pool buckets a line can be written off, asked for each time
-  // the form opens (loadPoolBuckets) -- so colours and Available are no
-  // older than Api.call's 15-second read cache, which any save clears.
-  _poolBuckets: [],
-
   async loadData() {
     const tbody = document.getElementById('wastageTableBody');
     if (tbody)
@@ -767,54 +1001,13 @@ App.Wastage = {
   // Every row's Item/Size suggestions and the vendor box read Items Master
   // (App.KeywordSuggest and #vendorList, App.Item.populateDatalists), which neither
   // this tab nor the Dashboard's "Log Wastage" tile ever loaded -- see
-  // App.Return.ensureFormData. The Warehouse Pool rows read the pool's
-  // buckets, and Process Master for the process names beside them.
+  // App.Return.ensureFormData.
   async ensureFormData() {
     await Promise.all([
       App.Item ? App.Item.ensureLoaded() : Promise.resolve(),
       App.Process ? App.Process.ensureLoaded() : Promise.resolve(),
-      this.loadPoolBuckets()
+      App.PoolRows.load()
     ]);
-  },
-
-  // Every bucket a line can be written off: the pool's own rows, less the
-  // sub-group ones (countsTowardTotal false) -- a packing set recorded per
-  // colour on units already counted under their main colour holds no stock
-  // of its own, and saveWastage refuses them.
-  async loadPoolBuckets() {
-    try {
-      const res = await Api.call('getWarehousePoolData');
-      if (!res?.success) throw new Error(res?.message || 'The server refused the request.');
-      this._poolBuckets = (Array.isArray(res.data) ? res.data : [])
-        .filter(b => String(b.outputItemName || '').trim() && b.countsTowardTotal !== false);
-    } catch (err) {
-      this._poolBuckets = [];
-      App.Utils.showToast(`Warehouse Pool items could not be loaded: ${err.message || err}`, true);
-    }
-  },
-
-  // What the Processed Item box suggests (App.KeywordSuggest): each pool
-  // item once, with the processes that make it -- searched too, so
-  // "painting" finds the painted frames -- and what is on hand across its
-  // colours, as the phone's picker shows it.
-  poolItemOptions() {
-    const processNames = new Map((App.State.globalProcesses || []).map(p => [p.processId, p.processName]));
-    const byName = new Map();
-    this._poolBuckets.forEach(b => {
-      const name = String(b.outputItemName).trim();
-      const entry = byName.get(name.toLowerCase()) || { name, processes: new Set(), available: 0 };
-      if (processNames.get(b.processId)) entry.processes.add(processNames.get(b.processId));
-      entry.available += Number(b.availableQty) || 0;
-      byName.set(name.toLowerCase(), entry);
-    });
-    return [...byName.values()]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(e => ({
-        value: e.name,
-        label: e.name,
-        sub: [...e.processes].join(', '),
-        detail: `${formatQty(e.available)} available`
-      }));
   },
 
   async openWastageModal() {
@@ -826,9 +1019,7 @@ App.Wastage = {
     if (dateInput) dateInput.value = todayIso();
     const tbody = document.getElementById('wastageItemsBody');
     if (tbody) tbody.innerHTML = this.getRowHtml();
-    const poolBody = document.getElementById('wastagePoolItemsBody');
-    if (poolBody) poolBody.innerHTML = '';
-    this.updatePoolEmptyHint();
+    App.PoolRows.fill('wastagePoolItemsBody');
     safeModalShow('logWastageModal');
   },
 
@@ -855,12 +1046,7 @@ App.Wastage = {
       tbody.innerHTML = lines.filter(item => item.sourceType !== 'POOL')
         .map(item => this.getRowHtml(item)).join('') || this.getRowHtml();
     }
-    const poolBody = document.getElementById('wastagePoolItemsBody');
-    if (poolBody) {
-      poolBody.innerHTML = lines.filter(item => item.sourceType === 'POOL')
-        .map(item => this.getPoolRowHtml(item)).join('');
-    }
-    this.updatePoolEmptyHint();
+    App.PoolRows.fill('wastagePoolItemsBody', lines);
 
     const title = document.getElementById('wastageModalTitle');
     if (title) title.innerHTML = `<i class="bi bi-pencil-square me-2"></i>Edit Wastage ${escapeHtml(w.wastageId)}`;
@@ -896,98 +1082,8 @@ App.Wastage = {
     </tr>`;
   },
 
-  // ── Warehouse Pool rows ──────────────────────────────────────────────
-  // One bucket per (Output Item Name, Product Tag, Colour), the key
-  // warehouse_service gives it. The <select> carries tag and colour joined
-  // by U+241F, the separator the Notify links already use for two-part keys.
-  BUCKET_SEP: '␟',
-
-  poolBucketValue(productTag, color) {
-    return `${productTag || ''}${this.BUCKET_SEP}${color || ''}`;
-  },
-
-  bucketsFor(name) {
-    const key = String(name || '').trim().toLowerCase();
-    if (!key) return [];
-    return this._poolBuckets
-      .filter(b => String(b.outputItemName).trim().toLowerCase() === key)
-      .sort((a, b) => String(a.color || '').localeCompare(String(b.color || ''))
-        || String(a.productTag || '').localeCompare(String(b.productTag || '')));
-  },
-
-  _bucketLabel(productTag, color) {
-    return [color || 'No colour', productTag ? `Product ${productTag}` : ''].filter(Boolean).join(' · ');
-  },
-
-  // `selected` is the line's saved {productTag, color} when editing, else
-  // null. An item with just one bucket picks it; with several, nothing is
-  // picked until the operator chooses -- a colour guessed for them would
-  // take the units off the wrong shelf.
-  _bucketOptionsHtml(name, selected) {
-    const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
-    const buckets = this.bucketsFor(name);
-    const chosen = selected
-      ? buckets.find(b => same(b.productTag, selected.productTag) && same(b.color, selected.color))
-      : (buckets.length === 1 ? buckets[0] : null);
-
-    const options = buckets.map(b => `<option value="${escapeHtml(this.poolBucketValue(b.productTag, b.color))}"${
-      b === chosen ? ' selected' : ''}>${escapeHtml(`${this._bucketLabel(b.productTag, b.color)} — ${formatQty(b.availableQty)} available`)}</option>`);
-
-    // A record saved against a bucket the pool no longer lists keeps it, so
-    // opening the record to correct its date does not quietly move or drop
-    // the write-off. saveWastage accepts a bucket the record already had.
-    if (selected && !chosen && String(name || '').trim()) {
-      options.unshift(`<option value="${escapeHtml(this.poolBucketValue(selected.productTag, selected.color))}" selected>${
-        escapeHtml(`${this._bucketLabel(selected.productTag, selected.color)} — no longer in the pool`)}</option>`);
-    }
-    if (!options.length) {
-      return `<option value="">${String(name || '').trim() ? 'Not in the Warehouse Pool' : 'Choose the item first'}</option>`;
-    }
-    if (!selected && !chosen) options.unshift('<option value="" selected>Choose a colour…</option>');
-    return options.join('');
-  },
-
-  getPoolRowHtml(item = {}) {
-    const rowUid = `wastage-pool-${++App.State.rowSeq}`;
-    const selected = item.name ? { productTag: item.productTag || '', color: item.color || '' } : null;
-    return `
-    <tr data-row-uid="${rowUid}">
-      <td><input type="text" class="form-control wp-item-name" data-suggest="wastagePool" value="${escapeHtml(item.name || '')}" placeholder="Painted frame, fitted rim…" aria-label="Processed item"></td>
-      <td><select class="form-select wp-bucket" aria-label="Colour / Product">${this._bucketOptionsHtml(item.name || '', selected)}</select></td>
-      <td><input type="number" class="form-control wp-qty" step="1" min="1" value="${escapeHtml(String(item.qty ?? ''))}" placeholder="Qty" aria-label="Qty in pieces"></td>
-      <td><input type="text" class="form-control wp-reason" value="${escapeHtml(item.reason || '')}" placeholder="e.g. Paint run, dent, weld crack…" aria-label="Reason for wastage"></td>
-      <td><button type="button" class="btn btn-outline-danger btn-sm wp-remove" onclick="App.Wastage.removePoolRow(this)" aria-label="Remove">✕</button></td>
-    </tr>`;
-  },
-
   addPoolRow() {
-    const tbody = document.getElementById('wastagePoolItemsBody');
-    if (!tbody) return;
-    tbody.insertAdjacentHTML('beforeend', this.getPoolRowHtml());
-    this.updatePoolEmptyHint();
-    tbody.lastElementChild?.querySelector('.wp-item-name')?.focus();
-  },
-
-  // Unlike an Items Stock row (App.Utils.removeRow keeps the last one), the
-  // last pool row can go too: most records take nothing from the pool.
-  removePoolRow(btn) {
-    btn?.closest('tr')?.remove();
-    this.updatePoolEmptyHint();
-  },
-
-  updatePoolEmptyHint() {
-    const hasRows = !!document.querySelector('#wastagePoolItemsBody tr');
-    const wrap = document.getElementById('wastagePoolItemsBody')?.closest('.table-responsive');
-    if (wrap) wrap.style.display = hasRows ? '' : 'none';
-    const hint = document.getElementById('wastagePoolEmptyHint');
-    if (hint) hint.style.display = hasRows ? 'none' : '';
-  },
-
-  // A new item name means a new set of buckets; a colour picked for the old
-  // one would be the wrong shelf.
-  onPoolItemInput(input) {
-    const select = input.closest('tr')?.querySelector('.wp-bucket');
-    if (select) select.innerHTML = this._bucketOptionsHtml(input.value, null);
+    App.PoolRows.add('wastagePoolItemsBody');
   },
 
   serializeForm() {
@@ -995,9 +1091,13 @@ App.Wastage = {
     const formData = Object.fromEntries(new FormData(form));
     formData.existingWastageId = document.getElementById('wastageExistingId')?.value || '';
     const items = [];
+    let unnamed = false;
     $$('#wastageItemsBody tr').forEach(row => {
       const name = $('.w-item-name', row)?.value?.trim();
-      if (!name) return;
+      if (!name) {
+        unnamed = unnamed || typedWithoutItem(row, '.w-item-name');
+        return;
+      }
       items.push({
         sourceType: 'ITEM',
         name,
@@ -1007,59 +1107,25 @@ App.Wastage = {
         reason: $('.w-item-reason', row)?.value?.trim() || ''
       });
     });
-    // Pool rows named but with no colour chosen are reported back rather
-    // than sent: the server would refuse them anyway, and this says which.
-    const unpicked = [];
-    $$('#wastagePoolItemsBody tr').forEach(row => {
-      const name = $('.wp-item-name', row)?.value?.trim();
-      if (!name) return;
-      const bucket = $('.wp-bucket', row)?.value || '';
-      if (!bucket) {
-        unpicked.push(name);
-        return;
-      }
-      const [productTag, color] = bucket.split(this.BUCKET_SEP);
-      items.push({
-        sourceType: 'POOL',
-        name,
-        productTag: productTag || '',
-        color: color || '',
-        qty: toNumber($('.wp-qty', row)?.value),
-        unit: 'Pcs',
-        reason: $('.wp-reason', row)?.value?.trim() || ''
-      });
-    });
+    const pool = App.PoolRows.read('wastagePoolItemsBody');
+    items.push(...pool.lines);
     formData.items = JSON.stringify(items);
-    return { formData, items, unpicked };
+    return { formData, items, unpicked: pool.unpicked, unnamed: unnamed || pool.unnamed };
   },
 
   async submit(e) {
     e.preventDefault();
-    const { formData, items, unpicked } = this.serializeForm();
-
-    if (unpicked.length) {
-      const name = unpicked[0];
-      App.Utils.showToast(this.bucketsFor(name).length
-        ? `Choose which colour of "${name}" was wasted.`
-        : `"${name}" is not in the Warehouse Pool. Pick it from the list.`, true);
-      return;
-    }
-
-    if (!items.length) {
-      App.Utils.showToast('Add at least one item to log wastage.', true);
-      return;
-    }
-
-    const label = it => (it.sourceType === 'POOL' && it.color ? `${it.name} (${it.color})` : it.name);
-    const missingQty = items.find(it => !(it.qty > 0));
-    if (missingQty) {
-      App.Utils.showToast(`Enter a quantity for "${label(missingQty)}".`, true);
+    const form = this.serializeForm();
+    const { formData, items } = form;
+    const problem = App.PoolRows.problem(form, 'wasted', 'Add at least one item to log wastage.');
+    if (problem) {
+      App.Utils.showToast(problem, true);
       return;
     }
 
     const missingReason = items.find(it => !it.reason);
     if (missingReason) {
-      App.Utils.showToast(`Please enter a reason for "${label(missingReason)}".`, true);
+      App.Utils.showToast(`Please enter a reason for "${App.PoolRows.lineLabel(missingReason)}".`, true);
       return;
     }
 
@@ -1255,8 +1321,6 @@ App.Wastage = {
   }
 };
 
-App.KeywordSuggest.register('wastagePool', () => App.Wastage.poolItemOptions());
-
 // Form submit handlers + row-level listeners -- ported from
 // Script_Core.html's returnForm/wastageForm submit blocks and the
 // return/wastage-scoped delegated input listener. Adapted to Api.mutate
@@ -1264,16 +1328,22 @@ App.KeywordSuggest.register('wastagePool', () => App.Wastage.poolItemOptions());
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('returnForm')?.addEventListener('submit', e => {
     e.preventDefault();
-    const { formData, items } = App.Return.serializeForm();
-    if (!items.length) {
-      App.Utils.showToast('Please add at least one item to the return.', true);
+    const form = App.Return.serializeForm();
+    const { formData, items } = form;
+    const problem = App.PoolRows.problem(form, 'returned', 'Please add at least one item to the return.');
+    if (problem) {
+      App.Utils.showToast(problem, true);
       return;
     }
 
     const isEdit = !!formData.existingReturnNumber;
+    const from = [
+      items.some(it => it.sourceType !== 'POOL') ? 'Items Stock' : '',
+      items.some(it => it.sourceType === 'POOL') ? 'the Warehouse Pool' : ''
+    ].filter(Boolean).join(' and ');
     const confirmMsg = isEdit
       ? `Are you sure you want to update Return #${formData.returnNumber}?`
-      : `Are you sure you want to record Return #${formData.returnNumber}? This will be debited from Stock.`;
+      : `Are you sure you want to record ${formData.returnNumber ? `Return #${formData.returnNumber}` : 'this return'}? It will be taken off ${from}.`;
 
     App.Utils.confirmAction(
       confirmMsg,
@@ -1347,8 +1417,6 @@ document.addEventListener('DOMContentLoaded', () => {
       App.Utils.applyDefaultBaseUnit(e.target, '.w-item-name', '.w-item-size', '.item-unit');
     }
     // ...and each pool row's colours to the buckets of the item chosen.
-    if (e.target.matches('#wastagePoolItemsBody .wp-item-name')) {
-      App.Wastage.onPoolItemInput(e.target);
-    }
+    if (e.target.matches('.wp-item-name')) App.PoolRows.onItemInput(e.target);
   });
 });

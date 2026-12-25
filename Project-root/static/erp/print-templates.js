@@ -839,6 +839,12 @@ const PrintTemplates = {
     </div>`;
   },
 
+  // Which of a processed item's buckets a line took goods from: its colour,
+  // and its product if tagged. A line of Items Stock has neither.
+  poolBucket(item) {
+    return [item.color, item.productTag].filter(Boolean).join(' · ');
+  },
+
   // ── Goods Return Note ────────────────────────────────────────────────
   returnNote(ret, deps) {
     const { esc, num, rate, nameCase } = this._deps(deps);
@@ -848,10 +854,11 @@ const PrintTemplates = {
     const bodyHtml = (ret.items || []).map((item, idx) => {
       const rowBg = idx % 2 === 0 ? '#ffffff' : '#FFF6EE';
       const rowStyle = `background-color:${rowBg};-webkit-print-color-adjust:exact;print-color-adjust:exact;page-break-inside:avoid;break-inside:avoid;`;
+      const bucket = this.poolBucket(item);
       return `
       <tr style="${rowStyle}">
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;color:#999;font-weight:600;">${idx + 1}</td>
-        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;font-weight:600;">${esc(item.name || '')}</td>
+        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;font-weight:600;">${esc(item.name || '')}${bucket ? ` (${esc(bucket)})` : ''}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;color:#555;">${esc(item.narration || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;">${esc(item.size || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;font-weight:600;">${esc(String(num(item.qty)))} ${esc(item.unit || 'Pcs')}</td>
@@ -964,8 +971,8 @@ const PrintTemplates = {
       if (it.sourceType !== 'POOL') {
         return `${esc(it.name || '')}${it.size ? ` <em>(${esc(it.size)})</em>` : ''}`;
       }
-      const detail = [it.color, it.productTag].filter(Boolean).join(' · ');
-      return `${esc(it.name || '')}${detail ? ` <em>(${esc(detail)})</em>` : ''}`
+      const bucket = this.poolBucket(it);
+      return `${esc(it.name || '')}${bucket ? ` <em>(${esc(bucket)})</em>` : ''}`
         + '<br><small style="color:#666;">Warehouse Pool</small>';
     };
     const itemRows = (w.items || []).map(it => `

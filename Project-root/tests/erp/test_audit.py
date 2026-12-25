@@ -2317,6 +2317,8 @@ def test_a_write_off_on_a_reordered_composite_colour_still_reached_the_pool(
                     {
                         "wastage_id": "WST-X",
                         "wastage_date": date(2026, 1, 1),
+                        "ref": "WST-X",
+                        "day": date(2026, 1, 1),
                         "vendor": "",
                         "item_name": "Frame",
                         "size": "",

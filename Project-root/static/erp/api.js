@@ -691,9 +691,10 @@ function formatItemsPreview(items) {
     .map(i =>
       typeof i === 'object' && i !== null
         ? `${escapeHtml(i.name)}${i.size ? ` [${escapeHtml(i.size)}]` : ''} (${escapeHtml(i.qty)} ${escapeHtml(i.unit || 'Pcs')})` +
-          // Only Labor Job Bill items carry this field -- undefined for
-          // Goods Bill/PO/Return items, so this is a no-op for them.
+          // Only a Labor Job line and one returned from the Warehouse Pool
+          // have a colour.
           (i.color ? ` <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">${escapeHtml(i.color)}</span>` : '') +
+          (i.sourceType === 'POOL' ? ' <span class="badge bg-secondary" title="Taken off the Warehouse Pool">Pool</span>' : '') +
           (i.addsToPool
             ? ' <span class="badge bg-success">Added to pool</span>'
             : (i.affectsStock === false ? ' <span class="badge bg-warning text-dark">Ledger only</span>' : ''))

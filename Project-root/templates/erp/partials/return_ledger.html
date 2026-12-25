@@ -30,7 +30,7 @@
                id="searchReturn"
                class="form-control"
                style="flex: 1 1 240px; min-width: 200px;"
-               placeholder="Search by Return#, Bill#, Vendor, or Item…"
+               placeholder="Search by Return#, Bill#, Vendor, Item, or Colour…"
                autocomplete="off"
                aria-label="Search Returns"
                oninput="App.Utils.debouncedFilter(this, () => App.Return.filterData(this.value))">
@@ -122,7 +122,7 @@
       <div style="font-size: 48px; margin-bottom: 16px;">📤</div>
       <h5>No Goods Returned Yet</h5>
       <p style="margin-bottom: 20px;">
-        Log defective, excess, or wrong items sent back to a vendor — it'll be debited from Stock automatically.
+        Log defective, excess, or wrong items sent back to a vendor — raw material comes off Items Stock, and goods you made come off the Warehouse Pool.
       </p>
       <button class="finance-only btn btn-primary"
               type="button"
@@ -237,7 +237,8 @@
     <i class="bi bi-info-circle me-2"></i>
     <strong>About Returns:</strong>
     Returns record goods sent back to a vendor for any reason (defective, excess, wrong item). Returned quantities are
-    debited from Stock and the credit amount reduces what's owed to the vendor. Optionally reference the original Bill#.
+    taken off Items Stock or the Warehouse Pool, and the credit amount reduces what's owed to the vendor. Optionally
+    reference the original Bill#.
   </div>
 </div>
 
@@ -265,7 +266,9 @@
             <div class="col-md-8"><label class="form-label">Ledger Remarks</label><textarea name="remarks" class="form-control" placeholder="Optional notes for this return..." maxlength="500" data-one-line rows="1"></textarea></div>
           </div>
 
-          <h6 class="text-secondary border-bottom pb-1 fw-bold">Items Returned</h6>
+          <!-- Two sources, two tables, as in Log Wastage below. A row left
+               blank in either is ignored on save. -->
+          <h6 class="text-secondary border-bottom pb-1 fw-bold">From Items Stock <span class="fw-normal small text-muted">&mdash; raw material</span></h6>
           <div class="table-responsive">
             <table class="table table-bordered bg-white shadow-sm">
               <thead class="table-light">
@@ -284,7 +287,27 @@
             </table>
           </div>
 
-          <button type="button" class="btn btn-outline-primary btn-sm mb-3 fw-bold" onclick="App.Return.addRow()">+ Add Returned Item</button>
+          <button type="button" class="btn btn-outline-primary btn-sm mb-4 fw-bold" onclick="App.Return.addRow()">+ Add Returned Item</button>
+
+          <h6 class="text-secondary border-bottom pb-1 fw-bold">From Warehouse Pool <span class="fw-normal small text-muted">&mdash; a processed item, e.g. a painted frame sent back to the painter</span></h6>
+          <div class="table-responsive">
+            <table class="table table-bordered bg-white shadow-sm mb-2">
+              <thead class="table-light">
+                <tr>
+                  <th scope="col">Processed Item *</th>
+                  <th scope="col" style="width:30%;">Colour / Product *</th>
+                  <th scope="col" style="width:9%;">Qty (Pcs) *</th>
+                  <th scope="col" style="width:11%;">Credit Rate</th>
+                  <th scope="col" style="width:18%;">Reason</th>
+                  <th scope="col" style="width:5%;"><span class="visually-hidden">Remove</span></th>
+                </tr>
+              </thead>
+              <tbody id="returnPoolItemsBody" data-empty-hint="returnPoolEmptyHint" data-priced></tbody>
+            </table>
+          </div>
+          <p id="returnPoolEmptyHint" class="small text-muted mb-2">Nothing from the Warehouse Pool on this return.</p>
+
+          <button type="button" class="btn btn-outline-primary btn-sm mb-3 fw-bold" onclick="App.Return.addPoolRow()">+ Add from Warehouse Pool</button>
 
           <div class="text-end mt-2">
             <button type="button" id="returnCancelBtn" class="btn btn-secondary me-2" data-bs-dismiss="modal">Cancel</button>
@@ -365,7 +388,7 @@
                   <th scope="col" style="width:5%;"><span class="visually-hidden">Remove</span></th>
                 </tr>
               </thead>
-              <tbody id="wastagePoolItemsBody"></tbody>
+              <tbody id="wastagePoolItemsBody" data-empty-hint="wastagePoolEmptyHint"></tbody>
             </table>
           </div>
           <p id="wastagePoolEmptyHint" class="small text-muted mb-2">Nothing from the Warehouse Pool on this record.</p>

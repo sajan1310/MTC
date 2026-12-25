@@ -25,8 +25,8 @@ tagged/untagged key that spans more than one color) landed in Phase 4a
 LINES")` the same way -- Dispatch itself moved from a flat table to
 header+lines in migration 023, so Pass 3 reads a join now, but the
 aggregation algorithm is unchanged (see the query's own comment). Pass 2b
-(debit processed goods written off as wastage) landed with migration 048,
-guarded on WASTAGE_HEADERS/WASTAGE_LINES the same way.
+debits processed goods written off as wastage (migration 048) and those sent
+back to a vendor (migration 062).
 
 getPoolAvailableQty is a genuine exception to this port's usual
 {success, data, message} envelope: the source function returns a bare
@@ -950,12 +950,13 @@ def _build_warehouse_pool_buckets(
                 "color": str(color or "").strip(),
                 "producedQty": 0.0,
                 "consumedQty": 0.0,
-                # The part of consumedQty that was written off as wastage
-                # (migration 048). Never subtracted on its own --
-                # consumedQty already includes it -- but Ready to Dispatch
-                # reads consumed as "Dispatched", and needs this to tell the
-                # two apart.
+                # The parts of consumedQty that were written off as wastage
+                # (migration 048) and sent back to a vendor (062). Never
+                # subtracted on their own -- consumedQty already includes
+                # them -- but Ready to Dispatch reads consumed as
+                # "Dispatched", and needs these to tell them apart.
                 "wastedQty": 0.0,
+                "returnedQty": 0.0,
                 # Every credit as (effective moment, qty), so a drain can ask
                 # what this bucket held on the day it is settling rather than
                 # what it holds once all of history is in. See _available_at.
@@ -1103,6 +1104,7 @@ def _build_warehouse_pool_buckets(
                 bucket["producedQty"] = r["countedQty"]
                 bucket["consumedQty"] = 0.0
                 bucket["wastedQty"] = 0.0
+                bucket["returnedQty"] = 0.0
                 # The count REPLACES the credits behind it too -- they are
                 # inside the counted figure, so leaving them would let a
                 # drain spend them a second time.
@@ -1846,87 +1848,90 @@ def _build_warehouse_pool_buckets(
 
                 use_up(item_name, color, qty, lot_date, lot_ref, lot_remarks, freeze_at)
 
-        # Pass 2b: debit Warehouse Pool wastage (migration 048) -- processed
-        # goods written off as defective, e.g. painted frames that came out
-        # of the booth with a run in them.
+        # Pass 2b: debit processed goods that left by hand -- written off as
+        # wastage (migration 048), e.g. painted frames that came out of the
+        # booth with a run in them, or sent back to a vendor (062).
         #
         # Placed between the colour-specific debits above and the
         # colour-agnostic settlement below, for the reason those two are
-        # already in that order: a wastage line names its bucket outright,
-        # so it is an explicit claim and lands before the drains share out
-        # what is left. Settled after them, a drain could pay a lot out of
-        # frames that were already in the scrap bin.
+        # already in that order: such a line names its bucket outright, so it
+        # is an explicit claim and lands before the drains share out what is
+        # left. Settled after them, a drain could pay a lot out of frames
+        # that were already in the scrap bin.
         #
         # After Pass 2 rather than before it on purpose, too. Pass 2 decides
         # whether a recipe token names a real bucket by whether that bucket
-        # EXISTS, and a wastage line opening one first would change its
-        # answer.
-        if (
-            wastage_headers_table := config_maps.TABLE_NAMES.get("WASTAGE_HEADERS")
-        ) and (wastage_lines_table := config_maps.TABLE_NAMES.get("WASTAGE_LINES")):
-            cur.execute(
-                f"""
-                SELECT h.wastage_id, h.wastage_date, h.created_at,
-                       l.item_name, l.product_tag, l.color, l.qty, l.base_qty, l.reason
-                FROM {wastage_lines_table} l
-                JOIN {wastage_headers_table} h ON h.id = l.header_id
-                WHERE h.deleted_at IS NULL AND l.source_type = 'POOL'
-                ORDER BY h.wastage_date, h.id, l.id
-                """
+        # EXISTS, and a line here opening one first would change its answer.
+        cur.execute(
+            """
+            SELECT 'Wastage' AS kind, h.wastage_id AS ref, h.wastage_date AS day,
+                   h.id AS header_id, l.id AS line_id, h.created_at,
+                   l.item_name, l.product_tag, l.color, l.qty, l.base_qty, l.reason
+              FROM erp.wastage_lines l
+              JOIN erp.wastage_headers h ON h.id = l.header_id
+             WHERE h.deleted_at IS NULL AND l.source_type = 'POOL'
+            UNION ALL
+            SELECT 'Return', h.return_number, h.return_date, h.id, l.id, h.created_at,
+                   l.item_name, l.product_tag, l.color, l.qty, l.base_qty,
+                   concat_ws(': ', NULLIF(btrim(h.vendor), ''), NULLIF(btrim(l.reason), ''))
+              FROM erp.return_lines l
+              JOIN erp.return_headers h ON h.id = l.header_id
+             WHERE h.deleted_at IS NULL AND l.source_type = 'POOL'
+             ORDER BY day, kind DESC, header_id, line_id
+            """
+        )
+        for row in cur.fetchall():
+            item_name = str(row["item_name"] or "").strip()
+            if not item_name:
+                continue
+            qty = float(row["base_qty"] or 0) or float(row["qty"] or 0)
+            tag = str(row["product_tag"] or "").strip()
+            color = str(row["color"] or "").strip()
+
+            # The line names a bucket the operator picked off the live pool,
+            # so it is normally an exact key. The one way it stops being one
+            # is a composite colour whose segment order has moved since --
+            # reordering a recipe re-orders every lot's bucket name (see
+            # _compose_lot_color_key) -- which is the same combination under
+            # a new spelling. Matched on the order-independent identity, and
+            # only where exactly one bucket carries it. Nothing looser than
+            # that: a line that names no live bucket opens one and goes
+            # negative, which is the signal that it needs looking at.
+            key = (item_name.lower(), tag.lower(), color.lower())
+            if color and key not in buckets:
+                want_order_key = _color_order_key(color)
+                order_matches = [
+                    b
+                    for b in buckets.values()
+                    if b["outputItemName"].lower() == key[0]
+                    and b["productTag"].lower() == key[1]
+                    and _color_order_key(b["color"]) == want_order_key
+                ]
+                if len(order_matches) == 1:
+                    color = order_matches[0]["color"]
+
+            bucket = get_bucket(
+                item_name,
+                producing_process_by_item.get(item_name.lower(), ""),
+                tag,
+                color,
             )
-            for row in cur.fetchall():
-                item_name = str(row["item_name"] or "").strip()
-                if not item_name:
-                    continue
-                qty = float(row["base_qty"] or 0) or float(row["qty"] or 0)
-                tag = str(row["product_tag"] or "").strip()
-                color = str(row["color"] or "").strip()
-
-                # The line names a bucket the operator picked off the live
-                # pool, so it is normally an exact key. The one way it stops
-                # being one is a composite colour whose segment order has
-                # moved since -- reordering a recipe re-orders every lot's
-                # bucket name (see _compose_lot_color_key) -- which is the
-                # same combination under a new spelling. Matched on the
-                # order-independent identity, and only where exactly one
-                # bucket carries it. Nothing looser than that: a line that
-                # names no live bucket opens one and goes negative, which is
-                # the signal that it needs looking at.
-                key = (item_name.lower(), tag.lower(), color.lower())
-                if color and key not in buckets:
-                    want_order_key = _color_order_key(color)
-                    order_matches = [
-                        b
-                        for b in buckets.values()
-                        if b["outputItemName"].lower() == key[0]
-                        and b["productTag"].lower() == key[1]
-                        and _color_order_key(b["color"]) == want_order_key
-                    ]
-                    if len(order_matches) == 1:
-                        color = order_matches[0]["color"]
-
-                bucket = get_bucket(
-                    item_name,
-                    producing_process_by_item.get(item_name.lower(), ""),
-                    tag,
-                    color,
-                )
-                wastage_at = _effective_at(row["wastage_date"], row.get("created_at"))
-                enter(bucket, wastage_at, row["wastage_date"], -qty)
-                if frozen(bucket, wastage_at):
-                    # Already gone when somebody counted this shelf.
-                    continue
-                bucket["consumedQty"] += qty
-                bucket["wastedQty"] += qty
-                record(
-                    bucket,
-                    row["wastage_date"],
-                    "Wastage",
-                    str(row["wastage_id"] or ""),
-                    str(row["reason"] or ""),
-                    -qty,
-                    at=wastage_at,
-                )
+            left_at = _effective_at(row["day"], row["created_at"])
+            enter(bucket, left_at, row["day"], -qty)
+            if frozen(bucket, left_at):
+                # Already gone when somebody counted this shelf.
+                continue
+            bucket["consumedQty"] += qty
+            bucket["wastedQty" if row["kind"] == "Wastage" else "returnedQty"] += qty
+            record(
+                bucket,
+                row["day"],
+                row["kind"],
+                str(row["ref"] or ""),
+                str(row["reason"] or ""),
+                -qty,
+                at=left_at,
+            )
 
         # Settle the draws that named only part of a colour, oldest first, so
         # the lot that used the frames first is the one that gets them and
@@ -2365,8 +2370,8 @@ def _recalculate_warehouse_pool(cur, events: list | None = None) -> None:
             """
             INSERT INTO erp.warehouse_pool
                 (output_item_name, process_id, product_tag, produced_qty, consumed_qty, available_qty, color,
-                 counts_toward_total, wasted_qty)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 counts_toward_total, wasted_qty, returned_qty)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 bucket["outputItemName"],
@@ -2378,6 +2383,7 @@ def _recalculate_warehouse_pool(cur, events: list | None = None) -> None:
                 bucket["color"],
                 _bucket_counts_as_units(bucket),
                 bucket["wastedQty"],
+                bucket["returnedQty"],
             ),
         )
 
