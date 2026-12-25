@@ -1204,7 +1204,7 @@ const PrintTemplates = {
     // base-unit quantities, and reconstructed Production consumption from
     // the BOM recipe (an estimate that missed every non-final-stage lot,
     // since only final-stage lots carry a productId to match a BOM by).
-    // Populated by ensureItemLedgerLoaded(), which every caller of this
+    // Populated by loadItemLedgers(), which every caller of this
     // function awaits first.
     const ledger = src.itemLedgers[nameLower];
     const historyList = (ledger && ledger.entries) || [];
@@ -1752,6 +1752,15 @@ const PrintTemplates = {
     const vendorReturns = (src.returns || []).filter(r => sameText(r.vendor, vendorName));
     const vendorIssues = (src.issues || []).filter(iss => sameText(iss.vendor, vendorName));
 
+    // The figures are added up in each item's base unit, so they can be: a
+    // Gross in and 27 pieces out leave 117, where counting the Gross as 1
+    // read -26. The summary keeps the unit each line was entered in.
+    const round = v => Math.round(v * 10000) / 10000;
+    const inBaseUnits = items => round((items || []).reduce((sum, i) => sum + this._baseUnits(i), 0));
+    const summary = items => (items || []).map(i => (i && typeof i === 'object'
+      ? `${i.name} (${[this.poolBucket(i), `${i.qty} ${i.unit || 'Pcs'}`].filter(Boolean).join(', ')})`
+      : String(i))).join(', ');
+
     let ledger = [];
     vendorPOs.forEach(po => {
       ledger.push({
@@ -1759,8 +1768,8 @@ const PrintTemplates = {
         dateStr: po.poDate,
         type: 'PO Issued',
         ref: `PO-${po.poNumber}`,
-        items: po.items.map(i => `${i.name} (${String(i.qty)})`).join(', '),
-        orderQty: po.items.reduce((sum, i) => sum + num(i.qty), 0),
+        items: summary(po.items),
+        orderQty: inBaseUnits(po.items),
         incomingQty: 0,
         outgoingQty: 0,
         value: po.grandTotal,
@@ -1769,22 +1778,14 @@ const PrintTemplates = {
     });
 
     vendorBills.forEach(b => {
-      const itemsStr = b.items.length
-        ? (typeof b.items[0] === 'object'
-          ? b.items.map(i => `${i.name} (${String(i.qty)})`).join(', ')
-          : b.items.map(s => String(s)).join(', '))
-        : '';
-      const billQty = typeof b.items[0] === 'object'
-        ? b.items.reduce((sum, i) => sum + num(i.qty), 0)
-        : 0;
       ledger.push({
         dateObj: parseRecordDate(b.billDateRaw, b.billDate),
         dateStr: b.billDate,
         type: 'Bill Received',
         ref: b.billNumber,
-        items: itemsStr,
+        items: summary(b.items),
         orderQty: 0,
-        incomingQty: billQty,
+        incomingQty: inBaseUnits(b.items),
         outgoingQty: 0,
         value: b.totalAmount,
         badgeClass: 'bg-success'
@@ -1792,33 +1793,30 @@ const PrintTemplates = {
     });
 
     vendorReturns.forEach(r => {
-      const itemsStr = (r.items || []).map(i => `${i.name} (${String(i.qty)})`).join(', ');
-      const returnQty = (r.items || []).reduce((sum, i) => sum + num(i.qty), 0);
       ledger.push({
         dateObj: parseRecordDate(r.returnDateRaw, r.returnDate),
         dateStr: r.returnDate,
         type: 'Goods Returned',
         ref: r.returnNumber,
-        items: itemsStr,
+        items: summary(r.items),
         orderQty: 0,
         incomingQty: 0,
-        outgoingQty: returnQty,
+        outgoingQty: inBaseUnits(r.items),
         value: r.totalAmount,
         badgeClass: 'bg-danger'
       });
     });
 
     vendorIssues.forEach(iss => {
-      const itemsStr = (iss.items || []).map(i => `${i.name} (${String(i.qty)})`).join(', ');
       ledger.push({
         dateObj: parseRecordDate(iss.dateRaw, iss.date),
         dateStr: iss.date,
         type: 'Stock Issued',
         ref: iss.issueId,
-        items: itemsStr,
+        items: summary(iss.items),
         orderQty: 0,
         incomingQty: 0,
-        outgoingQty: num(iss.totalQty),
+        outgoingQty: inBaseUnits(iss.items),
         value: num(iss.totalValue) || 0,
         badgeClass: 'bg-warning text-dark'
       });
@@ -1903,7 +1901,6 @@ const PrintTemplates = {
       });
     });
 
-    const round = v => Math.round(v * 10000) / 10000;
     const pendingList = Object.values(itemMap)
       .map(item => ({
         ...item,
@@ -2009,7 +2006,7 @@ const PrintTemplates = {
       </div>
 
       <div style="margin-bottom:20px;">
-        <h6 style="color:${BRAND};font-size:11px;font-weight:700;margin:0 0 8px 0;text-transform:uppercase;letter-spacing:0.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact;">Ledger Transaction History</h6>
+        <h6 style="color:${BRAND};font-size:11px;font-weight:700;margin:0 0 8px 0;text-transform:uppercase;letter-spacing:0.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact;">Ledger Transaction History<span style="font-weight:400;color:#666;text-transform:none;letter-spacing:0;"> &nbsp;quantities in each item's base unit</span></h6>
         <table style="width:100%;border-collapse:collapse;font-size:11px;">
           <thead>
             <tr style="background-color:${BRAND};color:#fff;font-weight:700;-webkit-print-color-adjust:exact;print-color-adjust:exact;">

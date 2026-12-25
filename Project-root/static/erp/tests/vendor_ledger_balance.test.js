@@ -191,6 +191,34 @@ describe('Vendor Ledger running balance', () => {
     ]);
   });
 
+  test('adds in each item\'s base unit, and says what each line was entered in', () => {
+    App.State.globalPOs = [{
+      vendor: VENDOR, poNumber: '7', poDate: '01/01/2026', grandTotal: 1,
+      items: [{ name: 'Nut', qty: 2, unit: 'Gross', baseQty: 288 }]
+    }];
+    App.State.globalBills = [{
+      vendor: VENDOR, billNumber: 'B-1', billDate: '02/01/2026', totalAmount: 1,
+      items: [{ name: 'Nut', qty: 1, unit: 'Gross', baseQty: 144 }, { name: 'Tape', qty: 0.1, baseQty: 0.1 },
+        { name: 'Tape', qty: 0.2, baseQty: 0.2 }]
+    }];
+    App.State.globalReturns = [{
+      vendor: VENDOR, returnNumber: 'R-1', returnDate: '03/01/2026', totalAmount: 1,
+      items: [{ name: 'Nut', qty: 20, unit: 'Pcs', baseQty: 20 },
+        { name: 'Frame', color: 'Red', productTag: 'MTB', qty: 1, unit: 'Pcs', baseQty: 1 }]
+    }];
+    App.State.globalIssues = [{
+      vendor: VENDOR, issueId: 'I-1', date: '04/01/2026', totalQty: 1,
+      items: [{ name: 'Nut', qty: 1, unit: 'Dozen', baseQty: 12 }]
+    }];
+
+    expect(ledgerFor(VENDOR).map(e => [e.ref, e.items, e.orderQty, e.incomingQty, e.outgoingQty, e.balance])).toEqual([
+      ['I-1', 'Nut (1 Dozen)', 0, 0, 12, expect.closeTo(111.3)],
+      ['R-1', 'Nut (20 Pcs), Frame (Red · MTB, 1 Pcs)', 0, 0, 21, expect.closeTo(123.3)],
+      ['B-1', 'Nut (1 Gross), Tape (0.1 Pcs), Tape (0.2 Pcs)', 0, 144.3, 0, expect.closeTo(144.3)],
+      ['PO-7', 'Nut (2 Gross)', 288, 0, 0, null]
+    ]);
+  });
+
   test('the rendered table shows the balance, and a dash for the PO row', () => {
     App.State.globalPOs = [{
       vendor: VENDOR, poNumber: '7', poDate: '01/01/2026',

@@ -749,9 +749,9 @@ describe('the ledger documents', () => {
       expect(text(table.querySelector('thead tr'))).toEqual(['Date', 'Doc Type', 'Reference #', 'Items Summary',
         'Order Qty', 'Incoming Qty', 'Outgoing Qty', 'Balance', 'Total Value']);
       expect([...table.querySelectorAll('tbody tr')].map(row => text(row).slice(2))).toEqual([
-        ['R-1', 'Rim 26 (2)', '-', '-', '2', '4', 'Rs 90'],
-        ['B-1', 'Rim 26 (6)', '-', '6', '-', '6', 'Rs 0'],
-        ['PO-PO-1', 'Rim 26 (10)', '10', '-', '-', '-', 'Rs 0'],
+        ['R-1', 'Rim 26 (2 Pcs)', '-', '-', '2', '4', 'Rs 90'],
+        ['B-1', 'Rim 26 (6 Pcs)', '-', '6', '-', '6', 'Rs 0'],
+        ['PO-PO-1', 'Rim 26 (10 Pcs)', '10', '-', '-', '-', 'Rs 0'],
       ]);
     });
   });
