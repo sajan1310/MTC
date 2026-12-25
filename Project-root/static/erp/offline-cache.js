@@ -134,7 +134,8 @@ const OfflineCache = (() => {
         tx.objectStore(OUTBOX_STORE_NAME).add({
           mutationId, method, args, queuedAt: Date.now(), status: 'pending', lastError: null
         });
-      } catch (err) {
+      } catch {
+        // Not kept, whatever the reason: the caller says so.
         resolve(false);
       }
     });

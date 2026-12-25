@@ -2772,9 +2772,9 @@ App.Stock = {
     if (!inputEl) return;
     const name = inputEl.getAttribute('data-name');
     const size = inputEl.getAttribute('data-size');
-    const thresholdVal = parseFloat(inputEl.value);
+    const thresholdVal = Number.parseFloat(inputEl.value);
 
-    if (isNaN(thresholdVal) || 0 > thresholdVal) {
+    if (Number.isNaN(thresholdVal) || 0 > thresholdVal) {
       App.Utils.showToast('Threshold must be a non-negative number.', true);
       return;
     }

@@ -2377,8 +2377,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (res?.success) {
           const thresholdInput = document.getElementById('formItemThreshold');
-          const thresholdVal = thresholdInput ? parseFloat(thresholdInput.value) : NaN;
-          if (!isNaN(thresholdVal) && thresholdVal >= 0) {
+          const thresholdVal = thresholdInput ? Number.parseFloat(thresholdInput.value) : Number.NaN;
+          if (!Number.isNaN(thresholdVal) && thresholdVal >= 0) {
             try {
               await Api.mutate('updateThreshold', savedName, savedSize, thresholdVal);
             } catch (_) { /* best-effort, matches source */ }
