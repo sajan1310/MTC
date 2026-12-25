@@ -17,11 +17,6 @@
 //   Confirmed via an ad-hoc RPC round-trip: the gstNumber-keyed payload
 //   saved gstin as "", the gstin-keyed payload correctly saved the
 //   value. Fixed by naming the form field `gstin` instead.
-// - enterTab()'s guard around `App.Dispatch.loadDispatchData()` (source
-//   itself already wrote this as `typeof App.Dispatch !== 'undefined'`,
-//   since Clients was written after Dispatch in the original app but
-//   this port sequences them the other way) needed no change -- it was
-//   already exactly the right guard shape for this port's own ordering.
 // - printLedger/printOrder/printCurrentOrder are guarded behind
 //   App.Print not existing yet; buildOrderPrintPageHtml stays as ported
 //   dead code.
@@ -33,7 +28,7 @@ App.Client = {
       this.loadOrdersData()
     ];
 
-    if (typeof App.Dispatch !== 'undefined' && !App.State.globalDispatch.length) {
+    if (typeof App.Dispatch !== 'undefined') {
       fetches.push(App.Dispatch.loadDispatchData());
     }
     if (typeof App.BOM !== 'undefined') {
@@ -903,7 +898,7 @@ App.Client = {
     }
   },
 
-  openLedgerModal(clientName) {
+  async openLedgerModal(clientName) {
     const client = App.State.globalClients.find(c => App.Utils.sameText(c.name, clientName));
     if (!client) return;
 
@@ -911,6 +906,15 @@ App.Client = {
     this.populateClientLedger(client.name);
 
     safeModalShow('clientLedgerModal');
+
+    // Then with the orders and dispatches as they are now, as the Vendor
+    // Ledger does: Print, which copies the tables, waits for them.
+    const printBtn = document.getElementById('btn-print-client-ledger');
+    if (printBtn) printBtn.disabled = true;
+    await Promise.all([this.loadOrdersData(), App.Dispatch && App.Dispatch.loadDispatchData()]);
+    if (document.getElementById('clientLedgerName').value !== client.name) return;
+    this.populateClientLedger(client.name);
+    if (printBtn) printBtn.disabled = false;
   },
 
   printLedger() {

@@ -3268,9 +3268,9 @@ const App = {
         loadPromise = App.Dashboard.loadData();
         App.Dashboard.startAutoRefresh();
       } else if (id === 'vendorMaster' && typeof App.Vendor !== 'undefined') {
-        loadPromise = App.Vendor.loadData();
+        loadPromise = App.Vendor.loadData({ fresh: true });
       } else if (id === 'itemMaster' && typeof App.Item !== 'undefined') {
-        loadPromise = App.Item.loadData();
+        loadPromise = App.Item.loadData({ fresh: true });
       } else if (id === 'poLedger' && typeof App.PO !== 'undefined') {
         loadPromise = App.PO.loadData();
       } else if (id === 'billLedger' && typeof App.Bill !== 'undefined') {

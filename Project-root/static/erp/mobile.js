@@ -2527,6 +2527,17 @@ MApp.Print = {
     };
   },
 
+  // Every list a statement is made of, `parts` naming each one's call. All
+  // or nothing: a statement printed with one list missing looks complete.
+  async sources(parts) {
+    const read = await Promise.all(Object.entries(parts).map(async ([part, call]) => {
+      const res = await MApp.Api.call(...call);
+      if (!res || !res.success) throw new Error((res && res.message) || '');
+      return [part, res.data || []];
+    }));
+    return Object.fromEntries(read);
+  },
+
   // Desktop's App.BRAND_COLOR. The printed PO's table header is this red
   // on both shells.
   BRAND_COLOR: '#C0392B',
@@ -4913,23 +4924,15 @@ MApp.Stock = {
     MApp.Toast.show('Building the ledger…');
     let src;
     try {
-      const [items, stock, vendors, pos, bills, ledger] = await Promise.all([
-        MApp.Api.call('getItemsData'),
-        MApp.Api.call('getStockData'),
-        MApp.Api.call('getVendorsData'),
-        MApp.Api.call('getPOData'),
-        MApp.Api.call('getBillData'),
-        MApp.Api.call('getItemLedgerData', name)
-      ]);
-      const ok = r => (r && r.success && r.data) || [];
-      src = {
-        items: ok(items),
-        stock: ok(stock),
-        vendors: ok(vendors),
-        pos: ok(pos),
-        bills: ok(bills),
-        itemLedgers: { [String(name).toLowerCase()]: (ledger && ledger.success && ledger.data) || {} }
-      };
+      const { ledger, ...lists } = await MApp.Print.sources({
+        items: ['getItemsData'],
+        stock: ['getStockData'],
+        vendors: ['getVendorsData'],
+        pos: ['getPOData'],
+        bills: ['getBillData'],
+        ledger: ['getItemLedgerData', name]
+      });
+      src = { ...lists, itemLedgers: { [String(name).toLowerCase()]: ledger } };
     } catch (err) {
       MApp.Toast.error('Could not load the item ledger: ' + (err.message || ''));
       return;
@@ -14167,22 +14170,14 @@ MApp.Directory = {
   async printLedger(record) {
     const isClient = this.type === 'client';
     MApp.Toast.show('Building the ledger…');
-    const ok = r => (r && r.success && r.data) || [];
     let src;
-    if (isClient) {
-      const [dispatches, orders] = await Promise.all([
-        MApp.Api.call('getDispatchData').catch(() => null),
-        MApp.Api.call('getClientOrdersData').catch(() => null)
-      ]);
-      src = { dispatches: ok(dispatches), orders: ok(orders) };
-    } else {
-      const [pos, bills, returns, issues] = await Promise.all([
-        MApp.Api.call('getPOData').catch(() => null),
-        MApp.Api.call('getBillData').catch(() => null),
-        MApp.Api.call('getReturnData').catch(() => null),
-        MApp.Api.call('getIssueData').catch(() => null)
-      ]);
-      src = { pos: ok(pos), bills: ok(bills), returns: ok(returns), issues: ok(issues) };
+    try {
+      src = await MApp.Print.sources(isClient
+        ? { dispatches: ['getDispatchData'], orders: ['getClientOrdersData'] }
+        : { pos: ['getPOData'], bills: ['getBillData'], returns: ['getReturnData'], issues: ['getIssueData'] });
+    } catch (err) {
+      MApp.Toast.error('Could not load the whole ledger: ' + (err.message || ''));
+      return undefined;
     }
 
     return MApp.Print.chooseAction({

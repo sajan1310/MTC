@@ -177,7 +177,7 @@ describe('the item list as a lookup', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'items.js'), 'utf8');
 
     expect(source).toContain("nav.isValidTab('itemMaster')");
-    expect(source).toContain('App.PO && hasItemTable ? App.PO.ensureLoaded()');
+    expect(source).toContain('App.PO && hasItemTable ? pendingOrders()');
   });
 });
 

@@ -205,6 +205,20 @@ describe('the vendor ledger', () => {
     expect(opts.filename).toBe('Vendor_Ledger_Webest_Bikes');
     expect(typeof opts.populate).toBe('function');
   });
+
+  test('is not printed with a list missing: it would look complete', async () => {
+    MApp.Directory.type = 'vendor';
+    MApp.Api.call = jest.fn(async method => (method === 'getIssueData'
+      ? { success: false, message: 'Try again.' } : { success: true, data: [] }));
+    const choose = jest.spyOn(MApp.Print, 'chooseAction').mockResolvedValue(undefined);
+    const told = jest.spyOn(MApp.Toast, 'error').mockImplementation(() => {});
+    choose.mockClear();
+
+    await MApp.Directory.printLedger(VENDOR);
+
+    expect(choose).not.toHaveBeenCalled();
+    expect(told).toHaveBeenCalledWith('Could not load the whole ledger: Try again.');
+  });
 });
 
 describe('the client ledger', () => {

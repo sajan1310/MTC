@@ -52,20 +52,16 @@ App.Dispatch = {
       App.DispatchPlan.loadData()
     ];
 
-    if (!App.State.globalOrders || !App.State.globalOrders.length) {
-      fetches.push(
-        Api.call('getClientOrdersData')
-          .then(res => { if (res.success) App.State.globalOrders = res.data; })
-          .catch(() => { /* Ignored -- order dropdown will simply be empty until PI/Estimates load elsewhere. */ })
-      );
-    }
-    if (!App.State.globalClients || !App.State.globalClients.length) {
-      fetches.push(
-        Api.call('getClientsData')
-          .then(res => { if (res.success) App.State.globalClients = res.data; })
-          .catch(() => { /* Ignored -- client dropdown will simply be empty until Clients load elsewhere. */ })
-      );
-    }
+    // Read on every visit: an order taken on another computer is one to
+    // dispatch against.
+    fetches.push(
+      Api.call('getClientOrdersData')
+        .then(res => { if (res.success) App.State.globalOrders = res.data; })
+        .catch(() => { /* Ignored -- the order dropdown keeps what it had. */ }),
+      Api.call('getClientsData')
+        .then(res => { if (res.success) App.State.globalClients = res.data; })
+        .catch(() => { /* Ignored -- the client dropdown keeps what it had. */ })
+    );
 
     await Promise.all(fetches);
 
