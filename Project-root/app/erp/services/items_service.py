@@ -376,7 +376,8 @@ def _propagate_item_identity_change(
     uncounted figure (stock_service._get_stock_terms). A merge or a repair
     is a different item's history arriving: its counts were never counts of
     this shelf and must never become its anchor, so they stay where they
-    were and _merge_stock_and_delete carries the stock across instead.
+    were (_merge_stock_and_delete marks them) and the stock is carried across
+    instead.
     """
     if carry_counts:
         rename_utils.rename_composite_key(
@@ -531,6 +532,7 @@ def _get_item_keys_with_entries(cur, keys: set, in_base_unit_only: bool = False)
                AND upper(btrim(COALESCE(c ->> 'sourceType', ''))) != 'POOL'
             UNION ALL
             SELECT item_name, size FROM erp.stock_adjustments
+             WHERE deleted_at IS NULL
             UNION ALL
             SELECT item_name, size FROM erp.stock
              WHERE deleted_at IS NULL AND initial_stock <> 0
@@ -1458,7 +1460,9 @@ def save_item(conn, cur, form_data):
             {"name": new_name, "size": new_size, "initialStock": initial_stock},
         )
     elif identity_changed:
-        if _item_name_size_still_exists(cur, original_name, original_size):
+        # The edited item itself still answers to the old name when only its
+        # capitals changed.
+        if _find_item(cur, original_name, original_size) not in (None, item_id):
             stock_rows.sync_stock_for_item(
                 cur,
                 "ensure",
@@ -1941,6 +1945,17 @@ def _merge_stock_and_delete(
         },
     )
     _propagate_item_identity_change(cur, remove_name, remove_size, keep_name, keep_size)
+    if keep_key != remove_key:
+        # Its counts are over with it. Left live, they would be the starting
+        # point of the next item to have this name (migration 063).
+        cur.execute(
+            """
+            UPDATE erp.stock_adjustments SET deleted_at = NOW()
+             WHERE deleted_at IS NULL AND lower(btrim(item_name)) = %s
+               AND lower(btrim(COALESCE(size, ''))) = %s
+            """,
+            tuple(remove_key.split("|", 1)),
+        )
 
     after = stock_service._get_stock_terms(cur, [tuple(keep_key.split("|", 1))])
     keep_after = after.current(keep_key, _get_stock_initial(cur, keep_name, keep_size))
@@ -2709,7 +2724,7 @@ def build_item_ledger(item_name, production=None, terms=None):
                    u.email AS user_email
             FROM erp.stock_adjustments sa
             LEFT JOIN public.users u ON u.user_id = sa.created_by
-            WHERE lower(btrim(sa.item_name)) = %s
+            WHERE lower(btrim(sa.item_name)) = %s AND sa.deleted_at IS NULL
             ORDER BY sa.created_at, sa.id
             """,
             (target_lower,),

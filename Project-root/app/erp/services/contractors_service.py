@@ -171,6 +171,22 @@ def _rename_contractor_everywhere(cur, old_name: str, new_name: str) -> None:
             cur, table, config_maps.to_snake_case("logisticsContractor"), old, new
         )
 
+    # The contractor's own labour bills, and the two typed boxes on them.
+    cur.execute(
+        """
+        UPDATE erp.bill_headers h
+           SET issuing_party = CASE WHEN lower(btrim(issuing_party)) = lower(%(old)s)
+                                    THEN %(new)s ELSE issuing_party END,
+               manufacturing_vendor = CASE WHEN lower(btrim(manufacturing_vendor)) = lower(%(old)s)
+                                           THEN %(new)s ELSE manufacturing_vendor END
+         WHERE h.deleted_at IS NULL AND lower(h.vendor) = lower(%(old)s)
+           AND lower(%(old)s) IN (lower(btrim(issuing_party)), lower(btrim(manufacturing_vendor)))
+        """
+        + rename_utils.LABOR_BILLS.format(bill="h"),
+        {"old": old, "new": new},
+    )
+    rename_utils.rename_bill_party(cur, old, new, extra_where=rename_utils.LABOR_BILLS)
+
     # Issued To is free text, but it names the contractor the stock went to.
     if table := config_maps.TABLE_NAMES.get("ISSUE_HEADERS"):
         rename_utils.rename_in_column(

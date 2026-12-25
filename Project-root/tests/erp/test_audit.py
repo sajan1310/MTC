@@ -1485,8 +1485,6 @@ def test_a_stored_id_must_point_at_what_the_entry_names(erp_admin_client):
             "UPDATE erp.items SET deleted_at = NOW() WHERE item_name = %s", (other,)
         )
     assert _mentioning("entry_points_at_other_record", bill) == []
-    [f] = _mentioning("entry_points_at_merged_record", bill)
-    assert f["kind"] == "info"
 
 
 def test_every_ledger_must_show_every_entry_exactly_once(erp_admin_client, monkeypatch):

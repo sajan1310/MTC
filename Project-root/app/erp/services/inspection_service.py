@@ -238,6 +238,124 @@ def sheet_rows(custom_components, components_consumed) -> list[dict]:
     return rows
 
 
+# ── Renames ───────────────────────────────────────────────────────────────
+
+
+class SheetRenames:
+    """Keeps inspections with their rows while lots are rewritten under a new
+    item, output or colour name.
+
+    Everything an inspection stores names its row by item|size|colour. The
+    rename changes that name on the sheet, and used to leave the inspection
+    with the old one: the row came back unticked and badged New, its remark
+    was gone from the screen, and a cleared lot read as changed since.
+
+    before() with a lot as it is read, then after() once it is rewritten: the
+    rows are the same ones in the same order, so each new name is the one at
+    the old one's place.
+    """
+
+    def __init__(self, cur):
+        self._cur = cur
+        cur.execute("SELECT production_id FROM erp.lot_inspections")
+        self._inspected = {row["production_id"] for row in cur.fetchall()}
+        self._rows: list[dict] = []
+
+    def before(self, lot) -> None:
+        self._rows = (
+            sheet_rows(lot["custom_components"], lot["components_consumed"])
+            if lot["id"] in self._inspected
+            else []
+        )
+
+    def after(self, lot_id, custom_components, components_consumed) -> None:
+        if not self._rows:
+            return
+        moved = {
+            old["key"]: {f: new[f] for f in ("key", "itemName", "size", "color")}
+            for old, new in zip(
+                self._rows, sheet_rows(custom_components, components_consumed)
+            )
+            if old != new
+        }
+        if moved:
+            _carry_over(self._cur, lot_id, moved)
+
+
+def _carry_over(cur, production_id, moved: dict) -> None:
+    """Writes `moved` ({old key: the row's new key, itemName, size, color})
+    into everything the lot's inspection stores by key."""
+    inspection = _load_inspection(cur, production_id, for_update=True)
+    if inspection is None:
+        return
+    cur.execute(
+        "SELECT item_key, snapshot FROM erp.lot_inspection_checks WHERE inspection_id = %s",
+        (inspection["id"],),
+    )
+    checks = {row["item_key"]: row["snapshot"] for row in cur.fetchall()}
+    remarks = _item_remarks(inspection)
+    sheets = {
+        column: inspection[column]
+        for column in ("baseline", "cleared_sheet", "acknowledged")
+        if inspection[column]
+    }
+    stored = {
+        *checks,
+        *remarks,
+        *(row.get("key") for rows in sheets.values() for row in rows),
+    }
+
+    # A row no longer on the sheet can still hold the name another one takes
+    # now (a merge). It steps aside: its tick and remark are not that row's.
+    names = {old: row for old, row in moved.items() if old in stored}
+    for key in {row["key"] for row in moved.values()} & (stored - moved.keys()):
+        n = 1
+        while f"{key}#gone{n}" in stored:
+            n += 1
+        names[key] = {"key": f"{key}#gone{n}"}
+    if not names:
+        return
+
+    cur.execute(
+        "UPDATE erp.lot_inspections SET item_remarks = %s, baseline = %s, "
+        "cleared_sheet = %s, acknowledged = %s WHERE id = %s",
+        (
+            psycopg2.extras.Json(
+                {names.get(key, {"key": key})["key"]: v for key, v in remarks.items()}
+            ),
+            *(
+                psycopg2.extras.Json(
+                    [{**row, **names.get(row.get("key"), {})} for row in sheets[column]]
+                )
+                if column in sheets
+                else psycopg2.extras.Json(inspection[column])
+                if inspection[column] is not None
+                else None
+                for column in ("baseline", "cleared_sheet", "acknowledged")
+            ),
+            inspection["id"],
+        ),
+    )
+    # In two steps, because two rows may trade names: first out of the way
+    # (no key begins with a line break), then to the new ones.
+    for key in checks.keys() & names.keys():
+        cur.execute(
+            "UPDATE erp.lot_inspection_checks SET item_key = chr(10) || %s, snapshot = %s "
+            "WHERE inspection_id = %s AND item_key = %s",
+            (
+                names[key]["key"],
+                psycopg2.extras.Json({**(checks[key] or {}), **names[key]}),
+                inspection["id"],
+                key,
+            ),
+        )
+    cur.execute(
+        "UPDATE erp.lot_inspection_checks SET item_key = substr(item_key, 2) "
+        "WHERE inspection_id = %s AND left(item_key, 1) = chr(10)",
+        (inspection["id"],),
+    )
+
+
 # ── State retention and diffing (pure; see the module docstring) ─────────
 
 

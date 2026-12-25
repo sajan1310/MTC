@@ -42,7 +42,8 @@ from ..registry import rpc_method
 # "PO"/"BILL"/"RETURN" entry (see config_maps.TABLE_NAMES).
 _VENDOR_RENAME_SINGLE_COLUMN_TARGETS = [
     ("PO_HEADERS", "vendor"),
-    ("BILL_HEADERS", "vendor"),
+    ("BILL_HEADERS", "issuingParty"),
+    ("BILL_HEADERS", "manufacturingVendor"),
     ("RETURN_HEADERS", "vendor"),
     ("WASTAGE_HEADERS", "vendor"),
     ("BOM_LINES", "vendor"),
@@ -64,6 +65,23 @@ def _rename_vendor_everywhere(cur, old_name: str, new_name: str) -> None:
         rename_utils.rename_in_column(
             cur, table, config_maps.to_snake_case(field), old, new
         )
+
+    # A labour bill names a contractor. Where one has this very name, the bill
+    # is theirs and follows them (contractors_service).
+    cur.execute(
+        "SELECT 1 FROM erp.contractors WHERE lower(contractor_name) = lower(%s) "
+        "AND deleted_at IS NULL",
+        (old,),
+    )
+    theirs = cur.fetchone() is not None
+    rename_utils.rename_bill_party(
+        cur,
+        old,
+        new,
+        extra_where=rename_utils.LABOR_BILLS.replace("EXISTS", "NOT EXISTS")
+        if theirs
+        else "",
+    )
 
     # Items Master's vendor list is a normal relational column here (not the
     # source's JSON-in-a-cell), and it's real today -- unlike every target

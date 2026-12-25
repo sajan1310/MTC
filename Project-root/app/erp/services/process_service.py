@@ -361,8 +361,11 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
     """
     old = (old_name or "").strip()
     new = (new_name or "").strip()
-    if not old or not new or old.lower() == new.lower():
+    if not old or not new or old == new:
         return
+    # Rows already under the new name are another's, and give way or stay as
+    # said below -- unless only the capitals change: then they are its own.
+    other_name = old.lower() != new.lower()
 
     # Everything a colour group's name can be made of: outputs, and in a
     # linked group the names typed on a recipe.
@@ -420,12 +423,13 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
     # The pool item's photos (migrations 058, 060), one per colour. Where the
     # new name already has a photo of a colour, that one stays and the old
     # name's of that colour goes; the old name's other colours carry over.
-    cur.execute(
-        "DELETE FROM erp.pool_item_photos AS o WHERE lower(o.output_item_name) = lower(%s) "
-        "AND EXISTS (SELECT 1 FROM erp.pool_item_photos AS n "
-        "WHERE lower(n.output_item_name) = lower(%s) AND lower(n.color) = lower(o.color))",
-        (old, new),
-    )
+    if other_name:
+        cur.execute(
+            "DELETE FROM erp.pool_item_photos AS o WHERE lower(o.output_item_name) = lower(%s) "
+            "AND EXISTS (SELECT 1 FROM erp.pool_item_photos AS n "
+            "WHERE lower(n.output_item_name) = lower(%s) AND lower(n.color) = lower(o.color))",
+            (old, new),
+        )
     rename_utils.rename_in_column(
         cur, "erp.pool_item_photos", "output_item_name", old, new
     )
@@ -434,15 +438,16 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
     # Left on the old name it stops applying, and a row that was only a note
     # counts as goods again. Two active processes can't share a name, so an
     # answer already under the new one is a leftover.
-    cur.execute(
-        "DELETE FROM erp.warehouse_pool_bucket_flags AS n "
-        "WHERE lower(n.output_item_name) = lower(%s) "
-        "AND EXISTS (SELECT 1 FROM erp.warehouse_pool_bucket_flags AS o "
-        "WHERE lower(o.output_item_name) = lower(%s) "
-        "AND lower(o.product_tag) = lower(n.product_tag) "
-        "AND lower(o.color) = lower(n.color))",
-        (new, old),
-    )
+    if other_name:
+        cur.execute(
+            "DELETE FROM erp.warehouse_pool_bucket_flags AS n "
+            "WHERE lower(n.output_item_name) = lower(%s) "
+            "AND EXISTS (SELECT 1 FROM erp.warehouse_pool_bucket_flags AS o "
+            "WHERE lower(o.output_item_name) = lower(%s) "
+            "AND lower(o.product_tag) = lower(n.product_tag) "
+            "AND lower(o.color) = lower(n.color))",
+            (new, old),
+        )
     rename_utils.rename_in_column(
         cur, "erp.warehouse_pool_bucket_flags", "output_item_name", old, new
     )
@@ -456,25 +461,56 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
         # a plain column rename -- rename_utils has nothing for a value
         # nested inside a JSON array. The colour groups those lots picked
         # from are named after it as well.
+        #
+        # A saved Production Sheet (custom_components) doesn't say which of
+        # its rows are goods: those are, whose name the lot consumes from the
+        # pool alone. Left on the old name, the row printed it and lost its
+        # stock and photo on the inspection -- which follows its rows.
+        # Local import: inspection_service imports this module.
+        from . import inspection_service
+
+        def names_old(comp):
+            return str(comp.get("itemName") or "").strip().lower() == old.lower()
+
         cur.execute(
-            f"SELECT id, components_consumed, color_breakdown FROM {table} WHERE deleted_at IS NULL"
+            f"SELECT id, components_consumed, custom_components, color_breakdown "
+            f"FROM {table} WHERE deleted_at IS NULL"
         )
-        for row in cur.fetchall():
-            components = row["components_consumed"] or []
-            changed = False
-            for comp in components:
-                if not isinstance(comp, dict):
-                    continue
-                if (
-                    str(comp.get("sourceType") or "").strip().upper() == "POOL"
-                    and str(comp.get("itemName") or "").strip().lower() == old.lower()
-                ):
+        lots = cur.fetchall()
+        inspections = inspection_service.SheetRenames(cur)
+        for row in lots:
+            components = [
+                c for c in row["components_consumed"] or [] if isinstance(c, dict)
+            ]
+            goods = [
+                c
+                for c in components
+                if names_old(c)
+                and str(c.get("sourceType") or "").strip().upper() == "POOL"
+            ]
+            if goods:
+                inspections.before(row)
+                if len(goods) == sum(1 for c in components if names_old(c)):
+                    goods += [
+                        c
+                        for c in row["custom_components"] or []
+                        if isinstance(c, dict) and names_old(c)
+                    ]
+                for comp in goods:
                     comp["itemName"] = new
-                    changed = True
-            if changed:
                 cur.execute(
-                    f"UPDATE {table} SET components_consumed = %s WHERE id = %s",
-                    (json.dumps(components), row["id"]),
+                    f"UPDATE {table} SET components_consumed = %s, custom_components = %s "
+                    "WHERE id = %s",
+                    (
+                        json.dumps(row["components_consumed"]),
+                        json.dumps(row["custom_components"])
+                        if row["custom_components"] is not None
+                        else None,
+                        row["id"],
+                    ),
+                )
+                inspections.after(
+                    row["id"], row["custom_components"], row["components_consumed"]
                 )
             breakdown = row["color_breakdown"] or []
             if _rename_output_in_lot_colors(breakdown, renamed_key):
@@ -1038,8 +1074,7 @@ def save_process(conn, cur, form_data):
         # completed lots would keep crediting the pool under the stale name
         # while new recipes look up the new name and see zero stock.
         output_item_name_changed = (
-            bool(old_output_item_name)
-            and old_output_item_name.lower() != output_item_name.lower()
+            bool(old_output_item_name) and old_output_item_name != output_item_name
         )
         if output_item_name_changed:
             _rename_pool_output_item_name_everywhere(

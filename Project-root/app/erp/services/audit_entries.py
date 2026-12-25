@@ -314,7 +314,8 @@ def _check_stock_statement(ctx) -> list:
     cur = ctx.cur
     cur.execute(
         "SELECT item_name, COALESCE(size, '') AS size, action, old_value, new_value, "
-        "created_at FROM erp.stock_adjustments ORDER BY created_at, id"
+        "created_at FROM erp.stock_adjustments WHERE deleted_at IS NULL "
+        "ORDER BY created_at, id"
     )
     counts: dict = {}
     merges: list = []
@@ -451,7 +452,8 @@ def _check_bill_entries(ctx) -> list:
     same factor."""
     ctx.cur.execute(
         "SELECT item_name, COALESCE(size, '') AS size, created_at "
-        "FROM erp.stock_adjustments WHERE action IN ('ADJUST', 'RESET')"
+        "FROM erp.stock_adjustments "
+        "WHERE action IN ('ADJUST', 'RESET') AND deleted_at IS NULL"
     )
     counted_on: dict = {}
     for r in ctx.cur.fetchall():
@@ -1593,40 +1595,45 @@ def _check_wastage_entries(ctx) -> list:
 _PARTY_IDS = (
     (
         "bills",
-        "SELECT 'Bill ' || h.bill_number AS ref, h.vendor AS name, m.vendor_name AS id_name, "
-        "m.deleted_at IS NOT NULL AS gone FROM erp.bill_headers h "
-        "JOIN erp.vendors m ON m.id = h.vendor_id WHERE h.deleted_at IS NULL",
+        "SELECT 'Bill ' || h.bill_number AS ref, h.vendor AS name, m.vendor_name AS id_name "
+        "FROM erp.bill_headers h "
+        "JOIN erp.vendors m ON m.id = h.vendor_id "
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
     (
         "pos",
-        "SELECT 'PO ' || h.po_number AS ref, h.vendor AS name, m.vendor_name AS id_name, "
-        "m.deleted_at IS NOT NULL AS gone FROM erp.po_headers h "
-        "JOIN erp.vendors m ON m.id = h.vendor_id WHERE h.deleted_at IS NULL",
+        "SELECT 'PO ' || h.po_number AS ref, h.vendor AS name, m.vendor_name AS id_name "
+        "FROM erp.po_headers h "
+        "JOIN erp.vendors m ON m.id = h.vendor_id "
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
     (
         "returns",
-        "SELECT 'Return ' || h.return_number AS ref, h.vendor AS name, m.vendor_name AS id_name, "
-        "m.deleted_at IS NOT NULL AS gone FROM erp.return_headers h "
-        "JOIN erp.vendors m ON m.id = h.vendor_id WHERE h.deleted_at IS NULL",
+        "SELECT 'Return ' || h.return_number AS ref, h.vendor AS name, m.vendor_name AS id_name "
+        "FROM erp.return_headers h "
+        "JOIN erp.vendors m ON m.id = h.vendor_id "
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
     (
         "contractors",
-        "SELECT h.lot_number AS ref, h.assigned_to AS name, m.contractor_name AS id_name, "
-        "m.deleted_at IS NOT NULL AS gone FROM erp.production h "
-        "JOIN erp.contractors m ON m.id = h.contractor_id WHERE h.deleted_at IS NULL",
+        "SELECT h.lot_number AS ref, h.assigned_to AS name, m.contractor_name AS id_name "
+        "FROM erp.production h "
+        "JOIN erp.contractors m ON m.id = h.contractor_id "
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
     (
         "contractors",
         "SELECT 'Payment #' || h.id AS ref, h.contractor_name AS name, "
-        "m.contractor_name AS id_name, m.deleted_at IS NOT NULL AS gone "
-        "FROM erp.contractor_payments h JOIN erp.contractors m ON m.id = h.contractor_id",
+        "m.contractor_name AS id_name "
+        "FROM erp.contractor_payments h JOIN erp.contractors m ON m.id = h.contractor_id "
+        "WHERE m.deleted_at IS NULL",
     ),
     (
         "contractors",
         "SELECT 'Dispatch ' || h.dispatch_number AS ref, h.logistics_contractor AS name, "
-        "m.contractor_name AS id_name, m.deleted_at IS NOT NULL AS gone "
+        "m.contractor_name AS id_name "
         "FROM erp.dispatch_headers h JOIN erp.contractors m ON m.id = h.contractor_id "
-        "WHERE h.deleted_at IS NULL",
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
 )
 
@@ -1653,34 +1660,28 @@ def _check_recorded_ids(ctx) -> list:
     """An entry names its party or item, and stores that record's id beside
     the name. Every ledger goes by the name, so the two must point at one
     record, or the entry sits under one record for the screens and another
-    for anything reading the id. An id left on a record merged away is
-    listed as information: no figure reads it."""
+    for anything reading the id. The id of a record no longer on file is
+    passed over: a merge moves the name on and nothing reads the id."""
     cur = ctx.cur
     conflicts = []
-    merged: dict = defaultdict(list)
 
-    def judge(area, ref, shown, id_shown, gone):
-        if _k(shown) == _k(id_shown):
-            return
-        if gone:
-            merged[area].append(ref)
-        else:
+    def judge(area, ref, shown, id_shown):
+        if _k(shown) != _k(id_shown):
             conflicts.append((area, ref, shown, id_shown))
 
     for area, sql in _PARTY_IDS:
         cur.execute(sql)
         for r in cur.fetchall():
-            judge(area, r["ref"], r["name"], r["id_name"], r["gone"])
+            judge(area, r["ref"], r["name"], r["id_name"])
     for area, lines, headers, ref in _LINE_TABLES:
         cur.execute(
             f"""
             SELECT {ref} AS ref, l.item_name, COALESCE(l.size, '') AS size,
-                   m.item_name AS id_name, COALESCE(m.size, '') AS id_size,
-                   m.deleted_at IS NOT NULL AS gone
+                   m.item_name AS id_name, COALESCE(m.size, '') AS id_size
               FROM {lines} l
               JOIN {headers} h ON h.id = l.header_id
               JOIN erp.items m ON m.id = l.item_id
-             WHERE h.deleted_at IS NULL
+             WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL
             """
         )
         for r in cur.fetchall():
@@ -1689,7 +1690,6 @@ def _check_recorded_ids(ctx) -> list:
                 r["ref"],
                 _sized(r["item_name"], r["size"]),
                 _sized(r["id_name"], r["id_size"]),
-                r["gone"],
             )
 
     out = [
@@ -1705,20 +1705,6 @@ def _check_recorded_ids(ctx) -> list:
         )
         for area, ref, shown, id_shown in conflicts
     ]
-    for area, refs in merged.items():
-        refs = sorted(set(refs))
-        out.append(
-            _finding(
-                "entry_points_at_merged_record",
-                "info",
-                area,
-                f"{len(refs)} document(s) keep the id of a record merged away",
-                f"{_listed(refs)}: the name was updated when the record was merged, its stored "
-                "id was not. Every ledger goes by the name, so no figure moved.",
-                refs=refs,
-                qty=len(refs),
-            )
-        )
     return out
 
 

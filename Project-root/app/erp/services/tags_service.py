@@ -362,11 +362,20 @@ def _rename_color_everywhere(cur, old_name: str, new_name: str) -> None:
         # component list, whose `color` is what the printed sheet groups
         # by (production.js#_resolveSheetColorKey) -- stale there means a
         # sheet printing a color the master no longer has.
+        #
+        # A lot's inspection names its rows by colour too, and follows them.
+        # Local import: inspection_service imports production_service, which
+        # imports this module.
+        from . import inspection_service
+
         cur.execute(
             f"SELECT id, color, color_breakdown, components_consumed, custom_components "
             f"FROM {table} WHERE deleted_at IS NULL"
         )
-        for row in cur.fetchall():
+        lots = cur.fetchall()
+        inspections = inspection_service.SheetRenames(cur)
+        for row in lots:
+            inspections.before(row)
             new_color = row["color"]
             color_changed = False
             if new_color:
@@ -417,6 +426,7 @@ def _rename_color_everywhere(cur, old_name: str, new_name: str) -> None:
                         row["id"],
                     ),
                 )
+                inspections.after(row["id"], custom, consumed)
 
     # A receipt line names the lot colour it was received against
     # (migration 055), spelled as the lot's colour_breakdown spells it, and

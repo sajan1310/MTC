@@ -815,7 +815,11 @@ def backfill_production_consumed_item_refs(
     Process Components' ITEM-vs-POOL distinction. custom_components (the
     Production Sheet print customization list) has no sourceType marker at
     all -- every entry there is renamed unconditionally, matching source.
+
+    A lot's inspection follows its rows (inspection_service.SheetRenames).
     """
+    # Local import: inspection_service imports this module.
+    from . import inspection_service
 
     def _repoint(components, match_source_type: bool):
         if not components:
@@ -842,7 +846,9 @@ def backfill_production_consumed_item_refs(
         "SELECT id, components_consumed, custom_components FROM erp.production WHERE deleted_at IS NULL"
     )
     rows = cur.fetchall()
+    inspections = inspection_service.SheetRenames(cur)
     for row in rows:
+        inspections.before(row)
         rewritten_consumed = _repoint(
             row["components_consumed"] or [], match_source_type=True
         )
@@ -852,6 +858,9 @@ def backfill_production_consumed_item_refs(
         if rewritten_consumed is None and rewritten_custom is None:
             continue
         _write_component_json(cur, row["id"], rewritten_consumed, rewritten_custom)
+        inspections.after(
+            row["id"], row["custom_components"], row["components_consumed"]
+        )
 
 
 _PRODUCTION_SELECT_COLS = """

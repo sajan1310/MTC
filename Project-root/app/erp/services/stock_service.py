@@ -142,8 +142,9 @@ _LOT_STOCK_MOMENT_SQL = (
 # moment that decides which movements it already holds. ADJUST is a count
 # typed on the Stock page, RESET a re-import of the whole figure. A MERGE row
 # is never an anchor -- nobody counted anything -- see items_service.
-# _merge_stock_and_delete. Ties on created_at go to the higher id, the row
-# entered last.
+# _merge_stock_and_delete. Nor is one marked deleted: it counted an item that
+# has been merged into another since (migration 063). Ties on created_at go to
+# the higher id, the row entered last.
 #
 # MATERIALIZED is load-bearing. Postgres cannot estimate how many lots
 # survive the JSONB filters in _PRODUCTION_CONSUMED_SQL (it guesses one), so
@@ -157,7 +158,7 @@ _ANCHOR_CTE = """
                lower(btrim(COALESCE(size, ''))) AS size_k,
                id, created_at AS at, new_value
           FROM erp.stock_adjustments
-         WHERE action IN ('ADJUST', 'RESET')
+         WHERE action IN ('ADJUST', 'RESET') AND deleted_at IS NULL
          ORDER BY lower(btrim(item_name)), lower(btrim(COALESCE(size, ''))),
                   created_at DESC, id DESC
     )
@@ -337,7 +338,7 @@ _MOVEMENT_ROWS_SQL = f"""
         SELECT lower(btrim(item_name)), lower(btrim(COALESCE(size, ''))),
                new_value - old_value, created_at
           FROM erp.stock_adjustments
-         WHERE action = 'MERGE'{{adj_keys}}
+         WHERE action = 'MERGE' AND deleted_at IS NULL{{adj_keys}}
 """
 
 # A movement counts toward Current Stock when its item has never been
@@ -730,9 +731,9 @@ def _stock_key(name, size) -> str:
 #   erp.production / items / units   count, highest row_version (a trigger
 #                                    stamps every insert and update from one
 #                                    sequence), highest id
-#   erp.stock_adjustments            count, highest id, and a hash of the
-#                                    names (an item rename carries its counts
-#                                    in place)
+#   erp.stock_adjustments            live count, highest id, and a hash of
+#                                    the names (an item rename carries its
+#                                    counts in place)
 #   production_receipts / lines      live count, highest id
 #
 # Reading that signature costs ~4 ms. It is read BEFORE the map is computed,
@@ -745,7 +746,7 @@ SELECT concat_ws(';',
   (SELECT concat_ws(',', count(*), max(row_version), max(id)) FROM erp.production),
   (SELECT concat_ws(',', count(*), max(row_version), max(id)) FROM erp.items),
   (SELECT concat_ws(',', count(*), max(row_version), max(id)) FROM erp.units),
-  (SELECT concat_ws(',', count(*), max(id),
+  (SELECT concat_ws(',', count(*) FILTER (WHERE deleted_at IS NULL), max(id),
           sum(hashtext(lower(COALESCE(item_name, '')) || '|'
                        || lower(COALESCE(size, '')))::bigint))
      FROM erp.stock_adjustments),
@@ -1364,7 +1365,7 @@ def check_stock_adjustment_conflicts(items, bill_date):
                   -- Counts only. A MERGE row is a movement, not a count:
                   -- nothing on a shelf was looked at, so there is no
                   -- counted figure a bill could double up on.
-                  AND action IN ('ADJUST', 'RESET')
+                  AND action IN ('ADJUST', 'RESET') AND deleted_at IS NULL
                 ORDER BY lower(item_name), lower(COALESCE(size, '')), created_at DESC
                 """,
                 (tuple(keys),),

@@ -47,7 +47,8 @@ def sync_stock_for_item(cur, action: str, payload: dict) -> None:
         old_name, old_size = payload["oldName"], payload.get("oldSize", "")
         new_name, new_size = payload["newName"], payload.get("newSize", "")
         old_id = _find_row(cur, old_name, old_size)
-        new_exists = _find_row(cur, new_name, new_size) is not None
+        # One row when only the capitals change: its own, not in the way.
+        new_exists = _find_row(cur, new_name, new_size) not in (None, old_id)
 
         if old_id is None:
             if not new_exists:
