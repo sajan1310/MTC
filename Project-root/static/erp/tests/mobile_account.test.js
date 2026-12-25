@@ -137,6 +137,19 @@ describe('MApp.Account', () => {
       expect(sent[0].args).toEqual(['old-secret', 'new-secret', 'new-secret']);
     });
 
+    test("the server's own words are shown: they are about the other devices", async () => {
+      const message = 'Password updated. Your other phones and computers will have to sign in again.';
+      MApp.Util.mutateSimple = jest.fn(async () => ({ success: true, message }));
+      MApp.Toast.success = jest.fn();
+      MApp.Account.open();
+      fill('old-secret', 'new-secret', 'new-secret');
+
+      await MApp.Account.savePassword();
+
+      expect(MApp.Toast.success).toHaveBeenCalledWith(message);
+      expect(field('password', 'next').value).toBe('');
+    });
+
     test('a mismatch is caught before anything is sent', async () => {
       MApp.Account.open();
       fill('old-secret', 'new-secret', 'different');

@@ -263,10 +263,9 @@ def test_login_pins_the_session_to_the_current_credential(client, app, account):
         ).status_code
         == 200
     )
+    tag = credential_fingerprint(_hash_of(account["user_id"]))
     with client.session_transaction() as sess:
-        assert sess.get("cred_fp") == credential_fingerprint(
-            _hash_of(account["user_id"])
-        )
+        assert sess.get("_user_id") == f"{account['user_id']}.{tag}"
 
 
 # ── The fingerprint itself ───────────────────────────────────────────────

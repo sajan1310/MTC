@@ -22578,10 +22578,13 @@ MApp.Account = {
     const btn = document.getElementById('account-password-save-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Changing…'; }
     const res = await MApp.Util.mutateSimple(
-      'changeMyPassword', [values.current, values.next, values.confirm], 'Password changed.'
+      'changeMyPassword', [values.current, values.next, values.confirm]
     );
     if (btn) { btn.disabled = false; btn.textContent = 'Change Password'; }
     if (!res.success) return;
+    // The server's own words: they say whether the person's other devices
+    // have to sign in again.
+    MApp.Toast.success(res.message || 'Password changed.');
 
     // Never leave a typed password sitting in the DOM after it has been
     // accepted -- the sheet stays open for the profile form above it.

@@ -1,0 +1,21 @@
+-- Adds users.password_changed_at: when an account's password was last
+-- replaced by another one. Written by change_my_password
+-- (app/erp/services/profile_service.py) and by the emailed reset link
+-- (api_reset_password in app/auth/routes.py), read by sign_in_is_current()
+-- (app/models/user.py).
+--
+-- A sign-in carries a tag of the password it was made with, and stops
+-- counting once that password is changed. Two kinds carry no tag: the ones
+-- made before this release, and a Google account's from before it was given a
+-- password. This column is what tells those apart from a sign-in that should
+-- have ended: they stay valid while it is NULL.
+--
+-- NULL for every account to begin with, on purpose. Nobody is signed out by
+-- the update; a password changed before it does not count, so somebody who
+-- changed theirs because of a lost phone should change it once more.
+--
+-- ADD COLUMN IF NOT EXISTS, like 025 and 035: additive, and safe to run
+-- against a table that already has it. The release before this one ignores
+-- the column.
+ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMP WITH TIME ZONE;

@@ -38,6 +38,7 @@ from flask import (
     redirect,
     render_template,
     request,
+    session,
     url_for,
     g,
 )
@@ -526,7 +527,7 @@ def _rpc_rate_limit_key() -> str:
 
     try:
         if current_user and current_user.is_authenticated:
-            return f"user:{current_user.get_id()}"
+            return f"user:{current_user.id}"
     except Exception:  # noqa: BLE001 -- outside a login context
         pass
     return f"ip:{get_remote_address()}"
@@ -1072,16 +1073,17 @@ def create_app(config_name: str | None = None) -> Flask:
 
     # User loader (keep import at module-level where possible for performance)
     import psycopg2.extras  # noqa: E402
-    from .models import User  # noqa: E402
+    from .models.user import User, account_id_of, sign_in_is_current  # noqa: E402
     from .auth.routes import DEMO_USER_ID, build_demo_user  # noqa: E402
 
     @login_manager.user_loader
-    def load_user(user_id: str):
+    def load_user(sign_in: str):
         # The demo account (api_login()'s dev/test fallback) has no row in
         # `users` -- it must be reconstructed here rather than queried, or
         # the session silently drops it on every request after login.
-        if (app.debug or app.config.get("TESTING")) and user_id == str(DEMO_USER_ID):
+        if (app.debug or app.config.get("TESTING")) and sign_in == str(DEMO_USER_ID):
             return build_demo_user()
+        user_id = account_id_of(sign_in)
         try:
             with database.get_conn(cursor_factory=psycopg2.extras.DictCursor) as (
                 conn,
@@ -1097,28 +1099,14 @@ def create_app(config_name: str | None = None) -> Flask:
                 )
                 row = cur.fetchone()
                 if row:
-                    # Credential-fingerprint check (SEC-006). A session pinned
-                    # at login to the credential it was created with dies as
-                    # soon as that credential changes -- so a password reset
-                    # invalidates sessions in OTHER browsers too, not just the
-                    # one performing the reset. Before this, a reset prompted
-                    # by a suspected compromise left the attacker's session
-                    # running until it expired on its own.
-                    #
-                    # Absence is tolerated, mismatch is not: sessions created
-                    # before this shipped, and Google sign-ins for accounts
-                    # with no password at all, carry no fingerprint and must
-                    # keep working. Only a session that HAS one and whose one
-                    # no longer matches is rejected.
-                    from flask import session as _session
-                    from .auth.routes import credential_fingerprint
-
-                    pinned = _session.get("cred_fp")
-                    if pinned is not None and pinned != credential_fingerprint(
-                        row.get("password_hash")
-                    ):
+                    # A changed password ends every sign-in made with the old
+                    # one (SEC-006), wherever it is: the session in another
+                    # browser, and the "Remember me" cookie of a phone that
+                    # was lost. Which ones those are, and why some without a
+                    # tag still count, is in sign_in_is_current().
+                    if not sign_in_is_current(sign_in, row, session.get("cred_fp")):
                         app.logger.info(
-                            "[Auth] Session for user %s dropped: credential changed",
+                            "[Auth] Sign-in for user %s dropped: password changed",
                             user_id,
                         )
                         return None

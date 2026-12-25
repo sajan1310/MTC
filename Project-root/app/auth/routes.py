@@ -32,7 +32,7 @@ from flask_limiter.util import get_remote_address
 from flask_mail import Connection as FlaskMailConnection
 
 from .. import limiter, mail
-from ..models import User
+from ..models.user import User, credential_fingerprint
 
 # The activity log (AUDIT-001). Sign-in, sign-out and password events are
 # recorded here rather than in app/erp/rpc.py because they never travel over
@@ -175,30 +175,6 @@ def self_signup_enabled() -> bool:
 
 def _reset_serializer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(current_app.config["SECRET_KEY"])
-
-
-def credential_fingerprint(password_hash: str | None) -> str:
-    """A short, non-reversible tag for the account's CURRENT credential.
-
-    This is what makes a reset token single-use (SEC-006) without adding a
-    token table. The tag is embedded in the token and re-derived at
-    verification time; changing the password changes the stored hash, which
-    changes the tag, which invalidates every token issued against the old
-    one -- including the token that was just used.
-
-    Before this, tokens were signed-and-timed only: valid for the full hour
-    regardless of use, so a link captured from a mailbox, a browser history
-    or a proxy log could be replayed repeatedly, and remained valid even
-    after the user had already reset their password with it.
-
-    The same tag is stored in the session at login, so a password change also
-    invalidates sessions elsewhere -- see load_user() in app/__init__.py.
-    Werkzeug hashes are salted, so this changes even when someone "resets" to
-    the same password.
-    """
-    import hashlib
-
-    return hashlib.sha256((password_hash or "").encode("utf-8")).hexdigest()[:16]
 
 
 def _current_fingerprint_for(email: str) -> str | None:
@@ -550,10 +526,6 @@ def api_login():
                 user_obj = User(row)
                 login_user(user_obj, remember=remember)
                 session.permanent = bool(remember)
-                # Pin this session to the credential it was created with, so a
-                # later password reset invalidates it (SEC-006). Checked on
-                # every request by load_user().
-                session["cred_fp"] = credential_fingerprint(row["password_hash"])
                 _record_auth(
                     "login",
                     activity_service.STATUS_SUCCESS,
@@ -851,7 +823,11 @@ def api_reset_password():
             # meant different things on different routes -- login refused
             # them, this one did not.
             cur.execute(
-                "UPDATE users SET password_hash = %s WHERE lower(email) = %s AND deleted_at IS NULL RETURNING user_id",
+                # password_changed_at: a reset ends every sign-in, the ones
+                # that carry no tag of the password included -- see
+                # sign_in_is_current() in app/models/user.py.
+                "UPDATE users SET password_hash = %s, password_changed_at = NOW() "
+                "WHERE lower(email) = %s AND deleted_at IS NULL RETURNING user_id",
                 (generate_password_hash(password), email),
             )
             updated = cur.fetchone()
@@ -867,10 +843,9 @@ def api_reset_password():
             {"error": "This reset link is invalid or has expired. Request a new one."}
         ), 400
 
-    # Drop the session doing the reset, and -- because the credential
-    # fingerprint stored at login no longer matches -- every other session for
-    # this account too (see load_user in app/__init__.py). A reset prompted by
-    # a suspected compromise previously left the attacker's session running.
+    # Drop the session doing the reset. Every other sign-in for this account,
+    # remembered ones included, ended with the old password: it carries that
+    # password's tag, and load_user() (app/__init__.py) no longer takes it.
     logout_user()
     session.clear()
 

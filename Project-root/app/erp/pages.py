@@ -306,7 +306,7 @@ def _photo_rate_limit() -> str:
 def _per_user_key() -> str:
     try:
         if current_user and current_user.is_authenticated:
-            return f"user:{current_user.get_id()}"
+            return f"user:{current_user.id}"
     except Exception:  # noqa: BLE001 -- outside a login context
         pass
     return f"ip:{get_remote_address()}"
