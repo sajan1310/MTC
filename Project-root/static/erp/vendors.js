@@ -26,9 +26,12 @@ App.Vendor = {
   // Mirrors App.Item.ensureLoaded/App.Process.ensureLoaded -- lets a caller
   // outside the Vendor Master tab (e.g. a Bill/Return vendor picker, the
   // Vendor Profile modal's own Ledger tab) guarantee globalVendors is
-  // populated without re-fetching if Vendor Master already loaded it.
+  // populated without re-fetching if Vendor Master already loaded it, also
+  // when there are no vendors (see App.PO._loaded).
+  _loaded: false,
+
   async ensureLoaded() {
-    if (App.State.globalVendors && App.State.globalVendors.length) return;
+    if (this._loaded || App.State.globalVendors?.length) return;
     await this.loadData();
   },
 
@@ -54,6 +57,7 @@ App.Vendor = {
         return;
       }
       App.State.globalVendors = response.data;
+      this._loaded = true;
       App.State.filteredVendors = response.data;
       App.State.vendorCurrentPage = 1;
       App.State.selectedVendors = [];

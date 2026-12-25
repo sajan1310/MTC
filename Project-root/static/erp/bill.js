@@ -27,9 +27,12 @@ App.Bill = {
   // Mirrors App.Item.ensureLoaded -- lets a caller outside the Bill Ledger
   // tab (e.g. the Vendor Profile modal's Ledger tab, PO's narration
   // suggestions) guarantee globalBills is populated without re-fetching if
-  // Bill Ledger already loaded it.
+  // Bill Ledger already loaded it, also when there are no bills
+  // (see App.PO._loaded).
+  _loaded: false,
+
   async ensureLoaded() {
-    if (App.State.globalBills && App.State.globalBills.length) return;
+    if (this._loaded || App.State.globalBills?.length) return;
     await this.loadData();
   },
 
@@ -90,6 +93,7 @@ App.Bill = {
       }
 
       App.State.globalBills = Array.isArray(res.data) ? res.data : [];
+      this._loaded = true;
       App.State.billSortBy = App.State.billSortBy || 'dateDesc';
       App.State.selectedBills = [];
       // Re-applies the search and date window the toolbar is showing, so

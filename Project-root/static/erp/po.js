@@ -23,8 +23,15 @@ App.PO = {
   // tab (e.g. the Vendor Profile modal's Ledger tab, Bill's PO-match
   // lookup, Item Master's Pending Order column) guarantee globalPOs is
   // populated without re-fetching if PO Ledger already loaded it.
+  //
+  // _loaded, because a list with nothing in it has been loaded too. Loading
+  // the POs asks for the vendors, and loading the vendors asks for the POs:
+  // judged by its length alone, an empty list had each asking the other
+  // again without end, and the page locked up. The same goes for Returns.
+  _loaded: false,
+
   async ensureLoaded() {
-    if (App.State.globalPOs && App.State.globalPOs.length) return;
+    if (this._loaded || App.State.globalPOs?.length) return;
     await this.loadData();
   },
 
@@ -44,6 +51,7 @@ App.PO = {
       }
 
       App.State.globalPOs = Array.isArray(res.data) ? res.data : [];
+      this._loaded = true;
       App.State.poSortBy = App.State.poSortBy || 'poNumberDesc';
       App.State.selectedPOs = [];
       // Re-applies the search, status tile and date window the toolbar is

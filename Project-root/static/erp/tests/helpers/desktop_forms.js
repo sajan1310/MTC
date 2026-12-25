@@ -150,6 +150,7 @@ function resetDesktop(answer) {
   App.Utils.showToast = jest.fn();
 
   FORMS.forEach(([, list]) => { App.State[list] = []; });
+  [App.PO, App.Bill, App.Return, App.Vendor].forEach(module => { module._loaded = false; });
   App.State.globalItems = [{ name: 'Rim', size: '26', baseUnit: 'Pcs', vendors: [{ vendor: 'Acme', rate: 100 }] }];
   App.State.globalVendors = [{ name: 'Acme' }];
   App.State.globalClients = [{ name: 'Rita' }];

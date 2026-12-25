@@ -41,9 +41,11 @@ App.Return = {
   // Mirrors App.Item.ensureLoaded -- lets a caller outside the Return
   // Ledger tab (e.g. the Vendor Profile modal's Ledger tab) guarantee
   // globalReturns is populated without re-fetching if Return Ledger
-  // already loaded it.
+  // already loaded it, also when there are no returns (see App.PO._loaded).
+  _loaded: false,
+
   async ensureLoaded() {
-    if (App.State.globalReturns && App.State.globalReturns.length) return;
+    if (this._loaded || App.State.globalReturns?.length) return;
     await this.loadData();
   },
 
@@ -83,6 +85,7 @@ App.Return = {
       }
 
       App.State.globalReturns = Array.isArray(res.data) ? res.data : [];
+      this._loaded = true;
       App.State.selectedReturns = [];
       // Re-applies the search, date window and order the toolbar is
       // showing, so a reload after a save never lists more than it says.
