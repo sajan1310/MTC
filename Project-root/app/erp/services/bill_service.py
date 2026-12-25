@@ -90,7 +90,9 @@ _BILLED_BY_PO_SQL = """
                lower(btrim(COALESCE(l.item_name, '')))  AS name,
                lower(btrim(COALESCE(l.size, '')))       AS size,
                lower(btrim(COALESCE(l.narration, '')))  AS nar,
-               SUM(l.base_qty)                          AS billed
+               SUM(l.base_qty)                          AS billed,
+               -- One in the fourth decimal of the unit each line is in.
+               SUM(0.0001 * l.base_qty / NULLIF(l.qty, 0)) AS rounding
         FROM erp.bill_lines l
         JOIN erp.bill_headers h ON h.id = l.header_id
         WHERE h.deleted_at IS NULL
@@ -134,7 +136,8 @@ _BILLED_BY_PO_SQL = """
                                 AND o.size = b.size),
                              b.nar)
            END                                          AS po_line_key,
-           SUM(b.billed)                                AS billed
+           SUM(b.billed)                                AS billed,
+           SUM(b.rounding)                              AS rounding
     FROM billed b
     GROUP BY 1
 """
@@ -144,6 +147,11 @@ def _aggregate_billed_base_qty_by_po(cur, exclude_header_id=None) -> dict:
     """Sums already-billed base quantity per PO LINE across the entire Bill
     Ledger, keyed by that line's _build_po_line_key. Lines with a blank or
     'DIRECT' PO number aren't fulfilling any PO, so they're excluded.
+
+    Each value is (billed, rounding): what was billed, and how far that can
+    be from what was meant. A bill split between POs is split to four
+    decimals of its own unit, and 8.3333 Dozen of an order for 100 pieces is
+    99.9996 of them -- see po_service._billed_base_by_line.
 
     A bill line is matched to a PO line on PO number + item + size +
     narration. Where that exact line does not exist, it falls back to the
@@ -169,7 +177,10 @@ def _aggregate_billed_base_qty_by_po(cur, exclude_header_id=None) -> dict:
     the very PO it is being matched to again.
     """
     cur.execute(_BILLED_BY_PO_SQL, {"exclude_header_id": exclude_header_id})
-    return {row["po_line_key"]: float(row["billed"] or 0) for row in cur.fetchall()}
+    return {
+        row["po_line_key"]: (float(row["billed"] or 0), float(row["rounding"] or 0))
+        for row in cur.fetchall()
+    }
 
 
 def _assert_po_links_are_live(cur, vendor, items, default_po_number) -> None:

@@ -161,6 +161,10 @@ def _billed_base_by_line(po: dict, billed_map: dict) -> list:
     read Completed with 1000 still to come. Identical lines now fill in
     order instead, each up to what it ordered, and the last of them takes
     whatever is left, an overage included.
+
+    A bill that comes within its own rounding of what was ordered is a bill
+    for what was ordered: 100 pieces billed as 8.3333 Dozen left 0.0004 of a
+    piece to come, and the PO Partially Received for good.
     """
     keys = [
         bill_service._build_po_line_key(
@@ -169,18 +173,24 @@ def _billed_base_by_line(po: dict, billed_map: dict) -> list:
         for item in po["items"]
     ]
     lines_left = Counter(keys)
-    given: dict = {}
+    ordered: dict = {}
+    for item, key in zip(po["items"], keys):
+        ordered[key] = ordered.get(key, 0.0) + _effective_base_qty(item)
+    available: dict = {}
+    for key, qty in ordered.items():
+        billed, rounding = billed_map.get(key, (0.0, 0.0))
+        available[key] = qty if abs(billed - qty) <= rounding else billed
+
     result = []
     for item, key in zip(po["items"], keys):
         lines_left[key] -= 1
-        available = billed_map.get(key, 0) - given.get(key, 0.0)
         take = (
-            available
+            available[key]
             if lines_left[key] == 0
-            else min(available, _effective_base_qty(item))
+            else min(available[key], _effective_base_qty(item))
         )
         take = max(take, 0.0)
-        given[key] = given.get(key, 0.0) + take
+        available[key] -= take
         result.append(take)
     return result
 
@@ -761,9 +771,8 @@ def _attached_by_item(po_number, lines, billed_map) -> dict:
             str(line["name"] or "").strip().lower(),
             str(line["size"] or "").strip().lower(),
         )
-        attached[group] = attached.get(group, 0.0) + float(
-            (billed_map or {}).get(key, 0.0)
-        )
+        billed, _rounding = billed_map.get(key, (0.0, 0.0))
+        attached[group] = attached.get(group, 0.0) + billed
     return attached
 
 
@@ -1205,11 +1214,19 @@ def suggest_po_allocations(vendor, items, bill_date=None, editing=None):
                 c["remainingBaseQty"] -= take
                 base_qty_left -= take
 
+            # The parts are saved as lines of their own, so together they are
+            # the bill's line to the last decimal: 10 Dozen over three POs of
+            # 40 pieces is 3.3333 twice and 3.3334, not 9.9999 in all.
+            unmatched_qty = round(base_qty_left * ratio, 4)
+            if allocations:
+                rest = qty - unmatched_qty - sum(a["qty"] for a in allocations[:-1])
+                allocations[-1]["qty"] = round(rest, 4)
+
             results.append(
                 {
                     "rowIndex": row_index,
                     "allocations": allocations,
-                    "unmatchedQty": round(base_qty_left * ratio, 4),
+                    "unmatchedQty": unmatched_qty,
                 }
             )
 

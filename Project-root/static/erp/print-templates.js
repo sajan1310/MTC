@@ -1469,11 +1469,13 @@ const PrintTemplates = {
         const key = parts.join('|');
         let entry = index.get(key);
         if (!entry) {
-          entry = { total: 0, byBill: new Map(), parts };
+          entry = { total: 0, rounding: 0, byBill: new Map(), parts };
           index.set(key, entry);
         }
         const qty = this._baseUnits(bItem);
         entry.total += qty;
+        // One in the fourth decimal of the unit the line is in.
+        entry.rounding += 0.0001 * qty / (Number(bItem.qty) || qty || 1);
         entry.byBill.set(billNumber, (entry.byBill.get(billNumber) || 0) + qty);
       });
     });
@@ -1499,9 +1501,10 @@ const PrintTemplates = {
       }
       const into = resolved.get(target);
       if (!into) {
-        resolved.set(target, { total: entry.total, byBill: new Map(entry.byBill), parts: entry.parts });
+        resolved.set(target, { ...entry, byBill: new Map(entry.byBill) });
       } else {
         into.total += entry.total;
+        into.rounding += entry.rounding;
         entry.byBill.forEach((q, bill) => into.byBill.set(bill, (into.byBill.get(bill) || 0) + q));
       }
     }
@@ -1539,21 +1542,28 @@ const PrintTemplates = {
   // in order, each up to what it ordered, and the last of them takes
   // whatever is left, an overage included: po_service._billed_base_by_line's
   // rule. Handing each line the whole total marked PO 1269's second
-  // RIM---BLACK line received by the bill for its first.
+  // RIM---BLACK line received by the bill for its first. And as there, a
+  // bill within its own rounding of what was ordered is a bill for it.
   billedByLine(index, po) {
     const part = v => String(v == null ? '' : v).trim().toLowerCase();
     const items = po.items || [];
-    const keys = items.map(line => [part(line.name), part(line.size), part(line.narration)].join('|'));
+    const keys = items.map(line => [part(po.poNumber), part(line.name), part(line.size), part(line.narration)].join('|'));
     const left = new Map();
-    keys.forEach(key => left.set(key, (left.get(key) || 0) + 1));
-    const given = new Map();
+    const ordered = new Map();
+    keys.forEach((key, n) => {
+      left.set(key, (left.get(key) || 0) + 1);
+      ordered.set(key, (ordered.get(key) || 0) + this._baseUnits(items[n]));
+    });
+    const available = new Map();
+    ordered.forEach((qty, key) => {
+      const billed = index.get(key) || { total: 0, rounding: 0 };
+      available.set(key, Math.abs(billed.total - qty) <= billed.rounding ? qty : billed.total);
+    });
     return items.map((line, n) => {
       const key = keys[n];
       left.set(key, left.get(key) - 1);
-      const available = this.billedQty(index, po.poNumber, line.name, line.size, line.narration) -
-        (given.get(key) || 0);
-      const take = Math.max(left.get(key) === 0 ? available : Math.min(available, this._baseUnits(line)), 0);
-      given.set(key, (given.get(key) || 0) + take);
+      const take = Math.max(left.get(key) === 0 ? available.get(key) : Math.min(available.get(key), this._baseUnits(line)), 0);
+      available.set(key, available.get(key) - take);
       return take;
     });
   },
