@@ -2035,8 +2035,6 @@ const PrintTemplates = {
   clientLedgerSections(clientName, src, deps) {
     const { esc, sameText } = this._deps(deps);
     const qty = (deps && deps.formatQty) || (v => String(v == null ? '' : v));
-    const piStatus = (deps && deps.piDisplayStatus)
-      || (o => ({ label: String((o && o.status) || '-'), badgeClass: 'bg-secondary' }));
     src = src || {};
 
     const orders = (src.orders || []).filter(o => sameText(o.clientName, clientName));
@@ -2047,7 +2045,7 @@ const PrintTemplates = {
         .map(l => `${esc(l.productName)} <span class="text-muted">x${qty(l.qty)}</span>`)
         .join('<br>');
       const totalQty = (o.lines || []).reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
-      const { label, badgeClass } = piStatus(o);
+      const { label, badgeClass } = this.orderStatus(o, src.dispatches);
       return `<tr>
           <td><span class="badge bg-dark shadow-sm">${esc(o.orderNumber)}</span></td>
           <td>${esc(o.orderDate)}</td>
@@ -2093,13 +2091,51 @@ const PrintTemplates = {
     };
   },
 
+  // An order's lines with what has left against each. Product by product: ten
+  // of another product sent under its number don't make up for ten that are
+  // still here. Two lines of one product are filled in turn.
+  orderProgress(order, dispatches) {
+    const key = v => String(v == null ? '' : v).trim().toLowerCase();
+    const left = new Map();
+    (dispatches || []).forEach(d => {
+      if (key(d.orderNumber) !== key(order.orderNumber)) return;
+      const product = key(d.productId);
+      left.set(product, (left.get(product) || 0) + (Number(d.qty) || 0));
+    });
+    return (order.lines || []).map(line => {
+      const product = key(line.productId);
+      const orderedQty = Number(line.qty) || 0;
+      const dispatchedQty = Math.min(orderedQty, left.get(product) || 0);
+      left.set(product, (left.get(product) || 0) - dispatchedQty);
+      return { line, orderedQty, dispatchedQty, pendingQty: orderedQty - dispatchedQty };
+    });
+  },
+
+  // The status an order is shown with, in both shells: its own while it is
+  // an Estimate or Cancelled, and from then on how far it has got.
+  // `dispatches` is every dispatch, not one client's.
+  orderStatus(order, dispatches) {
+    if (order.status === 'Cancelled') return { label: 'Cancelled', badgeClass: 'bg-danger' };
+    if (order.status === 'Estimate') return { label: 'Estimate', badgeClass: 'bg-secondary' };
+
+    const progress = this.orderProgress(order, dispatches);
+    if (progress.length > 0 && progress.every(p => p.pendingQty <= 0.0001)) {
+      return { label: 'Dispatched', badgeClass: 'bg-success' };
+    }
+    if (progress.some(p => p.dispatchedQty > 0)) {
+      return { label: 'Partially Dispatched', badgeClass: 'bg-info' };
+    }
+    if (progress.some(p => p.line.productionPushed)) {
+      return { label: 'In Production', badgeClass: 'bg-primary' };
+    }
+    return { label: 'Order Confirmed', badgeClass: 'bg-warning text-dark' };
+  },
+
   // One row per confirmed order line still awaiting dispatch. `clientName`
   // null means every client, which is what the global Pending Orders view
   // asks for.
   pendingOrderLines(clientName, src, deps) {
     const { sameText } = this._deps(deps);
-    const piStatus = (deps && deps.piDisplayStatus)
-      || (o => ({ label: String((o && o.status) || '-'), badgeClass: 'bg-secondary' }));
     src = src || {};
     const result = [];
 
@@ -2107,15 +2143,9 @@ const PrintTemplates = {
       if (o.status !== 'Order Confirmed') return;
       if (clientName && !sameText(o.clientName, clientName)) return;
 
-      const { label, badgeClass } = piStatus(o);
+      const { label, badgeClass } = this.orderStatus(o, src.dispatches);
 
-      (o.lines || []).forEach(line => {
-        const orderedQty = Number(line.qty) || 0;
-        const dispatchedQty = (src.dispatches || [])
-          .filter(d => d.orderNumber === o.orderNumber &&
-            String(d.productId).toLowerCase() === String(line.productId).toLowerCase())
-          .reduce((sum, d) => sum + (Number(d.qty) || 0), 0);
-        const pendingQty = orderedQty - dispatchedQty;
+      this.orderProgress(o, src.dispatches).forEach(({ line, orderedQty, dispatchedQty, pendingQty }) => {
         if (pendingQty <= 0.0001) return;
 
         result.push({

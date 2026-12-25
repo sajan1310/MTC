@@ -417,6 +417,38 @@ def _get_client_order_line_qty(cur, order_number: str, product_id: str):
     return sum(float(row["qty"] or 0) for row in rows)
 
 
+def _order_and_client(cur, order_number: str, client_name: str, saved: tuple) -> tuple:
+    """The PI / Estimate a dispatch names, as it is spelled there, and the
+    client: the order's own when none was given.
+
+    Goods sent on another client's order leave that client short: their own
+    dispatch is then refused as more than is left on it. So a number that
+    isn't there, a cancelled order and another client's are refused. A bill
+    that already holds what is sent (`saved`: its order and client) is left as
+    it is -- adding its GR number is not the time to sort that out.
+    """
+    cur.execute(
+        "SELECT order_number, client_name, status FROM erp.client_orders_headers "
+        "WHERE lower(order_number) = lower(%s) AND deleted_at IS NULL",
+        (order_number,),
+    )
+    order = cur.fetchone()
+    if [order_number.lower(), client_name.lower()] == [v.lower() for v in saved]:
+        return (order["order_number"] if order else order_number), client_name
+    instead = "Choose another from the list, or save this as a direct supply."
+    if order is None:
+        raise ValueError(f'There is no PI / Estimate "{order_number}". {instead}')
+    order_number = order["order_number"]
+    if order["status"] == "Cancelled":
+        raise ValueError(f'PI / Estimate "{order_number}" is cancelled. {instead}')
+    order_client = str(order["client_name"] or "").strip()
+    if client_name and client_name.lower() != order_client.lower():
+        raise ValueError(
+            f'PI / Estimate "{order_number}" is for {order_client}, not for {client_name}. {instead}'
+        )
+    return order_number, client_name or order_client
+
+
 def _get_dispatched_qty_for_order(
     cur, order_number: str, product_id: str, exclude_header_id=None
 ) -> float:
@@ -975,11 +1007,11 @@ def save_dispatch(conn, cur, form_data):
     # This bill's own currently-saved qty per product. Those goods have left
     # already, so both guards below only look at what an edit adds to it.
     original_qty_by_product: dict = {}
-    saved_order_number = ""
+    saved_order_number = saved_client_name = ""
     saved_rows: list = []
     if is_edit:
         cur.execute(
-            f"SELECT id, order_number, logistics_contractor, logistics_rate FROM {headers_table} "
+            f"SELECT id, order_number, client_name, logistics_contractor, logistics_rate FROM {headers_table} "
             "WHERE lower(dispatch_number) = lower(%s) AND deleted_at IS NULL "
             "FOR UPDATE",
             (old_dispatch_number,),
@@ -989,6 +1021,7 @@ def save_dispatch(conn, cur, form_data):
             raise ValueError(f'Dispatch "{old_dispatch_number}" not found.')
         header_id = header_row["id"]
         saved_order_number = str(header_row["order_number"] or "").strip()
+        saved_client_name = str(header_row["client_name"] or "").strip()
         edit_guard.refuse_if_changed(
             cur,
             headers_table,
@@ -1016,6 +1049,10 @@ def save_dispatch(conn, cur, form_data):
         cur.execute("SELECT nextval('erp.dispatch_number_seq') AS n")
         dispatch_number = f"DSP-{cur.fetchone()['n']}"
     _keep_what_was_not_sent(cur, lines, saved_rows)
+    if order_number:
+        order_number, client_name = _order_and_client(
+            cur, order_number, client_name, (saved_order_number, saved_client_name)
+        )
 
     # Guard #1: Ready-to-Dispatch availability, cumulative across this
     # bill's own lines -- two lines of the same product both draw down the

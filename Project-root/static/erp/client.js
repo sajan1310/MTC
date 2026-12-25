@@ -354,28 +354,8 @@ App.Client = {
     this.renderOrdersTable();
   },
 
-  // 5-stage computed display status: Estimate, Order Confirmed, In Production,
-  // Partially Dispatched / Dispatched, Cancelled.
   calculatePIDisplayStatus(order) {
-    if (order.status === 'Cancelled') return { label: 'Cancelled', badgeClass: 'bg-danger' };
-    if (order.status === 'Estimate') return { label: 'Estimate', badgeClass: 'bg-secondary' };
-
-    const lines = order.lines || [];
-    const totalOrdered = lines.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
-    const totalDispatched = (App.State.globalDispatch || [])
-      .filter(d => d.orderNumber === order.orderNumber)
-      .reduce((sum, d) => sum + (Number(d.qty) || 0), 0);
-
-    if (totalOrdered > 0 && totalDispatched >= totalOrdered - 0.0001) {
-      return { label: 'Dispatched', badgeClass: 'bg-success' };
-    }
-    if (totalDispatched > 0) {
-      return { label: 'Partially Dispatched', badgeClass: 'bg-info' };
-    }
-    if (lines.some(l => l.productionPushed)) {
-      return { label: 'In Production', badgeClass: 'bg-primary' };
-    }
-    return { label: 'Order Confirmed', badgeClass: 'bg-warning text-dark' };
+    return PrintTemplates.orderStatus(order, App.State.globalDispatch);
   },
 
   renderOrdersTable() {
@@ -847,8 +827,7 @@ App.Client = {
       dispatches: App.State.globalDispatch
     }, {
       ...(App.Print ? App.Print.templateDeps() : {}),
-      formatQty: v => App.Production.formatQty(v),
-      piDisplayStatus: o => this.calculatePIDisplayStatus(o)
+      formatQty: v => App.Production.formatQty(v)
     });
   },
 

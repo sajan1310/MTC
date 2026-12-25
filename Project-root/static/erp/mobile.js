@@ -9102,6 +9102,7 @@ MApp.LotRef = {
 MApp.Dispatch = {
   dispatches: [],
   clients: [],
+  orders: [],
   readyToDispatch: [],
   contractors: [],
   _todayOnly: false,
@@ -9109,7 +9110,7 @@ MApp.Dispatch = {
   // qty, one-or-more) move to `lines` -- saveDispatch already accepts
   // form_data.lines as an array server-side, mobile was just choosing to
   // always send a length-1 one.
-  selection: { clientName: '', logisticsContractor: '' },
+  selection: { clientName: '', orderNumber: '', logisticsContractor: '' },
   lines: [],
   editingDispatchNumber: null,
 
@@ -9336,7 +9337,7 @@ MApp.Dispatch = {
   async openNewDispatchSheet() {
     const stale = MApp.Util.openGuard(this);
     this.editingDispatchNumber = null;
-    this.selection = { clientName: '', logisticsContractor: '' };
+    this.selection = { clientName: '', orderNumber: '', logisticsContractor: '' };
     this.lines = [{ productId: '', productName: '', qty: '', readyQty: null }];
 
     const titleEl = document.querySelector('#sheet-new-dispatch h2');
@@ -9384,7 +9385,11 @@ MApp.Dispatch = {
 
     this.editingDispatchNumber = dispatchNumber;
     this.editingVersion = header.version;
-    this.selection = { clientName: header.clientName || '', logisticsContractor: header.logisticsContractor || '' };
+    this.selection = {
+      clientName: header.clientName || '',
+      orderNumber: header.orderNumber || '',
+      logisticsContractor: header.logisticsContractor || ''
+    };
     // There is no rate box here, so a line's rate rides along with it. Left
     // out, it was saved as 0: a corrected GR number took 51,861 to nothing.
     this.lines = groupLines.map(l => ({
@@ -9411,16 +9416,12 @@ MApp.Dispatch = {
       const setValue = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
       setValue('dispatch-date', dateToInputValue(header.dateRaw, header.dispatchDate));
       setValue('dispatch-transport', header.transport);
-      setValue('dispatch-order-number', header.orderNumber);
       setValue('dispatch-invoice-number', header.invoiceNumber);
       setValue('dispatch-private-mark', header.privateMark);
       setValue('dispatch-gr-number', header.grNumber);
       setValue('dispatch-remarks', header.remarks);
 
-      if (header.clientName) {
-        const clientField = document.getElementById('dispatch-client-field');
-        if (clientField) { clientField.textContent = MApp.Util.formatNameCase(header.clientName); clientField.classList.remove('mb-placeholder'); }
-      }
+      this._paintClientAndOrder();
       if (header.logisticsContractor) {
         const logisticsField = document.getElementById('dispatch-logistics-field');
         if (logisticsField) { logisticsField.textContent = MApp.Util.formatNameCase(header.logisticsContractor); logisticsField.classList.remove('mb-placeholder'); }
@@ -9444,10 +9445,12 @@ MApp.Dispatch = {
     // In place: this is for the form, and must not reset the list behind it.
     if (this.clients.length === 0) await this.load({ keep: true });
 
-    const [readyRes, contractorsRes] = await Promise.all([
+    const [readyRes, contractorsRes, ordersRes] = await Promise.all([
       MApp.Api.call('getReadyToDispatchData'),
-      MApp.Api.call('getContractorsData')
+      MApp.Api.call('getContractorsData'),
+      MApp.Api.call('getClientOrdersData')
     ]);
+    this.orders = (ordersRes && ordersRes.success) ? (ordersRes.data || []) : [];
     this.readyToDispatch = (readyRes && readyRes.success) ? (readyRes.data || []) : [];
     this.contractors = (contractorsRes && contractorsRes.success) ? (contractorsRes.data || []) : [];
   },
@@ -9464,6 +9467,11 @@ MApp.Dispatch = {
         <button type="button" class="mb-picker-field mb-placeholder" id="dispatch-client-field" onclick="MApp.Dispatch.pickClient()">Choose a client (optional)...</button>
       </div>
 
+      <div class="mb-field">
+        <label>PI / Estimate</label>
+        <button type="button" class="mb-picker-field mb-placeholder" id="dispatch-order-field" onclick="MApp.Dispatch.pickOrder()">Direct supply (no order)</button>
+      </div>
+
       <div class="mapp-section-label">Items</div>
       <div id="dispatch-lines">${this._linesHtml()}</div>
       <button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Dispatch.addLine()">+ Add Item</button>
@@ -9476,11 +9484,6 @@ MApp.Dispatch = {
       <div class="mb-field">
         <label>Logistics contractor (optional)</label>
         <button type="button" class="mb-picker-field mb-placeholder" id="dispatch-logistics-field" onclick="MApp.Dispatch.pickLogistics()">Choose or add...</button>
-      </div>
-
-      <div class="mb-field">
-        <label for="dispatch-order-number">PI / Estimate reference (optional)</label>
-        <input type="text" id="dispatch-order-number" placeholder="e.g. ORD-1042">
       </div>
 
       <div class="mb-field">
@@ -9508,10 +9511,66 @@ MApp.Dispatch = {
   async pickClient() {
     const items = (this.clients || []).map(c => ({ value: c.name, label: MApp.Util.formatNameCase(c.name) }));
     const picked = await MApp.Picker.open({ title: 'Choose a client', items, selectedValue: this.selection.clientName, allowCustom: true });
-    if (!picked) return;
+    if (!picked || picked.value === this.selection.clientName) return;
     this.selection.clientName = picked.value;
-    const el = document.getElementById('dispatch-client-field');
-    if (el) { el.textContent = picked.label; el.classList.remove('mb-placeholder'); }
+    // Another client's order doesn't go with this one.
+    const same = MApp.LotModel.sameText;
+    const order = this.orders.find(o => same(o.orderNumber, this.selection.orderNumber));
+    if (!order || !same(order.clientName, picked.value)) this.selection.orderNumber = '';
+    this._paintClientAndOrder();
+  },
+
+  // The orders this dispatch can be for: confirmed, of the chosen client
+  // (of anyone while none is chosen), with something still to send. The one
+  // it already names stays on the list whatever has become of it. Typed by
+  // hand, a number could be wrong, or be another client's, whose own goods
+  // were then refused as more than their order had left.
+  async pickOrder() {
+    const { clientName, orderNumber } = this.selection;
+    const same = MApp.LotModel.sameText;
+    const sent = this.dispatches.filter(d => d.dispatchNumber !== this.editingDispatchNumber);
+    const items = [];
+    this.orders.forEach(o => {
+      const pending = o.status === 'Order Confirmed' && (!clientName || same(o.clientName, clientName))
+        ? PrintTemplates.orderProgress(o, sent).filter(p => p.pendingQty > 0.0001)
+        : [];
+      if (pending.length === 0 && !same(o.orderNumber, orderNumber)) return;
+      items.push({
+        value: o.orderNumber,
+        label: o.orderNumber,
+        clientName: o.clientName,
+        sublabel: [
+          clientName ? '' : MApp.Util.formatNameCase(o.clientName),
+          ...pending.map(p => `${p.line.productName}: ${MApp.Util.formatQty(p.pendingQty)} pending`)
+        ].filter(Boolean).join(' · ')
+      });
+    });
+    let current = items.find(i => same(i.value, orderNumber));
+    if (orderNumber && !current) items.push(current = { value: orderNumber, label: orderNumber });
+    const hint = items.length > 0 ? ''
+      : `${clientName ? MApp.Util.formatNameCase(clientName) + ' has no' : 'There is no'} confirmed PI / Estimate with anything left to send.`;
+
+    const picked = await MApp.Picker.open({
+      title: 'PI / Estimate',
+      items: [{ value: '', label: 'Direct supply (no order)' }, ...items],
+      selectedValue: current ? current.value : '',
+      hint
+    });
+    if (!picked) return;
+    this.selection.orderNumber = picked.value;
+    if (picked.clientName) this.selection.clientName = picked.clientName;
+    this._paintClientAndOrder();
+  },
+
+  _paintClientAndOrder() {
+    const paint = (id, text, placeholder) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = text || placeholder;
+      el.classList.toggle('mb-placeholder', !text);
+    };
+    paint('dispatch-client-field', MApp.Util.formatNameCase(this.selection.clientName), 'Choose a client (optional)...');
+    paint('dispatch-order-field', this.selection.orderNumber, 'Direct supply (no order)');
   },
 
   // ── Line items (Phase 2) ─────────────────────────────────────────────
@@ -9601,7 +9660,7 @@ MApp.Dispatch = {
       }))),
       transport: (document.getElementById('dispatch-transport')?.value || '').trim(),
       logisticsContractor: this.selection.logisticsContractor || '',
-      orderNumber: (document.getElementById('dispatch-order-number')?.value || '').trim(),
+      orderNumber: this.selection.orderNumber || '',
       invoiceNumber: (document.getElementById('dispatch-invoice-number')?.value || '').trim(),
       privateMark: (document.getElementById('dispatch-private-mark')?.value || '').trim(),
       grNumber: (document.getElementById('dispatch-gr-number')?.value || '').trim(),
@@ -9651,7 +9710,7 @@ MApp.Dispatch = {
       const saveBtn = document.getElementById('new-dispatch-save-btn');
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Dispatch'; }
     } else {
-      this.selection = { clientName: '', logisticsContractor: '' };
+      this.selection = { clientName: '', orderNumber: '', logisticsContractor: '' };
       this.lines = [{ productId: '', productName: '', qty: '', readyQty: null }];
       document.getElementById('new-dispatch-body').innerHTML = this._formHtml();
       const saveBtn = document.getElementById('new-dispatch-save-btn');
@@ -14144,8 +14203,7 @@ MApp.Directory = {
   _populateClientLedger(record, src) {
     const s = PrintTemplates.clientLedgerSections(record.name, src, {
       ...MApp.Print.templateDeps(),
-      formatQty: v => MApp.Util.formatQty(v),
-      piDisplayStatus: o => this._piDisplayStatus(o, src.dispatches)
+      formatQty: v => MApp.Util.formatQty(v)
     });
     this._printText('print-client-name', MApp.Util.formatNameCase(record.name));
     this._printText('print-client-gstin', record.gstin || '-');
@@ -14155,31 +14213,6 @@ MApp.Directory = {
     this._printHtml('print-client-orders-body', s.ordersHtml);
     this._printHtml('print-client-pending-body', s.pendingHtml);
     this._printHtml('print-client-dispatch-body', s.dispatchHtml);
-  },
-
-  // Desktop's client.js#calculatePIDisplayStatus -- the badge each order
-  // carries on the ledger. `dispatches` is every dispatch, not just this
-  // client's: an order's progress is counted against its own number.
-  _piDisplayStatus(order, dispatches) {
-    if (order.status === 'Cancelled') return { label: 'Cancelled', badgeClass: 'bg-danger' };
-    if (order.status === 'Estimate') return { label: 'Estimate', badgeClass: 'bg-secondary' };
-
-    const lines = order.lines || [];
-    const totalOrdered = lines.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
-    const totalDispatched = (dispatches || [])
-      .filter(d => d.orderNumber === order.orderNumber)
-      .reduce((sum, d) => sum + (Number(d.qty) || 0), 0);
-
-    if (totalOrdered > 0 && totalDispatched >= totalOrdered - 0.0001) {
-      return { label: 'Dispatched', badgeClass: 'bg-success' };
-    }
-    if (totalDispatched > 0) {
-      return { label: 'Partially Dispatched', badgeClass: 'bg-info' };
-    }
-    if (lines.some(l => l.productionPushed)) {
-      return { label: 'In Production', badgeClass: 'bg-primary' };
-    }
-    return { label: 'Order Confirmed', badgeClass: 'bg-warning text-dark' };
   },
 
   // The MApp.Form spec for whichever directory type is showing. `type`
@@ -17647,8 +17680,8 @@ MApp.ClientOrders = {
       MApp.Api.call('getClientsData').catch(() => null),
       MApp.Api.call('getBOMProductionData').catch(() => null)
     ]);
-        if (stale()) return;
-this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
+    if (stale()) return;
+    this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
     this.products = productsRes && productsRes.success ? (productsRes.data || []) : [];
   },
 
@@ -21809,8 +21842,8 @@ MApp.PoolOpenings = {
       MApp.Api.call('getProcessData').catch(() => null),
       MApp.Api.call('getBOMProductionData').catch(() => null)
     ]);
-        if (stale()) return;
-this.processes = procRes && procRes.success ? (procRes.data || []).filter(p => p.active) : [];
+    if (stale()) return;
+    this.processes = procRes && procRes.success ? (procRes.data || []).filter(p => p.active) : [];
     this.products = bomRes && bomRes.success ? (bomRes.data || []) : [];
   },
 

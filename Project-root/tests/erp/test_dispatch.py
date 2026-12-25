@@ -22,6 +22,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 
 import database
 import pytest
@@ -673,22 +674,135 @@ def test_save_dispatch_returns_fresh_rows_for_in_place_patch(erp_app, erp_client
     assert fresh_rows[0]["transport"] == "By Road"
 
 
-def test_save_dispatch_order_number_note_when_no_client_orders(erp_app, erp_client):
+@pytest.fixture()
+def order_of_ten(erp_app, erp_client):
+    """20 of a product made, 10 of it on the owner's order. `send` dispatches
+    against it, `save_order` changes it."""
     token = _get_bom_token(erp_app, erp_client)
-    product_name, product_id = _save_bom_product(erp_client, token)
+    name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    _complete_production_lot(erp_client, process_id, product_id, 20)
+    owner, stranger = _unique_name("Owner"), _unique_name("Stranger")
+    line = {"productId": product_id, "productName": name}
 
+    def save_order(**fields):
+        order = {
+            "clientName": owner,
+            "status": "Order Confirmed",
+            "lines": [{**line, "qty": 10}],
+            **fields,
+        }
+        saved = _rpc(erp_client, "saveClientOrder", [order], mutation=True).get_json()
+        assert saved["success"] is True, saved["message"]
+        return saved["data"]["orderNumber"]
+
+    def send(qty, **fields):
+        return _save_dispatch(erp_client, [{**line, "qty": qty}], **fields).get_json()
+
+    return SimpleNamespace(
+        number=save_order(),
+        owner=owner,
+        stranger=stranger,
+        save_order=save_order,
+        send=send,
+    )
+
+
+def test_a_dispatch_against_an_order_that_is_not_there_is_refused(order_of_ten):
+    body = order_of_ten.send(3, clientName=order_of_ten.owner, orderNumber="ORD-NOPE")
+
+    assert body["success"] is False
+    assert body["message"] == (
+        'There is no PI / Estimate "ORD-NOPE". '
+        "Choose another from the list, or save this as a direct supply."
+    )
+
+
+def test_goods_never_go_out_on_another_clients_order(order_of_ten):
+    """2 sent to a stranger on it were taken, and the owner's own 10 refused:
+    "Only 8 unit(s) remain pending"."""
+    o = order_of_ten
+    body = o.send(2, clientName=o.stranger, orderNumber=o.number)
+
+    assert body["success"] is False
+    assert body["message"].startswith(
+        f'PI / Estimate "{o.number}" is for {o.owner}, not for {o.stranger}.'
+    )
+    assert o.send(10, clientName=o.owner, orderNumber=o.number)["success"] is True
+
+
+def test_a_cancelled_order_takes_no_dispatch(order_of_ten):
+    o = order_of_ten
+    o.save_order(orderNumber=o.number, status="Cancelled")
+    body = o.send(1, clientName=o.owner, orderNumber=o.number)
+
+    assert body["success"] is False
+    assert body["message"].startswith(f'PI / Estimate "{o.number}" is cancelled.')
+
+
+def test_an_estimate_takes_a_dispatch(order_of_ten):
+    number = order_of_ten.save_order(status="Estimate")
+    body = order_of_ten.send(1, clientName=order_of_ten.owner, orderNumber=number)
+    assert body["success"] is True, body["message"]
+
+
+def test_the_order_fills_in_the_client_and_its_own_spelling(order_of_ten):
+    """Both screens count what is left on an order by its exact number."""
+    o = order_of_ten
+    body = o.send(4, orderNumber=o.number.lower())
+
+    assert body["success"] is True, body["message"]
+    [row] = body["data"]["rows"]
+    assert (row["orderNumber"], row["clientName"]) == (o.number, o.owner)
+
+
+def test_a_bill_already_on_a_wrong_order_can_still_be_corrected(
+    erp_app, order_of_ten
+):
+    """Saved before this was checked: its GR number can be added, and its
+    order put right, but it can't be moved to another wrong one."""
+    o = order_of_ten
+    number = o.send(2, clientName=o.stranger)["data"]["dispatchNumber"]
+    with erp_app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute(
+            "UPDATE erp.dispatch_headers SET order_number = 'ORD-NOPE' WHERE dispatch_number = %s",
+            (number,),
+        )
+        assert cur.rowcount == 1
+    edit = {"existingDispatchNumber": number, "grNumber": "GR-7"}
+
+    kept = o.send(2, **edit, clientName=o.stranger, orderNumber="ORD-NOPE")
+    assert kept["success"] is True, kept["message"]
+    assert kept["data"]["rows"][0]["grNumber"] == "GR-7"
+    for wrong in (
+        {"clientName": o.owner, "orderNumber": "ORD-NOPE"},
+        {"clientName": o.stranger, "orderNumber": o.number},
+    ):
+        assert o.send(2, **edit, **wrong)["success"] is False
+    right = o.send(2, **edit, clientName=o.owner, orderNumber=o.number)
+    assert right["success"] is True, right["message"]
+
+
+def test_a_product_the_order_does_not_have_is_noted(
+    erp_app, erp_client, order_of_ten
+):
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
     _payload, process_id = _save_process(erp_client, isFinalStage=True)
     _complete_production_lot(erp_client, process_id, product_id, 10)
 
-    resp = _save_dispatch(
+    body = _save_dispatch(
         erp_client,
-        [{"productId": product_id, "productName": product_name, "qty": 3}],
-        orderNumber="ORD-9999",
+        [{"productId": product_id, "productName": name, "qty": 3}],
+        clientName=order_of_ten.owner,
+        orderNumber=order_of_ten.number,
+    ).get_json()
+
+    assert body["success"] is True, body["message"]
+    assert (
+        f'Note: PI / Estimate "{order_of_ten.number}" has no line for "{name}"'
+        in body["message"]
     )
-    body = resp.get_json()
-    assert body["success"] is True
-    assert "Note:" in body["message"]
-    assert "ORD-9999" in body["message"]
 
 
 def test_save_dispatch_greedily_drains_multiple_color_buckets(erp_app, erp_client):

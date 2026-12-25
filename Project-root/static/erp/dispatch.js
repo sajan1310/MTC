@@ -844,21 +844,14 @@ App.Dispatch = {
     if (!select) return;
 
     const editingDispatchNumber = document.getElementById('dispatchNumberHidden')?.value || '';
-
-    const dispatchedByKey = new Map();
-    (App.State.globalDispatch || []).forEach(d => {
-      if (editingDispatchNumber && d.dispatchNumber === editingDispatchNumber) return;
-      const key = `${d.orderNumber}|${d.productId}`;
-      dispatchedByKey.set(key, (dispatchedByKey.get(key) || 0) + (Number(d.qty) || 0));
-    });
+    const dispatches = (App.State.globalDispatch || []).filter(
+      d => !editingDispatchNumber || d.dispatchNumber !== editingDispatchNumber);
 
     let html = '<option value="">— Direct Supply (No Order) —</option>';
     (App.State.globalOrders || []).forEach(o => {
       if (o.status !== 'Order Confirmed') return;
 
-      (o.lines || []).forEach(line => {
-        const dispatched = dispatchedByKey.get(`${o.orderNumber}|${line.productId}`) || 0;
-        const pending = (Number(line.qty) || 0) - dispatched;
+      PrintTemplates.orderProgress(o, dispatches).forEach(({ line, pendingQty: pending }) => {
         const value = `${o.orderNumber}|${line.productId}`;
         if (pending <= 0.0001 && value !== currentValue) return;
 
