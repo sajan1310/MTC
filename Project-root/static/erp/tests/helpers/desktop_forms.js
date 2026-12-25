@@ -24,21 +24,28 @@ const PAGES = [
   'production', 'clients', 'dispatch'
 ];
 
-// Scripts on a page share one scope, so they are evaluated in one go. Each
-// wires its form up on DOMContentLoaded, long gone here: those handlers are
-// caught and run -- core.js's own, which starts the whole app, is not.
+// A script element, as on the page: the scripts share one scope there, and
+// jsdom runs them at once.
+function run(file) {
+  const script = document.createElement('script');
+  script.textContent = read(file);
+  document.head.appendChild(script).remove();
+}
+
+// Each module wires its form up on DOMContentLoaded, long gone here: those
+// handlers are caught and run -- core.js's own, which starts the whole app,
+// is not.
 function loadDesktop() {
   const ready = [];
+  let modules = false;
   const spy = jest.spyOn(document, 'addEventListener').mockImplementation((type, fn, opts) => {
     if (type !== 'DOMContentLoaded') EventTarget.prototype.addEventListener.call(document, type, fn, opts);
-    else if (global.modulesLoading) ready.push(fn);
+    else if (modules) ready.push(fn);
   });
   try {
-    global.modulesLoading = false;
-    eval([
-      read('api.js'), read('print-templates.js'), read('core.js'), 'global.modulesLoading = true;',
-      ...SCRIPTS.map(read), 'global.App = App; global.Api = Api;'
-    ].join('\n'));
+    ['api.js', 'print-templates.js', 'core.js'].forEach(run);
+    modules = true;
+    SCRIPTS.forEach(run);
   } finally {
     spy.mockRestore();
   }
@@ -105,9 +112,8 @@ function mountDesktop() {
   document.body.innerHTML = PAGES.map(f => fs.readFileSync(path.join(PARTIALS, `${f}.html`), 'utf8')).join('')
     + '<div id="systemToast"><div id="toastMessage"></div></div>';
   window.HTMLElement.prototype.scrollIntoView = () => {};
-  new Function('window', 'document', 'module', 'exports', read('vendor/jquery-3.6.0.min.js'))(window, document, undefined, undefined);
-  new Function('window', 'document', 'jQuery', 'module', 'exports', 'define', read('vendor/select2-4.1.0.min.js'))(
-    window, document, window.jQuery, undefined, undefined, undefined);
+  run('vendor/jquery-3.6.0.min.js');
+  run('vendor/select2-4.1.0.min.js');
   loadDesktop();
 }
 

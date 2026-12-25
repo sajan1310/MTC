@@ -81,8 +81,10 @@
   // A box shows what was typed while that is being saved. If it comes to
   // nothing, the box must not go on showing it as though it were on the
   // plan -- unless something else has been typed there since.
-  async function undoUnlessKept(saving, setValue, typed, saved) {
-    if (await saving === false) setValue(now => (now === typed ? saved : now));
+  function undoUnlessKept(saving, setValue, typed, saved) {
+    Promise.resolve(saving).then(kept => {
+      if (kept === false) setValue(now => (now === typed ? saved : now));
+    }).catch(err => console.error('[PlanningBoard]', err));
   }
 
   // Enter commits the same way blur does (and blurs afterward, so the
