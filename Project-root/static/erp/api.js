@@ -208,11 +208,23 @@ const Api = (() => {
   // before another's refresh landed just goes again with the new token. A
   // refresh the server refuses is not tried again for a while, so a page
   // that really is signed out does not ask on every call.
+  //
+  // The session may be somebody else's by now, on a phone that several people
+  // sign in on. A page does not take that one over: what was typed on it
+  // would be saved in the other person's name.
   const SESSION_TOKEN_URL = '/api/erp/csrf-token';
   const REFRESH_FAILURE_HOLD_MS = 10_000;
   let _refreshing = null;
   let _refreshFailedAt = 0;
 
+  function _pageUserId() {
+    if (typeof document === 'undefined') return null;
+    return window.MOBILE_CURRENT_USER?.id
+      || document.querySelector('meta[name="current-user-id"]')?.getAttribute('content') || null;
+  }
+
+  // Resolves { userId } of whoever is signed in, whose token is then the one
+  // in use, or null.
   async function _fetchFreshToken() {
     try {
       const res = await fetch(SESSION_TOKEN_URL, {
@@ -222,18 +234,24 @@ const Api = (() => {
         cache: 'no-store'
       });
       const type = res.headers?.get?.('content-type') || '';
-      if (!res.ok || !type.includes('json')) return false;
+      if (!res.ok || !type.includes('json')) return null;
       const body = await res.json();
-      const token = body && body.success && body.data && body.data.csrfToken;
-      const meta = token && document.querySelector('meta[name="csrf-token"]');
-      if (!meta) return false;
+      const { csrfToken: token, userId } = (body?.success && body.data) || {};
+      const pageUserId = _pageUserId();
+      if (!token || (pageUserId && String(pageUserId) !== String(userId))) return null;
+      if (typeof document === 'undefined') {
+        _csrfOverride = token;
+        return { userId };
+      }
+      const meta = document.querySelector('meta[name="csrf-token"]');
+      if (!meta) return null;
       meta.setAttribute('content', token);
       // The mobile service worker keeps its own copy for Background Sync.
       try { document.dispatchEvent(new CustomEvent('api:csrf-refreshed', { detail: { token } })); }
       catch { /* no CustomEvent: nothing is listening either */ }
-      return true;
+      return { userId };
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -242,10 +260,10 @@ const Api = (() => {
     if (typeof document === 'undefined') return Promise.resolve(false);
     if (_refreshing) return _refreshing;
     if (Date.now() - _refreshFailedAt < REFRESH_FAILURE_HOLD_MS) return Promise.resolve(false);
-    const attempt = _fetchFreshToken().then(ok => {
-      if (!ok) _refreshFailedAt = Date.now();
+    const attempt = _fetchFreshToken().then(session => {
+      if (!session) _refreshFailedAt = Date.now();
       if (_refreshing === attempt) _refreshing = null;
-      return ok;
+      return !!session;
     });
     _refreshing = attempt;
     return attempt;
@@ -548,6 +566,13 @@ const Api = (() => {
     mutateWithId(method, mutationId, ...args) {
       return _send(method, mutationId, args).then(res => { _forgetAction(mutationId); return res; });
     },
+
+    // For the offline outbox, before it sends anything: { userId } of whoever
+    // the server has signed in, whose token is then the one in use, or null
+    // for nobody, for somebody else than whose page this is, and for no
+    // connection. A token is only good in its own session, so what is sent
+    // next is saved in that person's name or not at all.
+    session: _fetchFreshToken,
 
     // Phase 6 (Background Sync) -- lets the service worker (which has no
     // meta-tag to read) use a CSRF token the page handed it via

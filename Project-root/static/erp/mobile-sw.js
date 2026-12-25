@@ -529,8 +529,15 @@ self.addEventListener('sync', event => {
   }
 });
 
+// A phone is shared: only the entries of whoever is signed in now are sent
+// (Api.session), and the others wait for their owner. Asking also gives this
+// worker a token. The one the page handed over is gone once the browser has
+// stopped the worker, which it does within a minute of the app being closed.
 async function flushOutboxInBackground() {
-  const pending = await OfflineCache.outbox.listPending();
+  if ((await OfflineCache.outbox.listPending()).length === 0) return;
+  const session = await Api.session();
+  if (!session) return;
+  const pending = await OfflineCache.outbox.listPending(session.userId);
   // Entries the server answered, either way -- see the notice below.
   let settled = 0;
   for (const entry of pending) {
@@ -538,13 +545,12 @@ async function flushOutboxInBackground() {
     try {
       res = await Api.mutateWithId(entry.method, entry.mutationId, ...entry.args);
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // Still offline -- stop here, leave the rest pending for the
-        // next sync event (the browser will retry with backoff).
+      if (err && (err.isNetworkError || err.isAuthError)) {
+        // Still offline, or signed out by now -- stop here, leave the rest
+        // pending for the next sync event or the next start of the app.
         break;
       }
-      // A real HTTP-level failure (e.g. a CSRF token that went stale
-      // while this page was closed) -- not safe to retry blindly. Marked
+      // A real HTTP-level failure -- not safe to retry blindly. Marked
       // unanswered, so that a Retry carries the same mutation id.
       await OfflineCache.outbox.markFailed(entry.id, err.message, true);
       settled += 1;

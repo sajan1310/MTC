@@ -760,6 +760,9 @@ const App = {
         const raw = localStorage.getItem(this.STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
+          // Another person's, on a computer that several people sign in on.
+          // (Without a name: from before it carried one.)
+          if ((parsed?.userId ?? App.Utils.currentUserId()) !== App.Utils.currentUserId()) return;
           if (Array.isArray(parsed?.items)) {
             this.items = parsed.items.map(item => ({
               ...item,
@@ -777,6 +780,7 @@ const App = {
     save() {
       try {
         localStorage.setItem(this.STORAGE_KEY, JSON.stringify({
+          userId: App.Utils.currentUserId(),
           items: this.items.slice(0, 50),
           unreadCount: this.unreadCount
         }));
@@ -1247,6 +1251,12 @@ const App = {
 
   // ── Shared UX primitives ─────────────────────────────────────────────
   Utils: {
+    // What a browser keeps for one person is kept under this: its storage
+    // outlives a sign-out, and the next to sign in may be somebody else.
+    currentUserId() {
+      return document.querySelector('meta[name="current-user-id"]')?.getAttribute('content') || '';
+    },
+
     // ── Announcements to assistive technology (A11Y-005, A11Y-006) ───────
     //
     // Everything on these tabs happens without a page load: data arrives,
@@ -2942,12 +2952,11 @@ const App = {
     },
 
     _dismissKey() {
-      const id = document.querySelector('meta[name="current-user-id"]')?.getAttribute('content');
       // No id (older template) falls back to a shared key rather than
       // skipping dismissal entirely -- a button that visibly does nothing
       // is worse than one that is slightly over-broad on a page that should
       // not occur anyway.
-      return `${this.DISMISS_KEY}:${id || 'unknown'}`;
+      return `${this.DISMISS_KEY}:${App.Utils.currentUserId() || 'unknown'}`;
     },
 
     // Storage can throw outright, not just come back empty (Safari private

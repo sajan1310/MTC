@@ -64,7 +64,15 @@ describe('Phase 6 outbox chaos scenarios (real api.js + offline-cache.js + mobil
 
     scenarios = [];
     callLog = [];
+    document.head.innerHTML = '<meta name="csrf-token" content="tok">';
     global.fetch = jest.fn(async (url, opts) => {
+      // Whose session it is: asked before anything is sent (shared_phone.test.js).
+      if (url === '/api/erp/csrf-token') {
+        return {
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: async () => ({ success: true, data: { csrfToken: 'tok', userId: '1' } })
+        };
+      }
       const body = JSON.parse(opts.body);
       callLog.push({ method: url.split('/').pop(), args: body.args, mutationId: opts.headers['X-Mutation-Id'] });
       const next = scenarios.shift();

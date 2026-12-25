@@ -37,7 +37,14 @@ beforeEach(() => {
   global.indexedDB = require('fake-indexeddb').indexedDB;
   calls = [];
   network = 'up';
+  document.head.innerHTML = '<meta name="csrf-token" content="tok">';
   global.fetch = jest.fn(async (url, opts) => {
+    if (url === '/api/erp/csrf-token' && network === 'up') {
+      return {
+        ok: true, status: 200, headers: { get: () => 'application/json' },
+        json: async () => ({ success: true, data: { csrfToken: 'tok', userId: '1' } })
+      };
+    }
     calls.push({ method: url.split('/').pop(), args: JSON.parse(opts.body).args });
     if (network === 'down') throw new TypeError('Failed to fetch');
     return {

@@ -153,24 +153,25 @@ MApp.Outbox = {
     let settled = 0;
 
     try {
-      const pending = await OfflineCache.outbox.listPending();
+      // Sent in the name of whoever made them, or not at all: somebody else
+      // may have signed in on this phone since.
+      const session = (await OfflineCache.outbox.listPending()).length > 0 && await Api.session();
+      const pending = session ? await OfflineCache.outbox.listPending(session.userId) : [];
       for (const entry of pending) {
         let res;
         try {
           res = await Api.mutateWithId(entry.method, entry.mutationId, ...entry.args);
         } catch (err) {
-          if (err && err.isNetworkError) {
-            // Still offline (or reconnected only briefly) -- stop here,
-            // leave this and every remaining entry pending for next time.
+          if (err && (err.isNetworkError || err.isAuthError)) {
+            // Still offline (or reconnected only briefly), or signed out
+            // since -- stop here, leave this and every remaining entry
+            // pending for next time.
             break;
           }
-          // A real HTTP-level failure (e.g. a CSRF token that expired
-          // since this was queued -- a real risk for a replay that could
-          // happen hours or days later via Background Sync, not just a
-          // quick reconnect). Not safe to retry blindly forever: mark it
-          // failed (visible in Sync Issues, retryable there with a fresh
-          // token once the page is open again) and move on to the rest
-          // of the queue, same as an ordinary {success:false} below.
+          // A real HTTP-level failure. Not safe to retry blindly forever:
+          // mark it failed (visible in Sync Issues, retryable there) and
+          // move on to the rest of the queue, same as an ordinary
+          // {success:false} below.
           // Marked unanswered: it may have been stored, so a Retry has to
           // carry the same mutation id.
           await OfflineCache.outbox.markFailed(entry.id, err.message, true);
@@ -199,6 +200,17 @@ MApp.Outbox = {
       // whenever the Wi-Fi blinked.
       if (settled > 0) this._refreshCurrentTab();
     }
+  },
+
+  // Sign Out, on the More tab. Whatever is still waiting goes out first, as
+  // far as that takes no longer than anyone would wait for it: the rest stays
+  // on the phone until this person is signed in on it again.
+  async signOut(event) {
+    const href = event.currentTarget.href;
+    event.preventDefault();
+    if (await OfflineCache.outbox.countPendingAndFailed() > 0) MApp.Toast.show('Sending what is still waiting…');
+    await Promise.race([this.flush(), new Promise(resolve => { setTimeout(resolve, 8000); })]);
+    window.location.assign(href);
   },
 
   // What the server warned about in the entries it saved, also those the
@@ -15995,7 +16007,16 @@ MApp.SyncIssues = {
 
   async load() {
     this.entries = (await OfflineCache.outbox.listAll()).filter(e => e.status !== 'saved');
+    this.others = await this._othersText();
     this.render();
+  },
+
+  // Somebody else's entries are not for this one to see, send or discard. That
+  // they are here has to be said, though: their owner may not know.
+  async _othersText() {
+    const others = await OfflineCache.outbox.listOthers();
+    return others.map(([name, count]) => `${count} ${count === 1 ? 'entry' : 'entries'} by ${name} `
+      + `${count === 1 ? 'is' : 'are'} on this phone, and will be sent when ${name} signs in on it.`).join(' ');
   },
 
   render() {
@@ -16003,11 +16024,12 @@ MApp.SyncIssues = {
     if (!listEl) return;
 
     if (this.entries.length === 0) {
-      MApp.Util.renderEmpty(listEl, { title: 'All synced', body: 'Nothing is waiting to sync.' });
+      MApp.Util.renderEmpty(listEl, { title: 'All synced', body: this.others || 'Nothing is waiting to sync.' });
       return;
     }
 
-    listEl.innerHTML = this.entries.map(entry => {
+    const others = this.others ? `<div class="mb-card-sub">${MApp.Util.escapeHtml(this.others)}</div>` : '';
+    listEl.innerHTML = others + this.entries.map(entry => {
       const label = this.METHOD_LABELS[entry.method] || entry.method;
       const isFailed = entry.status === 'failed';
       return `
@@ -16064,7 +16086,8 @@ MApp.SyncIssues = {
     const el = document.getElementById('sync-issues-summary');
     if (!el) return;
     const count = await OfflineCache.outbox.countPendingAndFailed();
-    el.textContent = count > 0 ? `${count} item(s) need attention` : 'All synced';
+    const mine = count > 0 ? `${count} item(s) need attention.` : '';
+    el.textContent = `${mine} ${await this._othersText()}`.trim() || 'All synced';
   }
 };
 
@@ -23709,6 +23732,9 @@ MApp.More = {
 // BOOT
 // ================================================================
 document.addEventListener('DOMContentLoaded', () => {
+  // Before anything reads what the phone keeps: it may be somebody else's.
+  if (window.MOBILE_CURRENT_USER?.id) OfflineCache.signedIn(window.MOBILE_CURRENT_USER);
+
   // Idempotent with the inline snippet in mobile.html's <head>, which is
   // what actually prevents the flash. This one also fixes up the
   // theme-color meta, which needs a <head> that exists.

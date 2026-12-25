@@ -424,7 +424,17 @@ def _session_token_rate_limit() -> str:
 @limiter.limit(_session_token_rate_limit, key_func=_per_user_key)
 @login_required
 def fresh_csrf_token():
-    response = jsonify({"success": True, "data": {"csrfToken": generate_csrf()}})
+    response = jsonify(
+        {
+            "success": True,
+            "data": {
+                "csrfToken": generate_csrf(),
+                # Whose session it is: a phone is shared, and neither a page
+                # nor an entry made offline may go on in another person's name.
+                "userId": str(current_user.id),
+            },
+        }
+    )
     response.headers["Cache-Control"] = "no-store"
     return response
 

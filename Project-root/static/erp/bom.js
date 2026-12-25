@@ -47,18 +47,20 @@ const DEFAULT_COST_CATEGORIES = [];
 
 App.BOM = {
   // ── Access control (password-protected BOM data) ────────────────────
-  BOM_TOKEN_KEY: 'bomAccessToken',
+  // Per person: the tab's storage outlives a sign-out, and the password one
+  // person gave opened the recipes for the next.
+  _tokenKey() { return `bomAccessToken:${App.Utils.currentUserId()}`; },
 
   getToken() {
-    return sessionStorage.getItem(this.BOM_TOKEN_KEY) || '';
+    return sessionStorage.getItem(this._tokenKey()) || '';
   },
 
   setToken(token) {
-    sessionStorage.setItem(this.BOM_TOKEN_KEY, token);
+    sessionStorage.setItem(this._tokenKey(), token);
   },
 
   clearToken() {
-    sessionStorage.removeItem(this.BOM_TOKEN_KEY);
+    sessionStorage.removeItem(this._tokenKey());
   },
 
   // Called whenever the BOM tab is opened.

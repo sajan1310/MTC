@@ -1164,7 +1164,7 @@
       </div>
       <div class="mb-card-sub mb-mt-2">Name, email and password</div>
     </button>
-    <a class="mb-card mb-card-tappable" style="border:none;display:block;text-decoration:none;color:var(--mb-enamel-red-ink);" href="{{ url_for('auth.logout') }}">
+    <a class="mb-card mb-card-tappable" style="border:none;display:block;text-decoration:none;color:var(--mb-enamel-red-ink);" href="{{ url_for('auth.logout') }}" onclick="MApp.Outbox.signOut(event)">
       <div class="mb-card-row">
         <span class="mb-card-title" style="color:inherit;">Sign Out</span>
       </div>

@@ -273,6 +273,7 @@ describe('the outbox flush', () => {
         countPendingAndFailed: jest.fn(async () => 0)
       }
     };
+    Api.session = jest.fn(async () => ({ userId: '1' }));
   };
 
   test('with nothing queued -- every start, every reconnect -- leaves the screen alone', async () => {
@@ -340,6 +341,7 @@ describe("the service worker's background sync", () => {
       }
     };
     global.Api = {
+      session: async () => ({ userId: '1' }),
       mutateWithId: jest.fn(async () => {
         const next = answers.shift();
         if (next instanceof Error) throw next;
