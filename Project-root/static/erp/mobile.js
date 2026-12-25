@@ -9668,9 +9668,9 @@ MApp.Dispatch = {
   // writes -- saveDispatch is mutation=True server-side (registry.py),
   // so this call uses Api.mutateWithId, not .call, unlike source.
   async save() {
-    const validLines = this.lines.filter(l => l.productId && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a product and quantity greater than zero.');
+    const problem = MApp.Util.linesProblem(this.lines, l => l.productName || l.productId);
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
 
@@ -9679,7 +9679,7 @@ MApp.Dispatch = {
       clientName: this.selection.clientName || '',
       // A line with no rate says so by leaving it out: the server then keeps
       // the one its product has on the bill (_keep_saved_rates).
-      lines: JSON.stringify(validLines.map(l => ({
+      lines: JSON.stringify(this.lines.filter(l => l.productId).map(l => ({
         productId: l.productId, productName: l.productName, qty: l.qty, ...(l.rate != null && { rate: l.rate })
       }))),
       transport: (document.getElementById('dispatch-transport')?.value || '').trim(),
@@ -11234,18 +11234,19 @@ MApp.PO = {
       MApp.Toast.error('Choose a vendor first.');
       return;
     }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.Util.linesProblem(this.lines);
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
+    const lines = this.lines.filter(l => l.name);
 
     const formData = {
       poDate: document.getElementById('new-po-date')?.value || MApp.Util.todayInputValue(),
       vendor: this.selection.vendor,
       contact: (document.getElementById('new-po-contact')?.value || '').trim(),
       poRemarks: (document.getElementById('new-po-remarks')?.value || '').trim(),
-      items: JSON.stringify(validLines.map(l => ({
+      items: JSON.stringify(lines.map(l => ({
         name: l.name, size: l.size || '', narration: String(l.narration || '').trim(), unit: l.unit || 'Pcs',
         qty: l.qty, price: l.price || 0
       })))
@@ -12002,11 +12003,12 @@ MApp.Bill = {
       MApp.Toast.error('Enter a bill number.');
       return;
     }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.Util.linesProblem(this.lines);
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
+    const lines = this.lines.filter(l => l.name);
 
     // Settle the PO match before serialising -- desktop's flush at submit.
     // The links may still move here; the rates do not; a rate the operator
@@ -12026,7 +12028,7 @@ MApp.Bill = {
       // expands it. A line with no allocation sends DIRECT explicitly
       // rather than relying on the server's default, so the payload says
       // what it means.
-      items: JSON.stringify(validLines.flatMap(l => {
+      items: JSON.stringify(lines.flatMap(l => {
         const base = {
           name: l.name, size: l.size || '', narration: String(l.narration || '').trim(), unit: l.unit || 'Pcs',
           price: l.price || 0, gst: l.gst != null ? l.gst : 18,
@@ -12054,7 +12056,7 @@ MApp.Bill = {
     formData.excludeFromStockKeys = '[]';
     try {
       // The RPC wants the item array itself, not formData.items' JSON string.
-      const conflictItems = validLines.map(l => ({ name: l.name, size: l.size || '' }));
+      const conflictItems = lines.map(l => ({ name: l.name, size: l.size || '' }));
       const conflictRes = await MApp.Api.call('checkStockAdjustmentConflicts', conflictItems, formData.billDate);
       if (conflictRes && conflictRes.success && conflictRes.data && conflictRes.data.length) {
         const choice = await this.showStockConflictChoice(conflictRes.data);
@@ -12504,18 +12506,19 @@ MApp.Issue = {
       MApp.Toast.error('Enter who this stock was issued to.');
       return;
     }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.Util.linesProblem(this.lines);
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
+    const lines = this.lines.filter(l => l.name);
 
     const formData = {
       date: document.getElementById('issue-form-date')?.value || MApp.Util.todayInputValue(),
       issuedTo,
       reference: (document.getElementById('issue-form-reference')?.value || '').trim(),
       remarks: (document.getElementById('issue-form-remarks')?.value || '').trim(),
-      items: JSON.stringify(validLines.map(l => ({ name: l.name, size: l.size || '', unit: l.unit || 'Pcs', qty: l.qty, rate: l.rate || 0 })))
+      items: JSON.stringify(lines.map(l => ({ name: l.name, size: l.size || '', unit: l.unit || 'Pcs', qty: l.qty, rate: l.rate || 0 })))
     };
     // The issueId itself never changes on edit -- it has no override
     // field, same as on create (see issue_service.py).
@@ -17877,8 +17880,13 @@ MApp.ClientOrders = {
     const client = this.selection.clientName;
     if (!client) { MApp.Toast.error('Choose a client.'); return; }
 
+    const problem = MApp.Util.linesProblem(this.lines, l => l.productName || l.productId);
+    if (problem) {
+      MApp.Toast.error(problem);
+      return;
+    }
     const lines = this.lines
-      .filter(l => l.productId && MApp.Util.toNumber(l.qty) > 0)
+      .filter(l => l.productId)
       .map(l => ({
         productId: l.productId,
         productName: l.productName,
@@ -17890,11 +17898,6 @@ MApp.ClientOrders = {
         // pushed once is not wrongly marked pushed. A value from here
         // would be ignored, and sending one would read as if it mattered.
       }));
-
-    if (lines.length === 0) {
-      MApp.Toast.error('Add at least one product line with a quantity.');
-      return;
-    }
 
     const payload = {
       orderNumber: this.editing ? this.editing.orderNumber : '',
