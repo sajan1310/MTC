@@ -80,6 +80,19 @@ function _isBulkSelectable(u, selfId) {
     && u.role !== 'super_admin';
 }
 
+// An Admin's or a Super Admin's account, looked at by an ordinary Admin: only
+// a Super Admin can change its role, deactivate it or let it back in, and
+// users_service.py refuses anyone else. The one exception is the server's too:
+// with no Super Admin left active, an Admin can bring one back.
+function _isAboveViewer(u) {
+  return (u.role === 'admin' || u.role === 'super_admin') && _currentUserRole() !== 'super_admin';
+}
+
+function _canChangeAccess(u) {
+  if (!_isAboveViewer(u)) return true;
+  return !u.active && !(App.State.globalUsers || []).some(x => x.role === 'super_admin' && x.active);
+}
+
 // ROLE_LABELS plus whatever custom roles are currently loaded (see
 // App.Users.loadData, which fetches getCustomRoles alongside getUsersData)
 // -- used by the per-row role <select> so a user already on a custom role
@@ -230,7 +243,7 @@ App.Users = {
     // mirrors update_user_role's server-side rule that only a super_admin
     // can touch another admin's role at all, so a plain admin never sees an
     // interactive control that would just come back as a 403-style error.
-    const roleLocked = isSuperAdmin || (u.role === 'admin' && _currentUserRole() !== 'super_admin');
+    const roleLocked = isSuperAdmin || _isAboveViewer(u);
     const roleLabels = _mergedRoleLabels();
     // "Admin" is only offered as a target when the viewer is a super_admin
     // -- mirrors update_user_role's server-side rule (only a super_admin
@@ -256,6 +269,8 @@ App.Users = {
 
     const actionBtn = isSelf
       ? '<span class="text-muted small fst-italic">This is you</span>'
+      : !_canChangeAccess(u)
+        ? '<span class="text-muted small fst-italic">Super Admin only</span>'
       : u.active
         ? `<button class="btn btn-sm btn-outline-danger btn-action" data-action="user-deactivate" data-id="${u.id}">Deactivate</button>`
         : `<button class="btn btn-sm btn-outline-success btn-action" data-action="user-reactivate" data-id="${u.id}">Reactivate</button>`;

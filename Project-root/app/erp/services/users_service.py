@@ -20,10 +20,12 @@ User.has_role()/is_admin in app/models/user.py) and is a strict superset of
 admin everywhere EXCEPT where a method says otherwise: only a super_admin
 can hand out the "admin" role itself (create_user, update_user_role), so an
 ordinary admin can't mint unlimited peer admins with nothing above them to
-revoke it -- and only a super_admin can deactivate users in BULK
+revoke it -- only a super_admin can act on the account of an admin or a
+super_admin (_ACCOUNTS_ABOVE: change its role, deactivate or reactivate it)
+-- and only a super_admin can deactivate users in BULK
 (bulk_deactivate_users).
 
-Each of those three spells that rule out as an explicit
+Each of those spells that rule out as an explicit
 `get_current_user_role() != "super_admin"` comparison in the body rather
 than declaring it on the decorator, and it has to. RpcSpec.roles CANNOT
 express "super_admin only": rpc.py tests it with User.has_role, which
@@ -59,6 +61,10 @@ ROLES = ("pending_approval", "user", "admin")
 # is for an organic self-signup awaiting review; a user an admin/super_admin
 # proactively created is already vetted by virtue of who created them).
 CREATE_ROLES = ("user", "admin")
+
+# The accounts only a Super Admin may act on. An ordinary admin who could
+# would be able to shut out every other admin, or the owner.
+_ACCOUNTS_ABOVE = ("admin", "super_admin")
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
@@ -185,10 +191,7 @@ def update_user_role(conn, cur, user_id, role):
     if row is None:
         raise ValueError("User not found or already deactivated.")
 
-    if (
-        row["role"] in ("admin", "super_admin")
-        and get_current_user_role() != "super_admin"
-    ):
+    if row["role"] in _ACCOUNTS_ABOVE and get_current_user_role() != "super_admin":
         raise ValueError("Only a Super Admin can change another Admin's role.")
 
     cur.execute(
@@ -206,12 +209,15 @@ def deactivate_user(conn, cur, user_id):
         raise ValueError("You cannot deactivate your own account.")
 
     cur.execute(
-        "SELECT user_id, name FROM users WHERE user_id = %s AND deleted_at IS NULL",
+        "SELECT user_id, name, role FROM users WHERE user_id = %s AND deleted_at IS NULL",
         (user_id,),
     )
     row = cur.fetchone()
     if row is None:
         raise ValueError("User not found or already deactivated.")
+
+    if row["role"] in _ACCOUNTS_ABOVE and get_current_user_role() != "super_admin":
+        raise ValueError("Only a Super Admin can deactivate another Admin.")
 
     # Soft delete, same convention as every other entity in this app
     # (erp.*'s deleted_at) -- the row and its history (updated_by
@@ -344,12 +350,22 @@ def bulk_deactivate_users(conn, cur, user_ids):
 def reactivate_user(conn, cur, user_id):
     user_id = int(user_id)
     cur.execute(
-        "SELECT user_id, name FROM users WHERE user_id = %s AND deleted_at IS NOT NULL",
+        "SELECT user_id, name, role FROM users WHERE user_id = %s AND deleted_at IS NOT NULL",
         (user_id,),
     )
     row = cur.fetchone()
     if row is None:
         raise ValueError("User not found or already active.")
+
+    if row["role"] in _ACCOUNTS_ABOVE and get_current_user_role() != "super_admin":
+        # Otherwise any admin could let back in an Admin whom the Super Admin
+        # has shut out. With no Super Admin left to ask, an admin may: it is
+        # the only way back in for an owner who has been deactivated.
+        cur.execute(
+            "SELECT 1 FROM users WHERE role = 'super_admin' AND deleted_at IS NULL LIMIT 1"
+        )
+        if cur.fetchone():
+            raise ValueError("Only a Super Admin can reactivate another Admin.")
 
     cur.execute(
         "UPDATE users SET deleted_at = NULL, updated_at = NOW() WHERE user_id = %s",

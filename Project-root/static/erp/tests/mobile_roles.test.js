@@ -349,3 +349,57 @@ describe('deactivating users in bulk', () => {
     expect(MApp.Admin.SELECT.verb).toBe('Deactivate');
   });
 });
+
+// Only a Super Admin can act on an Admin's or a Super Admin's account
+// (users_service.py), so an ordinary Admin isn't shown a button for it.
+describe('the buttons on each user', () => {
+  beforeEach(mount);
+  afterEach(() => { delete window.MOBILE_CURRENT_USER; });
+
+  const PEOPLE = [
+    { id: 1, name: 'me', email: 'me@x.com', role: 'admin', active: true },
+    { id: 2, name: 'asha', email: 'a@x.com', role: 'user', active: true },
+    { id: 3, name: 'bilal', email: 'b@x.com', role: 'store_keeper', active: false },
+    { id: 4, name: 'chitra', email: 'c@x.com', role: 'admin', active: true },
+    { id: 5, name: 'dev', email: 'd@x.com', role: 'super_admin', active: true },
+    { id: 6, name: 'esha', email: 'e@x.com', role: 'super_admin', active: false },
+  ];
+  const show = (role, users = PEOPLE) => {
+    window.MOBILE_CURRENT_USER = { email: 'me@x.com', role };
+    MApp.Admin.users = users;
+    MApp.Admin.searchTerm = '';
+    MApp.Admin._applyFilters();
+    const cards = [...document.querySelectorAll('#admin-users-list .mb-card')];
+    return Object.fromEntries(users.map((u, i) => {
+      const buttons = [...cards[i].querySelectorAll('[data-admin-action]')].map(b => b.dataset.adminAction);
+      return [u.id, buttons.length ? buttons : cards[i].lastElementChild.textContent.trim()];
+    }));
+  };
+
+  test('an ordinary Admin has none for an Admin or a Super Admin', () => {
+    expect(show('admin')).toEqual({
+      1: 'This is you',
+      2: ['role', 'deactivate'],
+      3: ['role', 'reactivate'],
+      4: 'Super Admin only',
+      5: 'Super Admin only',
+      6: 'Super Admin only',
+    });
+  });
+
+  test('a Super Admin has them for everybody else', () => {
+    expect(show('super_admin')).toEqual({
+      1: 'This is you',
+      2: ['role', 'deactivate'],
+      3: ['role', 'reactivate'],
+      4: ['role', 'deactivate'],
+      5: ['role', 'deactivate'],
+      6: ['role', 'reactivate'],
+    });
+  });
+
+  test('with no Super Admin left, an Admin can let one back in', () => {
+    const left = PEOPLE.filter(u => u.id !== 5);
+    expect(show('admin', left)).toMatchObject({ 4: 'Super Admin only', 6: ['reactivate'] });
+  });
+});

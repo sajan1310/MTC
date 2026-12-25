@@ -14666,6 +14666,21 @@ MApp.Admin = {
     return '';
   },
 
+  // An Admin's or a Super Admin's account, looked at by an ordinary Admin:
+  // only a Super Admin can change its role, deactivate it or let it back in,
+  // and users_service.py refuses anyone else. The one exception is the
+  // server's too: with no Super Admin left active, an Admin can bring one
+  // back.
+  isAboveViewer(user) {
+    return (user.role === 'admin' || user.role === 'super_admin')
+      && (window.MOBILE_CURRENT_USER || {}).role !== 'super_admin';
+  },
+
+  canChangeAccess(user) {
+    if (!this.isAboveViewer(user)) return true;
+    return !user.active && !this.users.some(u => u.role === 'super_admin' && u.active);
+  },
+
   render() {
     const listEl = document.getElementById('admin-users-list');
     if (!listEl) return;
@@ -14688,9 +14703,10 @@ MApp.Admin = {
     MApp.SearchBox.setCount('admin-users-search', page.shown, page.total, page.meta);
     listEl.innerHTML = page.rows.map((u, i) => {
       const isSelf = u.email.toLowerCase() === myEmail;
-      const actions = isSelf ? '<div class="mb-mt-2 mb-text-sm mb-text-steel">This is you</div>' : `
+      const note = isSelf ? 'This is you' : !this.canChangeAccess(u) ? 'Super Admin only' : '';
+      const actions = note ? `<div class="mb-mt-2 mb-text-sm mb-text-steel">${note}</div>` : `
         <div class="mb-mt-2" style="display:flex; gap:var(--mb-sp-4); flex-wrap:wrap;">
-          <button type="button" class="mb-btn-text" style="padding:0;min-height:auto;" data-admin-action="role" data-admin-index="${i}">Change Role</button>
+          ${this.isAboveViewer(u) ? '' : `<button type="button" class="mb-btn-text" style="padding:0;min-height:auto;" data-admin-action="role" data-admin-index="${i}">Change Role</button>`}
           <button type="button" class="mb-btn-text" style="padding:0;min-height:auto;${u.active ? 'color:var(--mb-enamel-red-ink);' : ''}" data-admin-action="${u.active ? 'deactivate' : 'reactivate'}" data-admin-index="${i}">${u.active ? 'Deactivate' : 'Reactivate'}</button>
         </div>`;
       return `
