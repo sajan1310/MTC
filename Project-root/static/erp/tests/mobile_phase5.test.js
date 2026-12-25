@@ -43,7 +43,8 @@ describe('MApp.ItemProcesses', () => {
         <h2 id="item-processes-title"></h2>
         <div id="item-processes-body"></div>
         <button id="item-processes-save-btn">Save Changes</button>
-      </div>`);
+      </div>
+      <div id="mapp-toast-stack"></div>`);
     MApp.Api.call = jest.fn(async () => ({ success: true, data: PROCESSES }));
   });
 
@@ -75,20 +76,66 @@ describe('MApp.ItemProcesses', () => {
     expect(document.getElementById('item-proc-qty-1').value).toBe('1');
   });
 
-  test('sends every process, with membership and quantity', async () => {
-    let call = null;
-    MApp.Util.mutateSimple = jest.fn(async (m, args) => { call = { m, args }; return { success: true }; });
+  // What the recipe says about one component: its own unit and a remark, both
+  // set on the desktop. This form shows the unit beside the quantity and the
+  // remark not at all.
+  const IN_DOZENS = [
+    { ...PROCESSES[0], processName: 'Lacing', qtyPerUnit: 3, unit: 'Dozen', remarks: 'stainless only' },
+    PROCESSES[1],
+    { ...PROCESSES[0], processId: 'P3', processName: 'Packing', qtyPerUnit: 5, unit: 'Gross', remarks: 'spares' },
+  ];
+  const sent = () => (MApp.Util.mutateSimple.mock.calls[0] || [null, []])[1][2];
+
+  beforeEach(() => {
+    MApp.Util.mutateSimple = jest.fn(async () => ({ success: true }));
+  });
+
+  test('a corrected quantity takes the unit and the remark back with it, and the other processes stay out of it', async () => {
+    MApp.Api.call = jest.fn(async () => ({ success: true, data: IN_DOZENS }));
     await MApp.ItemProcesses.open(ITEM);
+    document.getElementById('item-proc-qty-0').value = '4';
 
     await MApp.ItemProcesses.save();
 
-    expect(call.m).toBe('saveItemProcessMappings');
-    expect(call.args[0]).toBe('Rim 26');
-    expect(call.args[1]).toBe('26 inch');
-    expect(call.args[2]).toEqual([
-      { processId: 'P1', inRecipe: true, qtyPerUnit: 2 },
-      { processId: 'P2', inRecipe: false, qtyPerUnit: 0 },
+    expect(MApp.Util.mutateSimple.mock.calls[0][0]).toBe('saveItemProcessMappings');
+    expect(MApp.Util.mutateSimple.mock.calls[0][1].slice(0, 2)).toEqual(['Rim 26', '26 inch']);
+    expect(sent()).toEqual([
+      { processId: 'P1', inRecipe: true, qtyPerUnit: 4, unit: 'Dozen', remarks: 'stainless only' },
     ]);
+  });
+
+  test('a process switched on is sent alone, without touching the ones already in use', async () => {
+    MApp.Api.call = jest.fn(async () => ({ success: true, data: IN_DOZENS }));
+    await MApp.ItemProcesses.open(ITEM);
+    body().querySelector('[data-toggle-recipe="1"]').click();
+    document.getElementById('item-proc-qty-1').value = '2';
+
+    await MApp.ItemProcesses.save();
+
+    expect(sent()).toEqual([{ processId: 'P2', inRecipe: true, qtyPerUnit: 2, unit: '', remarks: '' }]);
+  });
+
+  test('a process switched off is sent as removed', async () => {
+    MApp.Api.call = jest.fn(async () => ({ success: true, data: IN_DOZENS }));
+    await MApp.ItemProcesses.open(ITEM);
+    body().querySelector('[data-toggle-recipe="2"]').click();
+
+    await MApp.ItemProcesses.save();
+
+    expect(sent()).toEqual([expect.objectContaining({ processId: 'P3', inRecipe: false })]);
+  });
+
+  test('saving without a change sends nothing, also after switching one off and on again', async () => {
+    MApp.Api.call = jest.fn(async () => ({ success: true, data: IN_DOZENS }));
+    await MApp.ItemProcesses.open(ITEM);
+    body().querySelector('[data-toggle-recipe="0"]').click();
+    body().querySelector('[data-toggle-recipe="0"]').click();
+
+    await MApp.ItemProcesses.save();
+
+    expect(MApp.Util.mutateSimple).not.toHaveBeenCalled();
+    expect(document.getElementById('mapp-toast-stack').textContent).toBe('No changes to save.');
+    expect(document.getElementById('sheet-item-processes').classList.contains('mb-open')).toBe(false);
   });
 
   test('a zero quantity on a member process is refused before sending', async () => {

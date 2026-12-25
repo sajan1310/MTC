@@ -20681,17 +20681,33 @@ MApp.ItemProcesses = {
     });
   },
 
+  _isChanged(p) {
+    if (!!p.inRecipe !== !!p._inRecipe) return true;
+    return !!p._inRecipe && MApp.Util.toNumber(p._qty) !== MApp.Util.toNumber(p.qtyPerUnit);
+  },
+
   async save() {
     this._readQtys();
-    const mappings = this.rows.map(p => ({
-      processId: p.processId,
-      inRecipe: !!p._inRecipe,
-      qtyPerUnit: p._inRecipe ? MApp.Util.toNumber(p._qty) : 0
-    }));
-
     const bad = this.rows.find(p => p._inRecipe && MApp.Util.toNumber(p._qty) <= 0);
     if (bad) {
       MApp.Toast.error(`Enter a quantity greater than zero for ${bad.processName}.`);
+      return;
+    }
+
+    // Only the processes changed here, so the others keep what somebody else
+    // may have made of them since. The unit and the remarks go back as they
+    // came: the form shows the one and not the other, and the quantity
+    // means nothing without its unit.
+    const mappings = this.rows.filter(p => this._isChanged(p)).map(p => ({
+      processId: p.processId,
+      inRecipe: !!p._inRecipe,
+      qtyPerUnit: p._inRecipe ? MApp.Util.toNumber(p._qty) : 0,
+      unit: p.unit || '',
+      remarks: p.remarks || ''
+    }));
+    if (!mappings.length) {
+      MApp.Toast.show('No changes to save.');
+      this.close();
       return;
     }
 

@@ -1542,8 +1542,12 @@ def save_item_process_mappings(conn, cur, item_name, size="", mappings=None):
                 "processName": proc["processName"],
                 "inRecipe": in_recipe,
                 "qtyPerUnit": qty_per_unit,
-                "unit": str(m.get("unit") or "").strip(),
-                "remarks": str(m.get("remarks") or "").strip()[:500],
+                # None = not sent, which leaves what the recipe says. A
+                # phone page from before the phone sent these still doesn't.
+                "unit": str(m["unit"] or "").strip() if "unit" in m else None,
+                "remarks": str(m["remarks"] or "").strip()[:500]
+                if "remarks" in m
+                else None,
             }
         )
 
@@ -1597,7 +1601,13 @@ def save_item_process_mappings(conn, cur, item_name, size="", mappings=None):
         existing_id = existing_row_by_master_id.get(m["masterId"])
         if m["inRecipe"] and existing_id:
             cur.execute(
-                "UPDATE erp.process_components SET qty_per_unit = %s, remarks = %s, unit = %s WHERE id = %s",
+                """
+                UPDATE erp.process_components
+                SET qty_per_unit = %s,
+                    remarks = COALESCE(%s, remarks),
+                    unit = COALESCE(%s, unit)
+                WHERE id = %s
+                """,
                 (m["qtyPerUnit"], m["remarks"], m["unit"], existing_id),
             )
             updated += 1
@@ -1614,11 +1624,11 @@ def save_item_process_mappings(conn, cur, item_name, size="", mappings=None):
                     clean_size,
                     "",
                     m["qtyPerUnit"],
-                    m["remarks"],
+                    m["remarks"] or "",
                     "ITEM",
                     _COLOR_GROUP_COMMON,
                     "",
-                    m["unit"],
+                    m["unit"] or "",
                     item_id,
                 ),
             )
