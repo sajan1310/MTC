@@ -25,6 +25,8 @@ import database
 from app.erp.registry import RPC_METHODS
 from app.erp.services import lot_reference_service, roles_service
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -47,7 +49,7 @@ def _model(client, name=None) -> str:
 def _process(client, sequence, output, process_type=""):
     payload = {
         "processName": f"Process {_token()}",
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": output,
         "sequence": sequence,
         "isFinalStage": False,

@@ -9,6 +9,8 @@ import uuid
 
 import pytest
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -163,7 +165,7 @@ def test_color_rename_updates_one_token_in_a_composite_process_component(erp_cli
 
     process_payload = {
         "processName": _unique_name("ComboProcess"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("ComboOutput"),
         "sequence": 1,
         "isFinalStage": False,
@@ -205,7 +207,7 @@ def _save_lot_with_component_color(erp_client, color_group: str):
     """
     process_payload = {
         "processName": _unique_name("RenameProcess"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("RenameOutput"),
         "sequence": 1,
         "isFinalStage": False,

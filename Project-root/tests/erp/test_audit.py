@@ -25,6 +25,7 @@ from app.erp.services import (
     warehouse_service,
 )
 
+from .lot_prefix import lot_prefix
 from .on_file import item_on_file, take_off_file
 
 
@@ -48,7 +49,7 @@ def _unique(prefix: str) -> str:
 def _process(client, **overrides):
     payload = {
         "processName": _unique("AuditProcess"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique("AuditOutput"),
         "sequence": 1,
         "isFinalStage": False,

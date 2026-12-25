@@ -19,6 +19,8 @@ import pytest
 import database
 from app.erp.services import audit_service, items_service
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -48,7 +50,7 @@ def dozen(erp_client):
 def _process(client, components=()):
     payload = {
         "processName": _unique("Painting"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique("Painted Frame"),
         "sequence": 1,
         "isFinalStage": False,

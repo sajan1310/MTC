@@ -23,6 +23,8 @@ import pytest
 import database
 from app.erp.services import roles_service
 
+from .lot_prefix import lot_prefix
+
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 PNG_URL = f"data:image/png;base64,{PNG}"
 JPEG_URL = (
@@ -46,7 +48,7 @@ def _ok(resp) -> dict:
 def _save_process(client, output_name):
     payload = {
         "processName": f"Painting {uuid.uuid4().hex[:8]}",
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": output_name,
         "sequence": 1,
         "isFinalStage": False,

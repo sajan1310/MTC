@@ -17,6 +17,8 @@ from datetime import date
 
 import database
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -42,7 +44,7 @@ def _today() -> str:
 def _process(client, colors=()):
     payload = {
         "processName": _unique("Frame Making"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique("Painted Frame"),
         "sequence": 1,
         "isFinalStage": False,

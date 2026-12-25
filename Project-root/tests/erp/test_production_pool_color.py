@@ -26,6 +26,8 @@ import uuid
 
 from app.erp.services import production_service
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -41,7 +43,7 @@ def _unique_name(prefix: str) -> str:
 def _save_process(client):
     payload = {
         "processName": _unique_name("PoolColorProcess"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("PoolColorOutput"),
         "sequence": 1,
         "isFinalStage": False,

@@ -11,6 +11,7 @@ import pytest
 
 import database
 
+from .lot_prefix import lot_prefix
 from .on_file import item_on_file, take_off_file
 
 
@@ -1334,7 +1335,7 @@ def test_get_item_identity_drift_report_finds_production_components_consumed_but
 
     process_payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Output"),
         "sequence": 1,
         "isFinalStage": False,
@@ -1546,7 +1547,7 @@ def _with_lot(client, item):
             [
                 {
                     "processName": _unique_name("Process"),
-                    "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                    "lotPrefix": lot_prefix(),
                     "outputItemName": _unique_name("Output"),
                     "sequence": 1,
                     "isFinalStage": False,
@@ -1688,7 +1689,7 @@ def test_a_lot_drawing_from_the_pool_does_not_hold_an_item_of_that_name(erp_clie
             [
                 {
                     "processName": _unique_name("Process"),
-                    "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                    "lotPrefix": lot_prefix(),
                     "outputItemName": _unique_name("Output"),
                     "sequence": 1,
                     "isFinalStage": False,

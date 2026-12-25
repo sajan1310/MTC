@@ -35,6 +35,8 @@ from flask_login.utils import encode_cookie
 from app.erp import keep_warm
 from app.erp.services import bom_service, lot_receipts, production_service
 
+from .lot_prefix import lot_prefix
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -60,7 +62,7 @@ def _unique(prefix: str) -> str:
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique("Output"),
         "sequence": 1,
         "isFinalStage": False,

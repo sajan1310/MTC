@@ -24,10 +24,12 @@ import time
 import uuid
 from types import SimpleNamespace
 
-import database
 import pytest
 
+import database
 from app.erp.services import bom_service, locks
+
+from .lot_prefix import lot_prefix
 
 
 def _rpc(client, method, args=None, mutation=False):
@@ -44,7 +46,7 @@ def _unique_name(prefix: str) -> str:
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Output"),
         "sequence": 1,
         "isFinalStage": False,

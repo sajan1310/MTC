@@ -21,6 +21,7 @@ import pytest
 
 from app.erp.services import lot_receipts
 
+from .lot_prefix import lot_prefix
 from .test_audit import _mentioning
 
 
@@ -38,7 +39,7 @@ def _unique_name(prefix: str) -> str:
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("PaintedFrame"),
         "sequence": 1,
         "isFinalStage": False,

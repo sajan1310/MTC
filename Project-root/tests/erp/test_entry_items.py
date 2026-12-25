@@ -15,6 +15,7 @@ import pytest
 
 import database
 
+from .lot_prefix import lot_prefix
 from .on_file import item_on_file, take_off_file
 
 TODAY = date.today()
@@ -161,7 +162,7 @@ def test_goods_made_here_are_pointed_to_the_pool(erp_client, entry):
             "saveProcess",
             {
                 "processName": output,
-                "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                "lotPrefix": lot_prefix(),
                 "outputItemName": output,
                 "sequence": 1,
                 "active": True,

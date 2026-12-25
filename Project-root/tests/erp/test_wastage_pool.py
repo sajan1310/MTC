@@ -20,6 +20,7 @@ import psycopg2.extras
 import database
 from app.erp.services import warehouse_service
 
+from .lot_prefix import lot_prefix
 from .on_file import item_on_file
 
 
@@ -37,7 +38,7 @@ def _unique_name(prefix: str) -> str:
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("PaintedFrame"),
         "sequence": 1,
         "isFinalStage": False,

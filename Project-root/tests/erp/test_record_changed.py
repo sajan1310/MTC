@@ -16,6 +16,7 @@ import pytest
 
 from app.erp.services import bom_service, edit_guard
 
+from .lot_prefix import lot_prefix
 from .on_file import item_on_file
 
 
@@ -230,7 +231,7 @@ class Process(Record):
     def create(self, client):
         self.form = {
             "processName": _name("Process"),
-            "lotPrefix": uuid.uuid4().hex[:6].upper(),
+            "lotPrefix": lot_prefix(),
             "outputItemName": _name("Output"),
             "sequence": 1,
             "active": True,

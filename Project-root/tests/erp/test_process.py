@@ -15,6 +15,8 @@ import uuid
 
 import database
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -27,14 +29,10 @@ def _unique_name(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-def _lot_prefix() -> str:
-    return uuid.uuid4().hex[:6].upper()
-
-
 def _base_process_payload(**overrides) -> dict:
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": _lot_prefix(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Output"),
         "sequence": 1,
         "isFinalStage": False,
@@ -124,7 +122,7 @@ def test_save_process_validates_required_fields(erp_client):
 
 
 def test_save_process_lot_prefix_uniqueness_blocks_even_inactive_process(erp_client):
-    shared_prefix = _lot_prefix()
+    shared_prefix = lot_prefix()
     _save_process(erp_client, lotPrefix=shared_prefix, active=False)
 
     resp = _rpc(
@@ -1036,7 +1034,7 @@ def test_refresh_clears_a_narration_items_master_no_longer_sets(erp_client):
 
     proc = {
         "processName": f"NarrProc-{_uuid.uuid4().hex[:8]}",
-        "lotPrefix": _uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": f"NarrOut-{_uuid.uuid4().hex[:8]}",
         "sequence": 1,
         "isFinalStage": False,

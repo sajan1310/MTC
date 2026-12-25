@@ -263,7 +263,7 @@
             <div class="col-md-4"><label class="form-label fw-bold">Return / Debit Note Number</label><input type="text" name="returnNumber" class="form-control" maxlength="50"></div>
             <div class="col-md-4"><label class="form-label fw-bold">Return Date *</label><input type="date" name="returnDate" id="returnDateInput" class="form-control" required></div>
             <div class="col-md-4"><label class="form-label">Original Bill # (optional)</label><input type="text" name="billNumber" id="returnBillNumber" class="form-control" placeholder="e.g. INV-998" maxlength="50"></div>
-            <div class="col-md-8"><label class="form-label">Ledger Remarks</label><textarea name="remarks" class="form-control" placeholder="Optional notes for this return..." maxlength="500" data-one-line rows="1"></textarea></div>
+            <div class="col-md-8"><label class="form-label" for="returnRemarks">Ledger Remarks</label><textarea name="remarks" id="returnRemarks" class="form-control" placeholder="Optional notes for this return..." maxlength="500" data-one-line rows="1"></textarea></div>
           </div>
 
           <!-- Two sources, two tables, as in Log Wastage below. A row left
@@ -343,8 +343,8 @@
               <input type="text" name="vendor" id="wastageVendor" class="form-control" list="vendorList" placeholder="Select or type vendor…" autocomplete="off" maxlength="200">
             </div>
             <div class="col-md-4">
-              <label class="form-label">Remarks <span class="text-muted fw-normal">(optional)</span></label>
-              <textarea name="remarks" class="form-control" placeholder="Optional notes for this wastage entry…" maxlength="500" data-one-line rows="1"></textarea>
+              <label class="form-label" for="wastageRemarks">Remarks <span class="text-muted fw-normal">(optional)</span></label>
+              <textarea name="remarks" id="wastageRemarks" class="form-control" placeholder="Optional notes for this wastage entry…" maxlength="500" data-one-line rows="1"></textarea>
             </div>
           </div>
 

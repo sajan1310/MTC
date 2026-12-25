@@ -6,6 +6,8 @@ import uuid
 
 import database
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -548,7 +550,7 @@ def test_item_rename_cascades_into_bill_lines(erp_client):
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Output"),
         "sequence": 1,
         "isFinalStage": False,
@@ -1339,7 +1341,7 @@ def test_deleting_a_po_says_which_bills_still_name_it(erp_client):
 def test_a_labor_bill_can_be_saved_again_after_its_process_is_renamed(erp_client):
     payload = {
         "processName": _unique_name("Labor Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Labor Output"),
         "sequence": 1,
         "isFinalStage": False,
