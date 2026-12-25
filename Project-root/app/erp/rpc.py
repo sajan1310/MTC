@@ -33,6 +33,7 @@ from .services.financials import (
 from .services.roles_service import (
     TAB_BY_SERVICE_MODULE,
     get_effective_tab_level,
+    may_save_shared,
     page_needs_read,
 )
 
@@ -121,11 +122,25 @@ def call(method: str):
     # unconditionally, so the check below can never fire for them; this
     # early role-name comparison just skips the extra DB lookup for the
     # common case). A module absent from TAB_BY_SERVICE_MODULE (Units,
-    # Company Settings, this user's own Profile, ...) is cross-cutting and
-    # always allowed, same as today.
+    # Company Settings, this user's own Profile, ...) belongs to no one page:
+    # its reads are open to every role, and its saves are asked about one by
+    # one (roles_service.SHARED_SAVES). A method that names its own roles=
+    # has been checked above.
     if current_user.role not in ("user", "admin", "super_admin"):
         tab = TAB_BY_SERVICE_MODULE.get(spec.module)
-        if tab is not None:
+        if tab is None:
+            if (
+                spec.mutation
+                and spec.roles is None
+                and not may_save_shared(current_user.role, method)
+            ):
+                return _deny(
+                    spec,
+                    f"Custom role '{current_user.role}' is not 'editor' on a tab "
+                    f"that may call {method}",
+                    f"Not authorized to call {method}.",
+                )
+        else:
             level = get_effective_tab_level(current_user.role, tab)
             if level is None:
                 # No grant on this tab. The one way through is a read that a
