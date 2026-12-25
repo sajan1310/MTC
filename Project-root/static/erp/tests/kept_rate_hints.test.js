@@ -207,3 +207,33 @@ describe('Dispatch Logistics Cost hint', () => {
     expect(hint()).toContain('₹36.00'); // 9 x 4
   });
 });
+
+describe('Dispatch line: what is available', () => {
+  beforeAll(() => {
+    loadGlobals();
+    global.App = { State: {}, Utils: {}, Production: { formatQty: global.formatQty } };
+    // eslint-disable-next-line no-eval
+    eval(read('dispatch.js'));
+  });
+
+  function hint(ready, sent, qty) {
+    document.body.innerHTML = `
+      <table><tbody id="dispatchLinesBody"><tr>
+        <td><select class="dispatch-line-product"><option value="PRD-1" selected></option></select></td>
+        <td><input class="dispatch-line-qty" value="${qty}"><small class="dispatch-line-avail"></small></td>
+      </tr></tbody></table>`;
+    global.App.State.globalReadyToDispatch = ready.map(readyQty => ({ productId: 'PRD-1', readyQty }));
+    global.App.State.dispatchEditOriginalQtyByProduct = sent ? { 'prd-1': sent } : {};
+    global.App.Dispatch.refreshDispatchLineHints();
+    return document.querySelector('.dispatch-line-avail').innerText;
+  }
+
+  test('a bill keeps what it already sent, however short its product is by now', () => {
+    expect(hint([-18], 18, 18)).toBe('Available: 18 unit(s) (this bill uses 18)');
+    expect(hint([-18], 0, 1)).toBe('Available: 0 unit(s) (this bill uses 1)');
+  });
+
+  test('the variants of a product are one stock', () => {
+    expect(hint([5, 7], 3, 4)).toBe('Available: 15 unit(s) (this bill uses 4)');
+  });
+});

@@ -77,6 +77,7 @@ from . import contractors_service
 from . import edit_guard
 from . import locks
 from . import process_service
+from . import units_service
 from . import warehouse_service
 from .current_user import get_current_user_id
 from .. import config_maps
@@ -334,6 +335,21 @@ def _ready_available_qty_for(ready_map: dict, product_id: str) -> float:
         if base in wanted:
             total += entry["producedQty"] - entry["dispatchedQty"] - entry["wastedQty"]
     return total
+
+
+def _not_enough_ready(
+    product_name: str, ready_qty: float, held_qty: float, asked_qty: float
+) -> str:
+    fmt = units_service.format_qty
+    if held_qty > 0:
+        return (
+            f'Only {fmt(ready_qty)} more unit(s) of "{product_name}" are Ready to Dispatch: '
+            f"this bill already has {fmt(held_qty)}, and now asks for {fmt(asked_qty)}."
+        )
+    return (
+        f'Only {fmt(ready_qty)} unit(s) of "{product_name}" are Ready to Dispatch '
+        f"(requested {fmt(asked_qty)} across this bill)."
+    )
 
 
 def _open_planned_qty_map(cur) -> dict:
@@ -728,21 +744,21 @@ def save_dispatch_plan_line(conn, cur, form_data):
     # contend with each other, not just within their own kind.
     locks.lock_keys(cur, locks.DISPATCH, [product_id])
 
-    # Credit back this line's own currently-saved qty (only when the
-    # product wasn't also changed by this same save) -- same convention as
-    # save_dispatch's original_qty_by_product, so re-saving/re-qty-ing a
-    # line never rejects against its own prior contribution to the pool.
-    credit_back_qty = 0.0
+    # What this line already holds (when the save leaves its product alone)
+    # stays its own, as in save_dispatch: only what it adds has to be free. A
+    # lot corrected down after the cards were planned leaves less ready than
+    # they claim, and even a remark was refused then.
+    held_qty = 0.0
     if saved and saved["productId"].strip().lower() == product_id.lower():
-        credit_back_qty = saved["qty"]
+        held_qty = saved["qty"]
 
     ready_map = _compute_ready_to_dispatch_map(cur)
     current_ready_qty = _ready_available_qty_for(ready_map, product_id)
     planned_qty = _open_planned_qty_map(cur).get(product_id.lower(), 0.0)
-    available_qty = current_ready_qty - planned_qty + credit_back_qty
+    available_qty = held_qty + max(current_ready_qty - planned_qty, 0.0)
     if qty > available_qty + 0.0001:
         raise ValueError(
-            f'Only {available_qty} unit(s) of "{product_id}" are available to plan '
+            f'Only {units_service.format_qty(available_qty)} unit(s) of "{product_id}" are available to plan '
             "(Ready to Dispatch minus what other open plan cards already claim)."
         )
 
@@ -956,15 +972,14 @@ def save_dispatch(conn, cur, form_data):
     locks.lock_keys(cur, locks.DISPATCH, (line["productId"] for line in lines))
 
     header_id = None
-    # This bill's own currently-saved qty per product -- credited back onto
-    # that product's availability below, so re-saving a bill (unchanged, or
-    # with only some lines changed) never rejects against its own prior
-    # consumption before the pool has a chance to reflect the edit.
+    # This bill's own currently-saved qty per product. Those goods have left
+    # already, so both guards below only look at what an edit adds to it.
     original_qty_by_product: dict = {}
+    saved_order_number = ""
     saved_rows: list = []
     if is_edit:
         cur.execute(
-            f"SELECT id, logistics_contractor, logistics_rate FROM {headers_table} "
+            f"SELECT id, order_number, logistics_contractor, logistics_rate FROM {headers_table} "
             "WHERE lower(dispatch_number) = lower(%s) AND deleted_at IS NULL "
             "FOR UPDATE",
             (old_dispatch_number,),
@@ -973,6 +988,7 @@ def save_dispatch(conn, cur, form_data):
         if header_row is None:
             raise ValueError(f'Dispatch "{old_dispatch_number}" not found.')
         header_id = header_row["id"]
+        saved_order_number = str(header_row["order_number"] or "").strip()
         edit_guard.refuse_if_changed(
             cur,
             headers_table,
@@ -1003,28 +1019,31 @@ def save_dispatch(conn, cur, form_data):
 
     # Guard #1: Ready-to-Dispatch availability, cumulative across this
     # bill's own lines -- two lines of the same product both draw down the
-    # same pool. Mirrors module_dispatch.js's saveDispatch Validation #1.
+    # same pool. Ready goes below zero when a lot is corrected down after its
+    # goods left. That shortage used to be charged to whichever bill was
+    # opened next: its GR number could not be added, nor its quantity lowered.
     ready_map = _compute_ready_to_dispatch_map(cur)
-    reserved_by_product: dict = {}
+    asked_by_product: dict = {}
     for line in lines:
         key = line["productId"].strip().lower()
-        current_ready_qty = _ready_available_qty_for(ready_map, line["productId"])
-        available_qty = current_ready_qty + original_qty_by_product.get(key, 0.0)
-        reserved_so_far = reserved_by_product.get(key, 0.0)
-        if reserved_so_far + line["qty"] > available_qty + 0.0001:
+        held_qty = original_qty_by_product.get(key, 0.0)
+        ready_qty = max(_ready_available_qty_for(ready_map, line["productId"]), 0.0)
+        asked_qty = asked_by_product.get(key, 0.0) + line["qty"]
+        if asked_qty > held_qty + ready_qty + 0.0001:
             raise ValueError(
-                f'Only {available_qty} unit(s) of "{line["productName"]}" are Ready to Dispatch '
-                f"(requested {reserved_so_far + line['qty']} across this bill)."
+                _not_enough_ready(line["productName"], ready_qty, held_qty, asked_qty)
             )
-        reserved_by_product[key] = reserved_so_far + line["qty"]
+        asked_by_product[key] = asked_qty
 
     # Guard #2: per-order-line remaining qty, only when an order/PI is
     # referenced. A line whose product has no matching order line at all is
     # a soft "Note:" on the response (not blocking); a line that would
     # over-fulfill what actually remains open on the order is a hard block.
-    # Mirrors Validation #2, run per line and reserved cumulatively the same
-    # way as Guard #1.
+    # Run per line and reserved cumulatively the same way as Guard #1, and
+    # like it never against what this bill already sent on this order: an
+    # order can be lowered after its goods left.
     order_line_notes: list = []
+    same_order = order_number.lower() == saved_order_number.lower()
     if order_number:
         order_reserved_by_product: dict = {}
         for line in lines:
@@ -1039,12 +1058,19 @@ def save_dispatch(conn, cur, form_data):
             already_dispatched_for_order = _get_dispatched_qty_for_order(
                 cur, order_number, line["productId"], header_id if is_edit else None
             )
-            available_for_order = order_line_qty - already_dispatched_for_order
+            available_for_order = max(
+                order_line_qty - already_dispatched_for_order, 0.0
+            )
+            held_qty = original_qty_by_product.get(key, 0.0) if same_order else 0.0
             reserved_so_far = order_reserved_by_product.get(key, 0.0)
-            if reserved_so_far + line["qty"] > available_for_order + 0.0001:
+            if (
+                reserved_so_far + line["qty"]
+                > max(available_for_order, held_qty) + 0.0001
+            ):
+                fmt = units_service.format_qty
                 raise ValueError(
-                    f'Only {available_for_order} unit(s) of "{line["productName"]}" remain pending on PI/Estimate '
-                    f'"{order_number}" (ordered {order_line_qty}, already dispatched {already_dispatched_for_order} '
+                    f'Only {fmt(available_for_order)} unit(s) of "{line["productName"]}" remain pending on PI/Estimate '
+                    f'"{order_number}" (ordered {fmt(order_line_qty)}, already dispatched {fmt(already_dispatched_for_order)} '
                     "against it). Use a different order reference, or Direct, if this dispatch is really for other stock."
                 )
             order_reserved_by_product[key] = reserved_so_far + line["qty"]

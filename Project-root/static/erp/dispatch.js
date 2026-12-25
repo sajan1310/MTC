@@ -784,9 +784,10 @@ App.Dispatch = {
   // Client-side mirror of the server's availability guard -- informational
   // only, the server is authoritative at save time (see saveDispatch's own
   // per-line cumulative check). For each row, sums qty used by OTHER rows
-  // of the same product in the currently-open form, and credits back this
-  // bill's own original qty for that product when editing (dispatchEdit
-  // OriginalQtyByProduct, populated in openEditDispatchModal).
+  // of the same product in the currently-open form. When editing, what this
+  // bill already sent (dispatchEditOriginalQtyByProduct, populated in
+  // openEditDispatchModal) stays available to it, however short the product
+  // is by now.
   refreshDispatchLineHints() {
     const rows = $$('#dispatchLinesBody tr');
     const usedByProduct = new Map();
@@ -807,9 +808,11 @@ App.Dispatch = {
       const pid = select.value;
       if (!pid) { avail.innerText = ''; return; }
       const key = pid.toLowerCase();
-      const ready = (App.State.globalReadyToDispatch || []).find(r => r.productId === pid);
-      const readyQty = ready ? ready.readyQty : 0;
-      const available = readyQty + (originalByProduct[key] || 0);
+      // Every variant of a product is one stock to dispatch from.
+      const readyQty = (App.State.globalReadyToDispatch || [])
+        .filter(r => r.productId === pid)
+        .reduce((sum, r) => sum + toNumber(r.readyQty), 0);
+      const available = Math.max(readyQty, 0) + (originalByProduct[key] || 0);
       avail.innerText = `Available: ${App.Production.formatQty(available)} unit(s) (this bill uses ${App.Production.formatQty(usedByProduct.get(key) || 0)})`;
     });
   },

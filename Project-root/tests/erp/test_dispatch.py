@@ -544,6 +544,107 @@ def test_save_dispatch_edit_adds_back_own_qty(erp_app, erp_client):
     assert edit.get_json()["success"] is True
 
 
+@pytest.fixture()
+def short_bill(erp_app, erp_client):
+    """8 of 10 sent on a bill, then the lot corrected down to 3: 5 short."""
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    lot = _complete_production_lot(erp_client, process_id, product_id, 10)
+    line = {"productId": product_id, "productName": name, "rate": 100}
+    number = _save_dispatch(erp_client, [{**line, "qty": 8}]).get_json()["data"][
+        "dispatchNumber"
+    ]
+    _complete_production_lot(
+        erp_client, process_id, product_id, 3, rowIdx=lot["data"]["row"]["rowIdx"]
+    )
+    ready = _rpc(erp_client, "getReadyToDispatchData").get_json()["data"]
+    assert [r["readyQty"] for r in ready if r["productId"] == product_id] == [-5]
+
+    def save(lines, **header):
+        return _save_dispatch(
+            erp_client,
+            [{**line, **change} for change in lines],
+            existingDispatchNumber=number,
+            **header,
+        ).get_json()
+
+    return save
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [[{"qty": 8}], [{"qty": 5}], [{"qty": 5}, {"qty": 3}]],
+    ids=["only its GR number", "a lower quantity", "the same goods on two lines"],
+)
+def test_a_bill_can_be_corrected_while_its_product_is_short(short_bill, lines):
+    """What a bill already sent is gone whatever the pool says now. Only the
+    goods an edit adds have to be there."""
+    body = short_bill(lines, grNumber="GR-77")
+
+    assert body["success"] is True, body["message"]
+    assert [r["grNumber"] for r in body["data"]["rows"]] == ["GR-77"] * len(lines)
+    assert sum(r["qty"] for r in body["data"]["rows"]) == sum(x["qty"] for x in lines)
+
+
+@pytest.mark.parametrize("lines", [[{"qty": 9}], [{"qty": 8}, {"qty": 1}]])
+def test_a_short_bill_can_not_be_made_bigger(short_bill, lines):
+    body = short_bill(lines)
+
+    assert body["success"] is False
+    assert (
+        "are Ready to Dispatch: this bill already has 8, and now asks for 9."
+        in body["message"]
+    )
+    assert body["message"].startswith("Only 0 more unit(s) of")
+
+
+def test_a_bill_can_be_corrected_after_its_order_was_lowered(erp_app, erp_client):
+    """The order's own guard follows the same rule."""
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    _complete_production_lot(erp_client, process_id, product_id, 20)
+    client = _unique_name("OrderClient")
+    order = {
+        "clientName": client,
+        "status": "Order Confirmed",
+        "lines": [{"productId": product_id, "productName": name, "qty": 10}],
+    }
+    saved = _rpc(erp_client, "saveClientOrder", [order], mutation=True).get_json()
+    assert saved["success"] is True, saved["message"]
+    order_number = saved["data"]["orderNumber"]
+    line = {"productId": product_id, "productName": name}
+    bill = {"clientName": client, "orderNumber": order_number}
+    number = _save_dispatch(erp_client, [{**line, "qty": 8}], **bill).get_json()[
+        "data"
+    ]["dispatchNumber"]
+    with erp_app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute(
+            "UPDATE erp.client_orders_lines l SET qty = 6 FROM erp.client_orders_headers h "
+            "WHERE h.id = l.header_id AND h.order_number = %s",
+            (order_number,),
+        )
+        assert cur.rowcount == 1
+
+    def edit(qty):
+        return _save_dispatch(
+            erp_client,
+            [{**line, "qty": qty}],
+            existingDispatchNumber=number,
+            grNumber="GR-9",
+            **bill,
+        ).get_json()
+
+    assert edit(9)["message"].startswith('Only 6 unit(s) of "')
+    body = edit(8)
+    assert body["success"] is True, body["message"]
+    assert edit(7)["success"] is True
+    # Lowered to what is still ordered, it is held to that again.
+    assert edit(6)["success"] is True
+    assert edit(7)["success"] is False
+
+
 def test_save_dispatch_returns_fresh_rows_for_in_place_patch(erp_app, erp_client):
     token = _get_bom_token(erp_app, erp_client)
     product_name, product_id = _save_bom_product(erp_client, token)
@@ -1556,9 +1657,46 @@ def test_a_plan_line_edit_that_names_no_product_is_still_held_to_what_is_ready(
 
     refused = _set_qty(6)
     assert refused["success"] is False
-    assert "Only 5.0 unit(s)" in refused["message"]
+    assert "Only 5 unit(s)" in refused["message"]
     assert _plan_line(erp_client, line_id)["qty"] == 4
     assert _set_qty(5)["success"] is True
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"remarks": "Call first"}, {"transport": "PB 10"}, {"qty": 5}, {"rate": 9}],
+    ids=lambda change: next(iter(change)),
+)
+def test_a_plan_line_can_be_changed_while_its_product_is_short(
+    erp_app, erp_client, change
+):
+    token = _get_bom_token(erp_app, erp_client)
+    name, product_id = _save_bom_product(erp_client, token)
+    _payload, process_id = _save_process(erp_client, isFinalStage=True)
+    lot = _complete_production_lot(erp_client, process_id, product_id, 10)
+    line_id = _save_plan_line(
+        erp_client, productId=product_id, productName=name, qty=8
+    ).get_json()["data"]["lineId"]
+    _complete_production_lot(
+        erp_client, process_id, product_id, 3, rowIdx=lot["data"]["row"]["rowIdx"]
+    )
+
+    def save(**fields):
+        return _rpc(
+            erp_client,
+            "saveDispatchPlanLine",
+            [{"lineId": line_id, **fields}],
+            mutation=True,
+        ).get_json()
+
+    refused = save(qty=9)
+    assert refused["success"] is False
+    assert refused["message"].startswith(f'Only 8 unit(s) of "{product_id}"')
+    body = save(**change)
+    assert body["success"] is True, body["message"]
+    lines = _rpc(erp_client, "getDispatchPlans").get_json()["data"]
+    line = next(row for row in lines if row["lineId"] == line_id)
+    assert {key: line[key] for key in change} == change
 
 
 def test_process_round_trips_dispatch_differentiator(erp_client):
