@@ -659,7 +659,12 @@
 // narration goes when its item or vendor does. The Warehouse Pool counts
 // pieces, and Merge Duplicates merges only the pairs that are ticked.
 // api.js, core.js and most of the tab scripts are precached.
-const CACHE_NAME = 'erp-shell-v139';
+// v140: the desktop no longer locks up while there are no POs or returns on
+// file. Vendor bill, return and Correct Stock take part quantities, and PO and
+// vendor bill save the rate the app fills in. Buttons work for a name with an
+// apostrophe or quotes in it. core.js, stock.js, bill.js and most of the tab
+// scripts are precached.
+const CACHE_NAME = 'erp-shell-v140';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

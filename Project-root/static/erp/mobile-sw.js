@@ -336,7 +336,11 @@
 // over a record someone else has changed since is refused. A save sent again
 // after a lost reply is stored once. A filled-in size goes with the item it
 // was filled in for. mobile.js, api.js and offline-cache.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v128';
+// v129: an item's "Used in Processes" sends back only what was changed, with
+// the unit and the remarks it has. The Users list shows no button for what only
+// a Super Admin may do, and changing the password says what happens to the
+// person's other devices. mobile.js carries it.
+const CACHE_NAME = 'erp-mobile-shell-v129';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so
