@@ -349,7 +349,7 @@ App.Vendor = {
           <td class="text-center text-success fw-bold">${entry.incomingQty || '-'}</td>
           <td class="text-center text-danger fw-bold">${entry.outgoingQty || '-'}</td>
           <td class="text-center fw-bold">${balanceCell(entry)}</td>
-          <td class="fw-bold text-end">${entry.value == null ? '-' : formatCurrency(entry.value)}</td>
+          <td class="fw-bold text-end">${entry.value === null ? '-' : formatCurrency(entry.value)}</td>
         </tr>`;
       });
       lBody.innerHTML = lHtml || '<tr><td colspan="9" class="text-center text-muted p-4">No transaction history found.</td></tr>';

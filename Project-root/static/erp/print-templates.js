@@ -1954,7 +1954,7 @@ const PrintTemplates = {
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.incomingQty || '-'}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.outgoingQty || '-'}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${balance}</td>
-        <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${entry.value == null ? '-' : money(entry.value)}</td>
+        <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${entry.value === null ? '-' : money(entry.value)}</td>
       </tr>`;
     });
     const ledgerRows = ledgerHtml || '<tr><td colspan="9" style="padding:10px;text-align:center;color:#999;">No transaction history found.</td></tr>';
