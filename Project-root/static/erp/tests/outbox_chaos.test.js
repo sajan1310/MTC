@@ -48,6 +48,8 @@ function loadAsGlobal(relPath, exportName) {
 }
 
 describe('Phase 6 outbox chaos scenarios (real api.js + offline-cache.js + mobile.js)', () => {
+  const stickies = () => [...document.querySelectorAll('.mb-toast-sticky .mb-toast-text')].map(el => el.textContent);
+
   let scenarios;
   let callLog;
 
@@ -216,5 +218,41 @@ describe('Phase 6 outbox chaos scenarios (real api.js + offline-cache.js + mobil
     expect(await MApp.Outbox.keep(new Error('HTTP 504'), Api.newMutationId(), 'saveReturn', [{ qty: 1 }])).toBe(false);
     expect(await MApp.Outbox.keep(Object.assign(new Error(), { isNetworkError: true }), Api.newMutationId(), 'saveReturn', [{ qty: 1 }])).toBe(true);
     expect(await OfflineCache.outbox.listAll()).toHaveLength(1);
+  });
+
+  describe('what the server warned about in an entry it saved', () => {
+    const OVER = 'Bill #7 (Acme) recorded successfully. Warning: 450 over what was ordered.';
+    const NOTE = 'Dispatch "DSP-3" recorded successfully. Note: PI / Estimate "ORD-1" has no line for "Bell".';
+
+    beforeEach(() => { document.body.innerHTML = '<div id="mapp-toast-stack"></div>'; });
+
+    test('is shown when the queue has gone out, and counts as nothing left to do', async () => {
+      for (const n of [1, 2, 3]) await OfflineCache.outbox.enqueue(Api.newMutationId(), 'saveReturn', [{ qty: n }]);
+      scenarios = [OVER, 'Return recorded successfully.', NOTE].map(message => (
+        { type: 'success', body: { success: true, data: {}, message } }));
+
+      await MApp.Outbox.flush();
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(stickies()).toEqual([`${OVER}\n${NOTE}`]);
+      expect(await OfflineCache.outbox.listAll()).toEqual([]);
+    });
+
+    test('waits for the operator when the entry went out with the app closed', async () => {
+      // What the service worker leaves behind (mobile-sw.js).
+      await OfflineCache.outbox.enqueue(Api.newMutationId(), 'saveReturn', [{ qty: 1 }]);
+      const [entry] = await OfflineCache.outbox.listAll();
+      await OfflineCache.outbox.markSaved(entry.id, OVER);
+      expect(await OfflineCache.outbox.listPending()).toEqual([]);
+      expect(await OfflineCache.outbox.countPendingAndFailed()).toBe(0);
+
+      await MApp.Outbox.flush(); // as at every start of the app
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(callLog).toEqual([]);
+      expect(stickies()).toEqual([OVER]);
+      await MApp.Outbox.showNotices();
+      expect(stickies()).toHaveLength(1); // once
+    });
   });
 });

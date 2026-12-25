@@ -151,6 +151,18 @@ describe.each(FORMS)('%s', (name, record, open, save, method, sheet, reader) => 
     expect(toasts()).toHaveLength(1);
   });
 
+  // "Bill updated." was all the phone said of a bill for 500 against 50
+  // ordered, and the server's "450 over" went unseen.
+  test('what the server says of a save is shown, and a warning stays', async () => {
+    const message = 'Saved. Warning: that is 450 over what was ordered.';
+    Api.mutateWithId = jest.fn(async () => ({ success: true, data: {}, message }));
+    await saveFrom({ ...record, version: 'version-1' });
+    expect(MApp.Sheet.isOpen(sheet)).toBe(false);
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0].querySelector('.mb-toast-text')?.textContent).toBe(message);
+    expect(toasts()[0].classList.contains('mb-toast-sticky')).toBe(true);
+  });
+
   test('a record kept on the phone since before this has none to send', async () => {
     await saveFrom(record);
     expect(sent).toHaveLength(1);
@@ -200,4 +212,26 @@ test('any other refusal is told as before, and reads nothing again', async () =>
   expect(reread).not.toHaveBeenCalled();
   expect(toasts()[0].classList.contains('mb-toast-sticky')).toBe(false);
   expect(toasts()[0].textContent).toBe('Item "Rim" not found.');
+});
+
+test('a longer message stays longer, and a warning until it is closed', () => {
+  jest.useFakeTimers();
+  try {
+    const shown = () => toasts().map(el => (el.querySelector('.mb-toast-text') || el).textContent.slice(0, 5));
+    MApp.Toast.success('Saved.');
+    MApp.Toast.success(`Note, ${'x'.repeat(94)}`);
+    MApp.Toast.success('Bill one. Warning: over.');
+    MApp.Toast.success('Bill two. Warning: over.'); // takes the first one's place
+    expect(shown()).toEqual(['Saved', 'Note,', 'Bill ']);
+    jest.advanceTimersByTime(2600);
+    expect(shown()).toEqual(['Note,', 'Bill ']);
+    jest.advanceTimersByTime(4400); // 100 letters: 7 s
+    expect(shown()).toEqual(['Bill ']);
+    jest.advanceTimersByTime(600000);
+    expect(toasts()[0].querySelector('.mb-toast-text').textContent).toBe('Bill two. Warning: over.');
+    toasts()[0].querySelector('.mb-toast-close').click();
+    expect(toasts()).toEqual([]);
+  } finally {
+    jest.useRealTimers();
+  }
 });

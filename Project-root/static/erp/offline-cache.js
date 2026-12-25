@@ -188,6 +188,25 @@ const OfflineCache = (() => {
     }
   }
 
+  // An entry the server saved leaves the queue. One it saved with a warning
+  // ("450 over what was ordered") keeps its row, with that message, until
+  // the operator has seen it (outboxTakeNotices): the replay may have run in
+  // the background with no page open to show it on.
+  async function outboxMarkSaved(id, message) {
+    if (!/\b(Warning|Note): /.test(message)) return outboxMarkDone(id);
+    return outboxChange(id, row => {
+      row.status = 'saved';
+      row.notice = message;
+    });
+  }
+
+  // The messages kept above, once: their rows go as they are handed over.
+  async function outboxTakeNotices() {
+    const saved = (await outboxListAll()).filter(e => e.status === 'saved');
+    await Promise.all(saved.map(e => outboxMarkDone(e.id)));
+    return saved.map(e => e.notice);
+  }
+
   // Phase 6 (sync-issues tray): a user-initiated "try this one again" --
   // resets a failed entry back to pending (clearing lastError) so the
   // next flush() picks it back up.
@@ -209,24 +228,35 @@ const OfflineCache = (() => {
   // stored it before the gateway gave up, and under a new id it was stored
   // a second time.
   async function outboxRetry(id, newMutationId) {
+    return outboxChange(id, row => {
+      row.status = 'pending';
+      row.lastError = null;
+      if (newMutationId && !row.unanswered) row.mutationId = newMutationId;
+    });
+  }
+
+  // Changes one row, and returns once it is stored: the caller reads the
+  // queue again right after.
+  async function outboxChange(id, change) {
     const db = await open();
     if (!db) return;
 
-    try {
-      const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(OUTBOX_STORE_NAME);
-      const req = store.get(id);
-      req.onsuccess = () => {
-        const row = req.result;
-        if (!row) return;
-        row.status = 'pending';
-        row.lastError = null;
-        if (newMutationId && !row.unanswered) row.mutationId = newMutationId;
-        store.put(row);
-      };
-    } catch (err) {
-      // Best-effort.
-    }
+    await new Promise(resolve => {
+      try {
+        const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
+        tx.oncomplete = tx.onabort = tx.onerror = () => resolve();
+        const store = tx.objectStore(OUTBOX_STORE_NAME);
+        const req = store.get(id);
+        req.onsuccess = () => {
+          const row = req.result;
+          if (!row) return;
+          change(row);
+          store.put(row);
+        };
+      } catch {
+        resolve(); // best effort
+      }
+    });
   }
 
   // Phase 6 (sync-issues tray): a user-initiated "give up on this one" --
@@ -238,24 +268,11 @@ const OfflineCache = (() => {
   }
 
   async function outboxMarkFailed(id, message, unanswered = false) {
-    const db = await open();
-    if (!db) return;
-
-    try {
-      const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(OUTBOX_STORE_NAME);
-      const req = store.get(id);
-      req.onsuccess = () => {
-        const row = req.result;
-        if (!row) return;
-        row.status = 'failed';
-        row.lastError = message || 'Unknown error';
-        row.unanswered = unanswered;
-        store.put(row);
-      };
-    } catch (err) {
-      // Best-effort.
-    }
+    return outboxChange(id, row => {
+      row.status = 'failed';
+      row.lastError = message || 'Unknown error';
+      row.unanswered = unanswered;
+    });
   }
 
   async function outboxCountPendingAndFailed() {
@@ -309,6 +326,8 @@ const OfflineCache = (() => {
       listPending: outboxListPending,
       listAll: outboxListAll,
       markDone: outboxMarkDone,
+      markSaved: outboxMarkSaved,
+      takeNotices: outboxTakeNotices,
       markFailed: outboxMarkFailed,
       retry: outboxRetry,
       discard: outboxDiscard,

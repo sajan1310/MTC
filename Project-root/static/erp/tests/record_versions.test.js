@@ -138,7 +138,7 @@ describe('the recipe of a process, which the form reads as it opens', () => {
   });
 });
 
-test('an error stays up long enough to be read, and "saved" as briefly as before', () => {
+test('a message stays up long enough to be read, and "saved" as briefly as before', () => {
   const delays = [];
   bootstrap.Toast = class {
     constructor(el, options) { delays.push(options.delay); }
@@ -148,7 +148,8 @@ test('an error stays up long enough to be read, and "saved" as briefly as before
   showToast.call(App.Utils, 'Bill V-7 saved.');
   showToast.call(App.Utils, 'Pick a vendor.', true);
   showToast.call(App.Utils, 'x'.repeat(150), true);
-  expect(delays).toEqual([3000, 3000, 10500]);
+  showToast.call(App.Utils, `Saved. Warning: ${'x'.repeat(134)}`);
+  expect(delays).toEqual([3000, 3000, 10500, 10500]);
 });
 
 test('a message straight after another takes its place, and leaves no error behind', async () => {

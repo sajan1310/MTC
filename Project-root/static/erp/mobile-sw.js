@@ -552,7 +552,7 @@ async function flushOutboxInBackground() {
     }
 
     if (res && res.success) {
-      await OfflineCache.outbox.markDone(entry.id);
+      await OfflineCache.outbox.markSaved(entry.id, res.message);
     } else {
       await OfflineCache.outbox.markFailed(entry.id, res && res.message);
     }

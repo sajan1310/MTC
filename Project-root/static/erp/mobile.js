@@ -179,7 +179,7 @@ MApp.Outbox = {
         }
 
         if (res && res.success) {
-          await OfflineCache.outbox.markDone(entry.id);
+          await OfflineCache.outbox.markSaved(entry.id, res.message);
         } else {
           // A real, reachable-server rejection (e.g. a stale reference) --
           // stop retrying this one, but don't let it block the rest of
@@ -192,12 +192,21 @@ MApp.Outbox = {
       this._flushing = false;
       this.updateBadge();
       if (typeof MApp.SyncIssues !== 'undefined') MApp.SyncIssues.updateSummary();
+      this.showNotices();
       // flush() runs at every start and on every reconnect, and redrew the
       // screen each time -- an empty outbox included -- so a list could
       // jump back to its top, search gone, a moment after it was opened or
       // whenever the Wi-Fi blinked.
       if (settled > 0) this._refreshCurrentTab();
     }
+  },
+
+  // What the server warned about in the entries it saved, also those the
+  // service worker replayed with the app closed. "Saved -- will sync" was
+  // all there was to say when they were made.
+  async showNotices() {
+    const notices = await OfflineCache.outbox.takeNotices();
+    if (notices.length > 0) MApp.Toast.sticky(notices.join('\n'));
   },
 
   async updateBadge() {
@@ -288,6 +297,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', event => {
     if (event.data && event.data.type === 'outbox-flushed') {
       MApp.Outbox.updateBadge();
+      MApp.Outbox.showNotices();
       if (typeof MApp.SyncIssues !== 'undefined') MApp.SyncIssues.updateSummary();
       MApp.Outbox._refreshCurrentTab();
     }
@@ -305,11 +315,21 @@ MApp.Toast = {
     el.className = 'mb-toast' + (type === 'error' ? ' mb-toast-error' : type === 'success' ? ' mb-toast-success' : '');
     el.textContent = message;
     stack.appendChild(el);
+    // Long enough to be read: one that says what else a save did, or what to
+    // do next, doesn't fit in the time of "Bill saved."
     setTimeout(() => {
       el.remove();
-    }, type === 'error' ? 4200 : 2600);
+    }, Math.max(type === 'error' ? 4200 : 2600, String(message || '').length * 70));
   },
-  success(message) { this.show(message, 'success'); },
+
+  // A save that went through with a warning ("450 over what was ordered")
+  // stays until it is closed, or until the next one: nobody reads that in
+  // the moment before they pick up the next bill.
+  success(message) {
+    if (!/\bWarning: /.test(message)) { this.show(message, 'success'); return; }
+    if (this._closeWarning) this._closeWarning();
+    this._closeWarning = this.sticky(message);
+  },
   error(message) { this.show(message, 'error'); },
 
   // A toast that waits for an answer instead of expiring. Used for the
@@ -698,10 +718,13 @@ MApp.Util = {
     }
   },
 
-  // The screen's own words for a save -- unless this press found an earlier
-  // one already saved: then the server's message, which says so (api.js).
+  // What a save reports: the server's own message, as on the desktop. It says
+  // what the save did besides (goods put in the Warehouse Pool, a bill over
+  // its order, a product the order doesn't have, an earlier press that had
+  // already been saved), which the screen's own "Bill saved." left out.
+  // `text` is for a reply that has none.
   savedText(res, text) {
-    return res.replayed ? res.message : text;
+    return res.message || text;
   },
 
   // Every edit form sends back the version of the record it was opened on
@@ -8734,8 +8757,7 @@ MApp.Production = {
   // its list, and offline it comes back from what its load brought
   // (onProcessSelected).
   async _onLotSaved(message) {
-    const toast = String(message || '').includes('Warning') ? MApp.Toast.error : MApp.Toast.success;
-    toast.call(MApp.Toast, message);
+    MApp.Toast.success(message);
     const saveBtn = document.getElementById('log-lot-save-btn');
     if (this.editingLot) {
       this.editingLot = null;
@@ -12804,8 +12826,7 @@ MApp.Wastage = {
     // its pool warning the same way).
     const res = await MApp.Util.mutateSimple('saveWastage', [formData], null);
     if (res.success) {
-      const message = res.message || (isEdit ? 'Wastage updated.' : 'Wastage logged.');
-      (String(message).includes('Warning') ? MApp.Toast.error : MApp.Toast.success).call(MApp.Toast, message);
+      MApp.Toast.success(res.message || (isEdit ? 'Wastage updated.' : 'Wastage logged.'));
       this.closeForm();
       this.open();
       return;
@@ -15940,7 +15961,7 @@ MApp.SyncIssues = {
   },
 
   async load() {
-    this.entries = await OfflineCache.outbox.listAll();
+    this.entries = (await OfflineCache.outbox.listAll()).filter(e => e.status !== 'saved');
     this.render();
   },
 

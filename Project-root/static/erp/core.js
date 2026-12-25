@@ -1497,11 +1497,12 @@ const App = {
       toastEl.classList.add(isError ? 'bg-danger' : 'bg-success');
 
       if (typeof bootstrap !== 'undefined') {
-        // An error stays up long enough to be read: one that says what to do
-        // next doesn't fit in the three seconds of "Bill saved." Without the
-        // fade, whose end would still reach a toast this one has replaced.
+        // Long enough to be read: an error that says what to do next, or a
+        // save that warns of something, doesn't fit in the three seconds of
+        // "Bill saved." Without the fade, whose end would still reach a toast
+        // this one has replaced.
         bootstrap.Toast.getInstance(toastEl)?.dispose();
-        const delay = isError ? Math.max(3000, String(message || '').length * 70) : 3000;
+        const delay = Math.max(3000, String(message || '').length * 70);
         new bootstrap.Toast(toastEl, { animation: false, delay }).show();
       }
     },

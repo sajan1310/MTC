@@ -267,8 +267,9 @@ describe('the outbox flush', () => {
     global.OfflineCache = {
       outbox: {
         listPending: jest.fn(async () => pending),
-        markDone: jest.fn(async () => {}),
+        markSaved: jest.fn(async () => {}),
         markFailed: jest.fn(async () => {}),
+        takeNotices: jest.fn(async () => []),
         countPendingAndFailed: jest.fn(async () => 0)
       }
     };
@@ -334,7 +335,7 @@ describe("the service worker's background sync", () => {
     global.OfflineCache = {
       outbox: {
         listPending: async () => pending,
-        markDone: jest.fn(async () => {}),
+        markSaved: jest.fn(async () => {}),
         markFailed: jest.fn(async () => {})
       }
     };
