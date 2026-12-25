@@ -1784,7 +1784,7 @@ App.Stock = {
         return;
       }
       if (newQty !== oldQty) {
-        save(newQty);
+        save(newQty).catch(revert);
         return;
       }
       revert();
@@ -1794,7 +1794,7 @@ App.Stock = {
         const label = [outputItemName, color, productTag].filter(Boolean).join(' · ');
         App.Utils.confirmAction(
           `Record a count of ${App.Production.formatQty(newQty)} for ${label}? It agrees with the pool, which starts from this count.`,
-          () => save(newQty)
+          () => save(newQty).catch(revert)
         );
       }
     };

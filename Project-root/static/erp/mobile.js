@@ -2042,7 +2042,7 @@ MApp.Sheet = {
   _takeBack() {
     this._moreBack += 1;
     if (this._pendingBack > 0 || this._moreBack > 1) return; // under way, or asked for in this tick
-    Promise.resolve().then(() => this._goBack());
+    queueMicrotask(() => this._goBack());
   },
 
   _goBack() {
