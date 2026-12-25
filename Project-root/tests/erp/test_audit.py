@@ -25,6 +25,8 @@ from app.erp.services import (
     warehouse_service,
 )
 
+from .on_file import item_on_file, take_off_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -1279,8 +1281,9 @@ def test_returns_are_checked_against_their_bill(erp_admin_client):
 
 def test_wastage_must_land_where_it_was_written_off(erp_admin_client):
     client = erp_admin_client
-    proc, proc_id = _process(client)
-    output = proc["outputItemName"]
+    # Written off as an item of that name, which has since been taken away.
+    output = item_on_file(client, "AuditOutput")
+    proc, proc_id = _process(client, outputItemName=output)
     _ok(
         _rpc(
             client,
@@ -1296,6 +1299,7 @@ def test_wastage_must_land_where_it_was_written_off(erp_admin_client):
             mutation=True,
         )
     )
+    take_off_file(output)
     [f] = [x for x in _findings("wastage_wrong_source") if output in x["detail"]]
     assert f["area"] == "wastage"
 

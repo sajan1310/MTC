@@ -57,6 +57,7 @@ from . import edit_guard
 from . import items_service
 from . import locks
 from . import return_service
+from . import stock_service
 from . import units_service
 from . import warehouse_service
 from .current_user import get_current_user_id
@@ -134,12 +135,22 @@ def _pool_qty_by_bucket(cur, header_id) -> dict:
     return taken
 
 
+def _item_lines(cur, header_id) -> list:
+    """(name, size) of each Items Stock line a record holds before an edit."""
+    cur.execute(
+        "SELECT item_name, size FROM erp.wastage_lines "
+        "WHERE header_id = %s AND source_type = %s",
+        (header_id, _SOURCE_ITEM),
+    )
+    return [(row["item_name"], row["size"]) for row in cur.fetchall()]
+
+
 def _check_pool_lines(
     cur, normalized: list, previously_taken: dict, wastage_at
-) -> tuple[list, list]:
+) -> tuple[list, str]:
     """Validates every POOL line against the live Warehouse Pool, rewrites
     each to its bucket's stored spelling, and returns (shortfall warnings,
-    recount notes).
+    recount note).
 
     A bucket must exist and must hold units. A non-counting bucket is a
     sub-group recorded per colour on units its primary axis already counted
@@ -208,12 +219,7 @@ def _check_pool_lines(
         for e in need.values()
         if e["qty"] > e["available"] + 0.0001
     ]
-    notes = [
-        f"{label} was recounted on {when:%d/%m/%Y}, after this date, so the count "
-        "already left these units out and the Warehouse Pool does not change."
-        for label, when in counted.values()
-    ]
-    return warnings, notes
+    return warnings, stock_service.recount_note(counted.values(), "the Warehouse Pool")
 
 
 def _load_wastage_list(cur, only_header_id=None) -> list:
@@ -415,19 +421,26 @@ def save_wastage(conn, cur, form_data):
     if not normalized:
         raise ValueError("Cannot save wastage with zero items. Add at least one item.")
 
+    items_service.refuse_unknown_items(
+        cur,
+        [(n["name"], n["size"]) for n in normalized if n["sourceType"] == _SOURCE_ITEM],
+        already=_item_lines(cur, header_id) if is_edit else (),
+        pool_lines=True,
+    )
+
     # What this record already takes from the pool, if it is an edit -- read
     # before its lines are rewritten below.
     previously_taken = _pool_qty_by_bucket(cur, header_id) if is_edit else {}
     touches_pool = bool(previously_taken) or any(
         n["sourceType"] == _SOURCE_POOL for n in normalized
     )
-    pool_warnings, pool_notes = [], []
+    pool_warnings, pool_note = [], ""
     if touches_pool:
         # The same lock Production's availability check and the pool rebuild
         # take, so this decision and the rebuild that applies it cannot
         # interleave with another write to the pool.
         locks.lock_namespace(cur, locks.POOL)
-        pool_warnings, pool_notes = _check_pool_lines(
+        pool_warnings, pool_note = _check_pool_lines(
             cur,
             normalized,
             previously_taken,
@@ -511,8 +524,7 @@ def save_wastage(conn, cur, form_data):
             f"{message} Warning: {' '.join(pool_warnings)} "
             "Warehouse Pool stock will now show negative for this item."
         )
-    if pool_notes:
-        message = f"{message} {' '.join(pool_notes)}"
+    message += pool_note + stock_service.stock_recount_note(cur, "wastage", header_id)
     return build_response(True, {"wastageId": wastage_id}, message)
 
 

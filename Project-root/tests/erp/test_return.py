@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import uuid
 
+from .on_file import item_on_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -15,6 +17,10 @@ def _rpc(client, method, args=None, mutation=False):
 
 def _unique_name(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+def _line(client) -> dict:
+    return {"name": item_on_file(client), "qty": 1, "price": 1}
 
 
 def test_get_return_data_returns_success_envelope(erp_client):
@@ -46,7 +52,14 @@ def test_save_return_auto_generates_return_number(erp_client):
             {
                 "vendor": vendor,
                 "returnDate": "01/01/2026",
-                "items": [{"name": "X", "qty": 2, "price": 5, "reason": "Defective"}],
+                "items": [
+                    {
+                        "name": item_on_file(erp_client),
+                        "qty": 2,
+                        "price": 5,
+                        "reason": "Defective",
+                    }
+                ],
             }
         ],
         mutation=True,
@@ -63,8 +76,8 @@ def test_save_return_auto_generates_return_number(erp_client):
 def test_save_return_returns_fresh_row_for_in_place_patch(erp_client):
     vendor = _unique_name("Vendor")
     return_number = _unique_name("RET")
-    item1 = _unique_name("Item1")
-    item2 = _unique_name("Item2")
+    item1 = item_on_file(erp_client, "Item1")
+    item2 = item_on_file(erp_client, "Item2")
 
     create = _rpc(
         erp_client,
@@ -108,7 +121,7 @@ def test_save_return_returns_fresh_row_for_in_place_patch(erp_client):
 def test_save_return_with_explicit_number_and_computes_totals(erp_client):
     vendor = _unique_name("ExplicitReturnVendor")
     return_number = _unique_name("RET")
-    item = _unique_name("ReturnItem")
+    item = item_on_file(erp_client, "ReturnItem", "L")
 
     resp = _rpc(
         erp_client,
@@ -150,6 +163,7 @@ def test_save_return_qty_zero_rejected_but_price_zero_allowed(erp_client):
     # only has second-level precision (matches the source exactly), so two
     # rapid saves without one could otherwise collide with each other.
     vendor = _unique_name("ZeroQtyVendor")
+    item = item_on_file(erp_client)
     zero_qty_resp = _rpc(
         erp_client,
         "saveReturn",
@@ -158,12 +172,14 @@ def test_save_return_qty_zero_rejected_but_price_zero_allowed(erp_client):
                 "vendor": vendor,
                 "returnNumber": _unique_name("ZeroQty"),
                 "returnDate": "01/01/2026",
-                "items": [{"name": "X", "qty": 0, "price": 5}],
+                "items": [{"name": item, "qty": 0, "price": 5}],
             }
         ],
         mutation=True,
     )
-    assert zero_qty_resp.get_json()["success"] is False
+    refused = zero_qty_resp.get_json()
+    assert refused["success"] is False
+    assert "greater than zero" in refused["message"]
 
     zero_price_resp = _rpc(
         erp_client,
@@ -173,7 +189,7 @@ def test_save_return_qty_zero_rejected_but_price_zero_allowed(erp_client):
                 "vendor": vendor,
                 "returnNumber": _unique_name("ZeroPrice"),
                 "returnDate": "01/01/2026",
-                "items": [{"name": "X", "qty": 1, "price": 0}],
+                "items": [{"name": item, "qty": 1, "price": 0}],
             }
         ],
         mutation=True,
@@ -194,7 +210,7 @@ def test_save_return_rejects_duplicate_return_number_globally(erp_client):
                 "vendor": vendor_a,
                 "returnNumber": return_number,
                 "returnDate": "01/01/2026",
-                "items": [{"name": "X", "qty": 1, "price": 1}],
+                "items": [_line(erp_client)],
             }
         ],
         mutation=True,
@@ -211,7 +227,7 @@ def test_save_return_rejects_duplicate_return_number_globally(erp_client):
                 "vendor": vendor_b,
                 "returnNumber": return_number,
                 "returnDate": "01/01/2026",
-                "items": [{"name": "Y", "qty": 1, "price": 1}],
+                "items": [_line(erp_client)],
             }
         ],
         mutation=True,
@@ -229,7 +245,7 @@ def test_save_return_requires_date(erp_client):
             {
                 "vendor": "V",
                 "returnDate": "not a date",
-                "items": [{"name": "X", "qty": 1, "price": 1}],
+                "items": [_line(erp_client)],
             }
         ],
         mutation=True,
@@ -250,7 +266,7 @@ def test_delete_return_success_and_not_found(erp_client):
                 "vendor": vendor,
                 "returnNumber": return_number,
                 "returnDate": "01/01/2026",
-                "items": [{"name": "X", "qty": 1, "price": 1}],
+                "items": [_line(erp_client)],
             }
         ],
         mutation=True,
@@ -278,7 +294,7 @@ def test_delete_returns_bulk(erp_client):
                 "vendor": vendor,
                 "returnNumber": a,
                 "returnDate": "01/01/2026",
-                "items": [{"name": "X", "qty": 1, "price": 1}],
+                "items": [_line(erp_client)],
             }
         ],
         mutation=True,
@@ -291,7 +307,7 @@ def test_delete_returns_bulk(erp_client):
                 "vendor": vendor,
                 "returnNumber": b,
                 "returnDate": "01/01/2026",
-                "items": [{"name": "Y", "qty": 1, "price": 1}],
+                "items": [_line(erp_client)],
             }
         ],
         mutation=True,
@@ -363,7 +379,7 @@ def test_vendor_rename_cascades_into_return_headers(erp_client):
                 "vendor": old_vendor,
                 "returnNumber": return_number,
                 "returnDate": "01/01/2026",
-                "items": [{"name": "X", "qty": 1, "price": 1}],
+                "items": [_line(erp_client)],
             }
         ],
         mutation=True,
@@ -389,7 +405,8 @@ def _saved(client, return_number):
 
 def _desk_return(client, **overrides):
     """A return with everything on it that the phone's form doesn't show."""
-    tube, tyre = _unique_name("Tube"), _unique_name("Tyre")
+    tube = item_on_file(client, "Tube", "26")
+    tyre = item_on_file(client, "Tyre", "26")
     form = {
         "vendor": _unique_name("Vendor"),
         "returnNumber": f"RTV/{uuid.uuid4().hex[:6]}/7",

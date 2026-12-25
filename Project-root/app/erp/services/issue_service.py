@@ -41,6 +41,7 @@ import database
 from . import edit_guard
 from . import items_service
 from . import return_service
+from . import stock_service
 from . import units_service
 from .current_user import get_current_user_id
 from .. import date_utils
@@ -259,6 +260,17 @@ def save_issue_stock(conn, cur, form_data):
     if not normalized:
         raise ValueError("Cannot issue stock with zero items. Add at least one item.")
 
+    saved_lines: list = []
+    if is_edit:
+        cur.execute(
+            "SELECT item_name, size FROM erp.issue_lines WHERE header_id = %s",
+            (header_id,),
+        )
+        saved_lines = [(row["item_name"], row["size"]) for row in cur.fetchall()]
+    items_service.refuse_unknown_items(
+        cur, [(n["name"], n["size"]) for n in normalized], already=saved_lines
+    )
+
     vendor = _match_vendor_name(cur, issued_to)
     vendor_id = _find_vendor_id(cur, vendor) if vendor else None
     user_id = get_current_user_id()
@@ -333,7 +345,7 @@ def save_issue_stock(conn, cur, form_data):
         f"Issue {issue_id} updated successfully."
         if is_edit
         else f"Stock issue {issue_id} logged successfully."
-    )
+    ) + stock_service.stock_recount_note(cur, "issue", header_id)
     return build_response(True, {"issueId": issue_id}, message)
 
 

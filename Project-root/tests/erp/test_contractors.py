@@ -17,6 +17,8 @@ import uuid
 
 from app.erp.services import bom_service
 
+from .on_file import item_on_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -926,7 +928,7 @@ def test_contractor_rename_carries_issued_to_with_it(erp_client):
             {
                 "issuedTo": old_contractor,
                 "date": "01/01/2026",
-                "items": [{"name": _unique_name("Issued"), "qty": 1, "unit": "Pcs"}],
+                "items": [{"name": item_on_file(erp_client), "qty": 1, "unit": "Pcs"}],
             }
         ],
         mutation=True,

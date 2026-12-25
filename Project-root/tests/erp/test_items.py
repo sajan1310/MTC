@@ -11,6 +11,8 @@ import pytest
 
 import database
 
+from .on_file import item_on_file, take_off_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -1269,12 +1271,11 @@ def test_get_item_identity_drift_report_finds_return_wastage_and_issue_reference
 ):
     """Return/Wastage/Issue never auto-extract into Items Master (a genuine
     behavioral difference from PO/Bill -- see return_service.py's module
-    docstring), so an item name that was never registered at all drifts
-    immediately, no delete required.
-    """
-    return_item = _unique_name("DriftReturnItem")
-    wastage_item = _unique_name("DriftWastageItem")
-    issue_item = _unique_name("DriftIssueItem")
+    docstring), so before they refused an item that isn't there, an entry
+    could name one that never was."""
+    return_item = item_on_file(erp_client, "DriftReturnItem")
+    wastage_item = item_on_file(erp_client, "DriftWastageItem")
+    issue_item = item_on_file(erp_client, "DriftIssueItem")
 
     _rpc(
         erp_client,
@@ -1315,6 +1316,8 @@ def test_get_item_identity_drift_report_finds_return_wastage_and_issue_reference
         ],
         mutation=True,
     )
+
+    take_off_file(return_item, wastage_item, issue_item)
 
     drift = _rpc(erp_client, "getItemIdentityDriftReport").get_json()["data"]
     sheets_by_item = {d["itemName"]: d["sheet"] for d in drift}

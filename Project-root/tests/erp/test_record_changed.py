@@ -16,6 +16,8 @@ import pytest
 
 from app.erp.services import bom_service, edit_guard
 
+from .on_file import item_on_file
+
 
 def _call(client, method, *args, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -106,7 +108,7 @@ class Return(Record):
         self.form = {
             "vendor": _name("Vendor"),
             "returnDate": "2026-12-01",
-            "items": [{"name": _name("Rim"), "qty": 1, "price": 95.5}],
+            "items": [{"name": item_on_file(client), "qty": 1, "price": 95.5}],
         }
         self.number = _saved(client, self.method, self.form)["returnNumber"]
         self.form["existingReturnNumber"] = self.number
@@ -121,7 +123,7 @@ class Wastage(Record):
     def create(self, client):
         self.form = {
             "date": "2026-12-01",
-            "items": [{"name": _name("Rim"), "qty": 1, "reason": "Bent"}],
+            "items": [{"name": item_on_file(client), "qty": 1, "reason": "Bent"}],
         }
         self.number = _saved(client, self.method, self.form)["wastageId"]
         self.form["existingWastageId"] = self.number
@@ -137,7 +139,7 @@ class Issue(Record):
         self.form = {
             "date": "2026-12-01",
             "issuedTo": "Fitter",
-            "items": [{"name": _name("Rim"), "qty": 1, "rate": 5}],
+            "items": [{"name": item_on_file(client), "qty": 1, "rate": 5}],
         }
         self.number = _saved(client, self.method, self.form)["issueId"]
         self.form["existingIssueId"] = self.number

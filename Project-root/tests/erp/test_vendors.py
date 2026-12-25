@@ -6,6 +6,8 @@ import uuid
 
 import database
 
+from .on_file import item_on_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -228,7 +230,7 @@ def test_vendor_rename_carries_its_issues_with_it(erp_client):
             {
                 "issuedTo": original,
                 "date": "01/01/2026",
-                "items": [{"name": _unique_name("Issued"), "qty": 1, "unit": "Pcs"}],
+                "items": [{"name": item_on_file(erp_client), "qty": 1, "unit": "Pcs"}],
             }
         ],
         mutation=True,

@@ -26,6 +26,7 @@ import psycopg2.extras
 import database
 from . import edit_guard
 from . import items_service
+from . import stock_service
 from . import units_service
 from .current_user import get_current_user_id
 from .. import date_utils
@@ -204,6 +205,7 @@ def save_return(conn, cur, form_data):
 
     header_id = None
     saved = {}
+    saved_lines: list = []
     if is_edit:
         cur.execute(
             """
@@ -247,7 +249,8 @@ def save_return(conn, cur, form_data):
             """,
             (header_id,),
         )
-        _keep_saved_narrations(items, cur.fetchall())
+        saved_lines = cur.fetchall()
+        _keep_saved_narrations(items, saved_lines)
 
     # Left out or blank on an edit, a return keeps the number it has (it is on
     # the note that went with the goods); blank on a new one, it gets the next.
@@ -294,6 +297,20 @@ def save_return(conn, cur, form_data):
         form_data, "billNumber", saved.get("bill_number")
     )
     remarks = edit_guard.kept_text(form_data, "remarks", saved.get("remarks"))
+
+    items = [
+        {**(item or {}), "name": str((item or {}).get("name") or "").strip()}
+        for item in items
+    ]
+    for row_number, item in enumerate(items, start=1):
+        if not item["name"]:
+            raise ValueError(f"Item name at row {row_number} must not be empty.")
+        item["size"] = str(item.get("size") or "").strip()
+    items_service.refuse_unknown_items(
+        cur,
+        [(item["name"], item["size"]) for item in items],
+        already=[(row["name"], row["size"]) for row in saved_lines],
+    )
 
     item_unit_map = items_service.get_item_unit_info_map(cur)
     units_map = units_service.get_units_map(cur)
@@ -343,11 +360,7 @@ def save_return(conn, cur, form_data):
         header_id = cur.fetchone()["id"]
 
     for item in items:
-        item = item or {}
-        name = str(item.get("name") or "").strip()
-        if not name:
-            continue
-        size = str(item.get("size") or "").strip()
+        name, size = item["name"], item["size"]
         narration = str(item.get("narration") or "").strip()
 
         # A return of zero quantity is meaningless -- allow_zero=False,
@@ -397,7 +410,7 @@ def save_return(conn, cur, form_data):
         f"Return #{return_number} updated successfully."
         if is_edit
         else f"Return #{return_number} recorded successfully."
-    )
+    ) + stock_service.stock_recount_note(cur, "return", header_id)
 
     # Read this return's own just-written rows back so the client can patch
     # it into an already-loaded Return Ledger in place instead of a full

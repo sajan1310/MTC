@@ -818,7 +818,7 @@ def save_bill(conn, cur, form_data):
         header_id = cur.fetchone()["id"]
 
     extraction_items = []
-    for item in items:
+    for row_number, item in enumerate(items, start=1):
         item = item or {}
         name = str(item.get("name") or "").strip()
 
@@ -864,7 +864,12 @@ def save_bill(conn, cur, form_data):
                 )
 
         if not name:
-            continue
+            raise ValueError(
+                f'Process "{line_process_name}" has no Output Item Name, so this '
+                "bill can't say what was made. Set it in Process Master first."
+                if line_process_name
+                else f"Item name at row {row_number} must not be empty."
+            )
         size = str(item.get("size") or "").strip()
         narration = str(item.get("narration") or "").strip()
 

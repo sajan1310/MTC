@@ -1018,6 +1018,57 @@ def update_dead_stock(conn, cur, item_name, size, is_dead_stock):
 _QUEUED_COUNT_MAX_AGE = timedelta(days=7)
 
 
+# A return, a wastage note and an issue: its lines, its header, its date.
+_ENTRY_TABLES = {
+    "return": ("erp.return_lines", "erp.return_headers", "h.return_date"),
+    "wastage": ("erp.wastage_lines", "erp.wastage_headers", "h.wastage_date"),
+    "issue": ("erp.issue_lines", "erp.issue_headers", "h.issue_date"),
+}
+
+
+def recount_note(counted, place: str) -> str:
+    """What the message of a save adds about lines that move nothing, because
+    a later count already left their units out. That is correct, and without
+    a word it looked like an entry that got lost. `counted` holds
+    (label, when counted) for each such line."""
+    by_day: dict = {}
+    for label, when in counted:
+        by_day.setdefault(f"{when:%d/%m/%Y}", []).append(label)
+    return "".join(
+        f" Note: {', '.join(labels)} {'was' if len(labels) == 1 else 'were'} "
+        f"recounted on {day}. What left before then is already missing from that "
+        f"count, so {place} does not change."
+        for day, labels in by_day.items()
+    )
+
+
+def stock_recount_note(cur, entry: str, header_id) -> str:
+    """recount_note() for the Items Stock lines of a record just written: those
+    Current Stock leaves out (_MOVEMENT_SQL_TEMPLATE), by the same moments."""
+    lines, headers, day = _ENTRY_TABLES[entry]
+    cur.execute(
+        f"""
+        WITH {_ANCHOR_CTE}
+        SELECT l.item_name, l.size, a.at
+          FROM {lines} l
+          JOIN {headers} h ON h.id = l.header_id
+          JOIN anchor a ON a.name_k = lower(btrim(l.item_name))
+                       AND a.size_k = lower(btrim(COALESCE(l.size, '')))
+         WHERE h.id = %s AND {_doc_moment_sql(day, "h.created_at")} <= a.at
+           {"AND l.source_type <> 'POOL'" if entry == "wastage" else ""}
+         ORDER BY l.id
+        """,
+        (header_id,),
+    )
+    counted = {
+        f'"{row["item_name"]}"' + (f" ({row['size']})" if row["size"] else ""): row[
+            "at"
+        ]
+        for row in cur.fetchall()
+    }
+    return recount_note(counted.items(), "Items Stock")
+
+
 def _queued_count_moment(cur, counted_at):
     """When a count queued offline was made (`counted_at`, an ISO time), or
     None for "now" -- a count saved online, or a time out of bounds."""

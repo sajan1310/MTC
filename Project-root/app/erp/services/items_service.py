@@ -185,6 +185,74 @@ def get_item_unit_info_map(cur) -> dict:
     return result
 
 
+def refuse_unknown_items(cur, lines, already=(), pool_lines=False) -> None:
+    """Raises for the first of `lines`, (name, size) each, that Items Master
+    doesn't have. Stock is kept per item and size: a return of "Rim Stel", or
+    of a rim without its size, was saved and took nothing off any shelf.
+
+    `already` are the lines the record held before an edit. They may stay, so
+    that a record from before this check can still be corrected. `pool_lines`
+    says that the form can also take goods from the Warehouse Pool.
+    """
+
+    def key(line) -> tuple:
+        return tuple(str(part or "").strip().lower() for part in line)
+
+    kept = {key(line) for line in already}
+    asked = [line for line in lines if key(line) not in kept]
+    if not asked:
+        return
+
+    cur.execute(
+        """
+        SELECT lower(btrim(item_name)) AS name_k, btrim(COALESCE(size, '')) AS size
+          FROM erp.items
+         WHERE deleted_at IS NULL AND lower(btrim(item_name)) = ANY(%s)
+         ORDER BY length(btrim(COALESCE(size, ''))), size
+        """,
+        ([key(line)[0] for line in asked],),
+    )
+    sizes_of: dict = {}
+    for row in cur.fetchall():
+        sizes_of.setdefault(row["name_k"], []).append(row["size"])
+
+    for line in asked:
+        name, size = line
+        name_k, size_k = key(line)
+        sizes = sizes_of.get(name_k)
+        if sizes is None:
+            cur.execute(
+                "SELECT 1 FROM erp.process_master WHERE deleted_at IS NULL "
+                "AND lower(btrim(output_item_name)) = %s LIMIT 1",
+                (name_k,),
+            )
+            if cur.fetchone():
+                raise ValueError(
+                    f'"{name}" is made here and kept in the Warehouse Pool, not in '
+                    "Items Stock. "
+                    + (
+                        "Add it from the Warehouse Pool instead."
+                        if pool_lines
+                        else "Only items of Items Master can be used here."
+                    )
+                )
+            raise ValueError(
+                f'"{name}" is not in Items Master, so its stock would not change. '
+                "Pick the item from the list, or add it in Items first."
+            )
+        if size_k in (s.lower() for s in sizes):
+            continue
+        listed = ", ".join(s or "no size" for s in sizes[:12])
+        if len(sizes) > 12:
+            listed += "…"
+        if not size_k:
+            raise ValueError(f'Choose the size of "{name}": {listed}.')
+        raise ValueError(
+            f'"{name}" has no size "{size}" in Items Master, so its stock would '
+            f"not change. On file: {listed}."
+        )
+
+
 def lookup_item_unit_info(unit_map: dict, name: str, size: str) -> dict:
     """Falls back to Pcs/Pcs/0 for an item not yet registered -- matches
     _lookupItemUnitInfo.
