@@ -2659,7 +2659,7 @@ def build_item_ledger(item_name, production=None, terms=None):
                     comp["lotNumber"],
                     source,
                     comp["size"],
-                    comp["processId"],
+                    " · ".join(filter(None, (comp["processId"], comp["remarks"]))),
                     outgoingQty=comp["baseQty"],
                     unit=comp["unit"],
                     enteredQty=comp["enteredQty"],

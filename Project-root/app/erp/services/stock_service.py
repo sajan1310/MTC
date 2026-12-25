@@ -121,8 +121,10 @@ _LOT_MOMENT_SQL = _doc_moment_sql("p.production_date", "p.created_at")
 #   17:01, then lots dated 02-03/11 worth 334 bags were marked Completed
 #   that evening and the next day -- more than the shelf held, so their
 #   bags were already in boxes.
-# - No click recorded (completed before migration 051), or the received
-#   share of a lot still open (migration 055): its date.
+# - No click recorded (completed before migration 051), or a lot still open:
+#   its date.
+# - A lot received in parts (migration 055) has each receipt judged as a click
+#   of its own (lot_receipts.used_up_at), and the rest as above.
 #
 # Scored on every pair of consecutive counts in the 07/11/2026 backup, by how
 # far the book lands from the next count: 8,690 against 9,007 for the date
@@ -164,8 +166,9 @@ _ANCHOR_CTE = """
 def _iter_completed_production_components(cur):
     """Yields one normalized dict per ITEM-sourced component line on a
     Completed production lot -- the SINGLE definition of "production
-    consumption" in this codebase. A lot received in part and not Completed
-    yields the received share of each component (migration 055).
+    consumption" in this codebase. A lot received in parts (migration 055)
+    yields one per component and part of it that came at a moment of its own:
+    `remarks` says which.
 
     Both the Current Stock formula (_get_stock_terms's
     PRODUCTION term) and the Item Ledger (get_item_ledger_data) read this
@@ -196,10 +199,8 @@ def _iter_completed_production_components(cur):
 
     item_unit_map = items_service.get_item_unit_info_map(cur)
     units_map = units_service.get_units_map(cur)
-    # A lot received in part and not Completed has used up the share of each
-    # component its receipts account for (migration 055) -- the same shares
-    # _production_consumed_map scales by.
-    received_shares = lot_receipts.component_shares(cur)
+    # The same shares _production_consumed_map scales by.
+    in_parts = lot_receipts.component_shares(cur)
 
     cur.execute(
         f"""
@@ -210,14 +211,15 @@ def _iter_completed_production_components(cur):
         WHERE p.deleted_at IS NULL
           AND (lower(p.status) = 'completed' OR p.id = ANY(%s))
         """,
-        (list(received_shares),),
+        (list(in_parts),),
     )
-    for row in cur.fetchall():
-        lot_shares = (
-            None
-            if str(row["status"] or "").strip().lower() == "completed"
-            else received_shares.get(row["id"], {})
-        )
+    # Any other lot is one part: all of it, at the lot's own moment.
+    parts = (
+        (row, *part)
+        for row in cur.fetchall()
+        for part in in_parts.get(row["id"], [(None, "", None)])
+    )
+    for row, moment, remarks, shares in parts:
         for index, comp in enumerate(row["components_consumed"] or []):
             if not isinstance(comp, dict):
                 continue
@@ -228,8 +230,8 @@ def _iter_completed_production_components(cur):
                 continue
             size = str(comp.get("size") or "").strip()
             entered_qty = float(comp.get("qty") or 0)
-            if lot_shares is not None:
-                share = lot_shares.get(index)
+            if shares is not None:
+                share = shares.get(index)
                 if not share:
                     continue
                 entered_qty *= share
@@ -259,8 +261,10 @@ def _iter_completed_production_components(cur):
                 "lotNumber": str(row["lot_number"] or "").strip(),
                 "productionDate": row["production_date"],
                 # When this consumption takes effect against a count -- the
-                # same _LOT_STOCK_MOMENT_SQL the Stock formula filters on.
-                "stockAt": row["stock_at"],
+                # same moment the Stock formula filters on.
+                "stockAt": moment or row["stock_at"],
+                "ownMoment": moment is not None,
+                "remarks": remarks,
                 "processId": str(row["process_id"] or "").strip(),
                 "productName": str(row["product_name"] or "").strip(),
                 "outputItemName": str(row["output_item_name"] or "").strip(),
@@ -375,6 +379,9 @@ _MOVEMENT_SQL = _MOVEMENT_SQL_TEMPLATE.format(
 # convert(sum(q)) == sum(convert(q)) for a fixed unit. Verified by test against
 # the row-by-row implementation, which is retained for the Item Ledger.
 #
+# A lot received in parts at moments of their own is left out here (in_parts)
+# and read by _LOT_PARTS_CONSUMED_SQL below.
+#
 # A lot is judged by _LOT_STOCK_MOMENT_SQL. Dated at or before an item's
 # newest count and marked Completed on a later day, it is inside that count
 # whenever it was completed -- the defect migration 049 closes: completing a
@@ -404,6 +411,7 @@ _PRODUCTION_CONSUMED_SQL = (
         CROSS JOIN LATERAL jsonb_array_elements(p.components_consumed) AS comp
         WHERE p.deleted_at IS NULL
           AND lower(p.status) = 'completed'
+          AND p.id <> ALL(%(in_parts)s::int[])
           -- jsonb_array_elements ERRORS on a non-array. The Python it
           -- replaces iterated whatever was there and skipped non-dict
           -- entries, so a lot whose components_consumed is an object must
@@ -421,43 +429,37 @@ _PRODUCTION_CONSUMED_SQL = (
 """
 )
 
-# The same term for lots received in part and not Completed (migration 055):
-# each ITEM component scaled by the share of it the lot's receipts account
-# for. The shares come from lot_receipts.component_shares -- which colour a
-# component belongs to is a heuristic Python already owns, and it is not
-# re-implemented in SQL -- and arrive as three parallel arrays, one entry per
-# (lot, component index). A separate statement rather than a branch of the
-# one above, so the query every Stock read runs is unchanged when nothing is
-# received in part, which is most of the time.
-#
-# The moment is the lot's date (_LOT_MOMENT_SQL), as for a lot marked
-# Completed on a later day: the materials left on the lot's date, so a count
-# taken while they were with the contractor already holds their absence and
-# must not lose them a second time. A lot still open has no Completed click
-# to read.
-_RECEIVED_LOT_CONSUMED_SQL = (
+# The same term for lots received in parts (migration 055): each ITEM
+# component scaled by the share of it a part of the lot accounts for, at that
+# part's moment. The shares come from lot_receipts.component_shares -- which
+# colour a component belongs to is a heuristic Python already owns, and it is
+# not re-implemented in SQL -- and arrive as four parallel arrays, one entry
+# per (lot, part, component index). A separate statement rather than a branch
+# of the one above, so the query every Stock read runs is unchanged when
+# nothing is received in parts, which is most of the time.
+_LOT_PARTS_CONSUMED_SQL = (
     """
     WITH """
     + _ANCHOR_CTE
     + """,
     share AS MATERIALIZED (
         SELECT *
-        FROM unnest(%(lot_ids)s::int[], %(indexes)s::int[], %(shares)s::numeric[])
-             AS s(lot_id, idx, share)
+        FROM unnest(%(lot_ids)s::int[], %(indexes)s::int[], %(shares)s::numeric[],
+                    %(moments)s::timestamptz[])
+             AS s(lot_id, idx, share, at)
     ),
     comps AS MATERIALIZED (
         SELECT lower(btrim(c.comp ->> 'itemName'))                 AS name_k,
                lower(btrim(COALESCE(c.comp ->> 'size', '')))       AS size_k,
                btrim(COALESCE(c.comp ->> 'unit', ''))              AS unit,
                COALESCE(NULLIF(c.comp ->> 'qty', '')::numeric, 0) * s.share AS qty,
-               """
-    + _LOT_MOMENT_SQL
-    + """                                       AS at
+               COALESCE(s.at, """
+    + _LOT_STOCK_MOMENT_SQL
+    + """) AS at
         FROM share s
         JOIN {table} p ON p.id = s.lot_id
         CROSS JOIN LATERAL (SELECT p.components_consumed -> s.idx AS comp) c
         WHERE p.deleted_at IS NULL
-          AND lower(p.status) <> 'completed'
           AND jsonb_typeof(p.components_consumed) = 'array'
           AND jsonb_typeof(c.comp) = 'object'
           AND upper(btrim(COALESCE(c.comp ->> 'sourceType', ''))) <> 'POOL'
@@ -515,7 +517,7 @@ def _movement_map(cur, keys: list | None = None) -> dict:
 
 def _production_consumed_map(cur, keys: list | None = None) -> dict:
     """{"name|size": base-unit qty} consumed by Completed production lots,
-    and by the received share of lots received in part, that took effect
+    and by what was received of lots received in parts, that took effect
     after each item's newest count (all of them, for an item never counted).
 
     The PRODUCTION term of the Current Stock formula. Equivalent to folding
@@ -543,23 +545,27 @@ def _production_consumed_map(cur, keys: list | None = None) -> dict:
     # it wants -- which is still a large improvement on the row-by-row Python
     # fold it replaced, and `keys` is accepted only to keep the two halves'
     # signatures symmetrical.
-    cur.execute(_PRODUCTION_CONSUMED_SQL.format(table=table))
+    in_parts = lot_receipts.component_shares(cur)
+    cur.execute(
+        _PRODUCTION_CONSUMED_SQL.format(table=table), {"in_parts": list(in_parts)}
+    )
     rows = cur.fetchall()
 
-    # Lots received in part and not yet Completed (migration 055).
-    received_shares = lot_receipts.component_shares(cur)
-    if received_shares:
-        flat = [
-            (lot_id, index, share)
-            for lot_id, per_index in received_shares.items()
-            for index, share in per_index.items()
-        ]
+    flat = [
+        (lot_id, index, share, moment)
+        for lot_id, parts in in_parts.items()
+        for moment, _remarks, shares in parts
+        for index, share in shares.items()
+    ]
+    if flat:
+        lot_ids, indexes, shares, moments = (list(column) for column in zip(*flat))
         cur.execute(
-            _RECEIVED_LOT_CONSUMED_SQL.format(table=table),
+            _LOT_PARTS_CONSUMED_SQL.format(table=table),
             {
-                "lot_ids": [lot_id for lot_id, _i, _s in flat],
-                "indexes": [index for _l, index, _s in flat],
-                "shares": [share for _l, _i, share in flat],
+                "lot_ids": lot_ids,
+                "indexes": indexes,
+                "shares": shares,
+                "moments": moments,
             },
         )
         rows = list(rows) + cur.fetchall()

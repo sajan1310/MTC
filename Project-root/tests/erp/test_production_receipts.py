@@ -17,7 +17,11 @@ from __future__ import annotations
 import uuid
 from datetime import date, timedelta
 
+import pytest
+
 from app.erp.services import lot_receipts
+
+from .test_audit import _mentioning
 
 
 def _rpc(client, method, args=None, mutation=False):
@@ -631,6 +635,114 @@ def test_the_item_ledger_agrees_with_stock_on_a_partly_received_lot(erp_client):
     assert use["outgoingQty"] == 8
     assert all(r["balanced"] for r in data["reconciliation"])
     assert _stock(erp_client, raw) == 92
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# A shelf counted while a lot is coming back in parts
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _count(client, name, qty):
+    body = _rpc(
+        client, "adjustStockManually", [name, "", qty, "Shelf count"], mutation=True
+    ).get_json()
+    assert body["success"] is True, body["message"]
+
+
+def _complete(client, row):
+    body = _rpc(
+        client,
+        "updateProductionStatus",
+        [row["rowIdx"], row["qty"], "Completed"],
+        mutation=True,
+    ).get_json()
+    assert body["success"] is True, body["message"]
+
+
+@pytest.mark.parametrize("finish", ["marked Completed", "the last of it received"])
+def test_a_count_between_the_parts_of_a_lot_is_not_taken_off_twice(erp_client, finish):
+    """10 frames, 2 rims each, all on one day. 4 frames are back and their 8
+    rims gone when the shelf is counted, so only 12 more come off it. All 20
+    did: the whole lot was judged by when it was finished."""
+    output, raw, row, _ = _plain_lot(erp_client)
+    assert _receive(erp_client, row, _whole(4), remarks="van 1")["success"] is True
+    assert _stock(erp_client, raw) == 92
+    _count(erp_client, raw, 90)  # 2 missing
+
+    if finish == "marked Completed":
+        _complete(erp_client, row)
+        rest = "Rest of the lot, on completion"
+    else:
+        assert _receive(erp_client, row, _whole(6))["success"] is True
+        rest = "Received 6 of 10"
+
+    assert _stock(erp_client, raw) == 78
+    assert _pool(erp_client, output) == 10
+
+    ledger = _rpc(erp_client, "getItemLedgerData", [raw]).get_json()["data"]
+    assert all(r["balanced"] for r in ledger["reconciliation"])
+    process = row["processId"]
+    assert [
+        (e["narration"], e["outgoingQty"], e["balance"], e["superseded"])
+        for e in ledger["entries"]
+        if e["kind"] == "PRODUCTION"
+    ] == [
+        (f"{process} · {rest}", 12, 78, False),
+        (f"{process} · Received 4 of 10 -- van 1", 8, 92, True),
+    ]
+    for check in (
+        "stock_statement_mismatch",
+        "stock_paths_disagree",
+        "count_before_completion",
+    ):
+        assert _mentioning(check, raw) == []
+
+
+def test_a_part_that_comes_back_after_the_count_comes_off_it_at_once(erp_client):
+    """The count saw its rims on the shelf. They used to stay in Stock until
+    the whole lot was finished."""
+    _output, raw, row, _ = _plain_lot(erp_client)
+    _count(erp_client, raw, 99)
+
+    assert _receive(erp_client, row, _whole(4))["success"] is True
+    assert _stock(erp_client, raw) == 91
+    _complete(erp_client, row)
+    assert _stock(erp_client, raw) == 79
+
+
+def test_a_lot_of_an_earlier_day_is_inside_the_count_whole(erp_client):
+    """Its rims left on its date, so a later count already misses all 20,
+    however many frames were back by then."""
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    _payload, process_id = _save_process(erp_client)
+    raw = _item(erp_client)
+    row = _save_lot(
+        erp_client,
+        process_id,
+        qty=10,
+        status="In Progress",
+        date=yesterday,
+        componentsConsumed=[_component(raw, 20)],
+    )
+    assert _receive(erp_client, row, _whole(4))["success"] is True
+    _count(erp_client, raw, 80)
+    assert _receive(erp_client, row, _whole(3))["success"] is True
+    assert _stock(erp_client, raw) == 80
+    _complete(erp_client, row)
+    assert _stock(erp_client, raw) == 80
+
+
+def test_each_colour_counts_from_when_it_came_back(erp_client):
+    _output, red, _blue, frame, red_sticker, blue_sticker, row = _colour_lot(erp_client)
+    all_red = [{"color": red, "size": "", "qty": 6}]
+    assert _receive(erp_client, row, all_red)["success"] is True
+    for name, left in ((frame, 94), (red_sticker, 94), (blue_sticker, 100)):
+        _count(erp_client, name, left)
+
+    _complete(erp_client, row)  # the 4 Blue
+
+    stock = [_stock(erp_client, name) for name in (frame, red_sticker, blue_sticker)]
+    assert stock == [90, 94, 96]
 
 
 def test_the_dashboard_counts_only_the_balance_as_work_in_progress(erp_client):

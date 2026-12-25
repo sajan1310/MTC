@@ -190,8 +190,8 @@ def _lot_moment(lot, completed: bool):
     its own date, the work was still going on with its parts on the shelf,
     so a count taken earlier that day did not see them gone, and the lot
     takes effect at the click. Marked on a later day, the click is paperwork
-    after the work and the date stands. The received part of a lot still
-    open keeps the date.
+    after the work and the date stands. A receipt is a click of its own for
+    what came back with it.
 
     Stock took the click on 2026-11-08 while this kept the date alone, and on
     the 2026-11-23 backup 19 items read as integrity errors (BB-AXLE 2-C by
@@ -207,27 +207,58 @@ def _lot_moment(lot, completed: bool):
     return lot["midnight"]
 
 
+def _lot_parts(ctx, lot) -> list:
+    """(moment, qty of a component) for each part of a lot that used up its
+    materials at a moment of its own, the second as a function of the
+    component. A lot nobody received against has one part, once Completed. One
+    received in parts has each receipt entered on the lot's own date, and then
+    the rest together: all that is left of a Completed lot, or what came back
+    later of one still open."""
+    completed = lot_receipts.is_completed(lot["status"])
+    moment = _lot_moment(lot, completed)
+    receipts = ctx.receipts_by_lot.get(lot["id"])
+
+    def all_of(comp) -> float:
+        return lot_receipts._num(comp.get("qty"))
+
+    if not receipts:
+        return [(moment, all_of)] if completed else []
+    shape = lot_receipts.LotShape(lot["color_breakdown"], lot["qty"])
+
+    def came_with(some):
+        amounts = lot_receipts.received_amounts(some)
+        return lambda comp: shape.component_qty(comp, all_of(comp), amounts)
+
+    on_the_day, later = [], []
+    for receipt in receipts:
+        day = receipt["date"]
+        entered_that_day = receipt["createdAt"].date() == day
+        timed = entered_that_day and day <= lot["production_date"]
+        (on_the_day if timed else later).append(receipt)
+    before = came_with(on_the_day)
+    return [(r["createdAt"], came_with([r])) for r in on_the_day] + [
+        (
+            moment,
+            (lambda comp: all_of(comp) - before(comp))
+            if completed
+            else came_with(later),
+        )
+    ]
+
+
 def _lot_lines(ctx) -> list:
     """Each ITEM component a lot has used up, in base units: all of a
-    Completed lot's, and the received part of one received in part."""
+    Completed lot's, and the received part of one received in part. `parts`
+    are the (moment, qty) it is made of."""
     lines = getattr(ctx, "_lot_lines_cache", None)
     if lines is not None:
         return lines
     lines = []
     for lot in ctx.lots:
-        completed = lot_receipts.is_completed(lot["status"])
-        receipts = ctx.receipts_by_lot.get(lot["id"])
-        if not completed and not receipts:
-            continue
         components = lot["components_consumed"]
         if not isinstance(components, list):
             continue
-        shape = None
-        received = None
-        if not completed:
-            shape = lot_receipts.LotShape(lot["color_breakdown"], lot["qty"])
-            received = lot_receipts.received_amounts(receipts)
-        moment = _lot_moment(lot, completed)
+        parts = _lot_parts(ctx, lot)
         for comp in components:
             if not isinstance(comp, dict) or _k(comp.get("sourceType")) == "pool":
                 continue
@@ -235,19 +266,21 @@ def _lot_lines(ctx) -> list:
             if not name:
                 continue
             size = str(comp.get("size") or "").strip()
-            qty = lot_receipts._num(comp.get("qty"))
-            if shape is not None:
-                qty = shape.component_qty(comp, qty, received)
-                if not qty:
-                    continue
+            used = [
+                (moment, _to_base(ctx, qty_of(comp), comp.get("unit"), name, size))
+                for moment, qty_of in parts
+            ]
+            total = sum(qty for _moment, qty in used)
+            if not total and not lot_receipts.is_completed(lot["status"]):
+                continue
             lines.append(
                 {
                     "lot": lot,
                     "name": name,
                     "size": size,
                     "key": _item_key(name, size),
-                    "baseQty": _to_base(ctx, qty, comp.get("unit"), name, size),
-                    "moment": moment,
+                    "baseQty": total,
+                    "parts": used,
                 }
             )
     ctx._lot_lines_cache = lines
@@ -328,8 +361,9 @@ def _check_stock_statement(ctx) -> list:
 
     for line in _lot_lines(ctx):
         tally("production", line["lot"]["id"], line["baseQty"])
-        if not held(line["key"], line["moment"]):
-            statements[line["key"]]["production"] += line["baseQty"]
+        statements[line["key"]]["production"] += sum(
+            qty for moment, qty in line["parts"] if not held(line["key"], moment)
+        )
 
     for key, r in merges:
         if not held(key, r["created_at"]):

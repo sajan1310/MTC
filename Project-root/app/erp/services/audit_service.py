@@ -879,6 +879,8 @@ def _check_counts_before_completion(ctx: _Context) -> list:
         r, ptype = lots_info.get(c["lotNumber"], (None, ""))
         if r is None or ptype in JOB_WORK_PROCESS_TYPES or not r["completed_at"]:
             continue
+        if c["ownMoment"]:  # a receipt, judged by its own time
+            continue
         created = r["created_at"]
         if created is None or created == datetime.combine(
             r["production_date"], time.min, tzinfo=created.tzinfo
