@@ -2382,6 +2382,7 @@ App.Stock = {
              data-size="${escapeHtml(item.size)}"
              value="${item.threshold}"
              min="0"
+             step="any"
              onchange="App.Stock.saveThreshold(this)"
              style="width: 80px; font-weight: bold; border-color: #ced4da;">
     </td>
@@ -2768,7 +2769,7 @@ App.Stock = {
     if (!inputEl) return;
     const name = inputEl.getAttribute('data-name');
     const size = inputEl.getAttribute('data-size');
-    const thresholdVal = parseInt(inputEl.value, 10);
+    const thresholdVal = parseFloat(inputEl.value);
 
     if (isNaN(thresholdVal) || 0 > thresholdVal) {
       App.Utils.showToast('Threshold must be a non-negative number.', true);

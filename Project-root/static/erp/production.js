@@ -8149,7 +8149,7 @@ App.Production = {
       const checked = App.Utils.sameText(c.serviceType, preselect) ? 'checked' : '';
       html += `<div class="form-check form-check-inline">
       <input class="form-check-input" type="radio" name="extraChargeType" id="${id}" value="${escapeHtml(c.serviceType)}" data-charge-amount="${c.chargeAmount}" ${checked} onchange="App.Production.refreshPayableHint()">
-      <label class="form-check-label" for="${id}">${escapeHtml(c.serviceType)} (+${formatCurrency(c.chargeAmount)}/unit)</label>
+      <label class="form-check-label" for="${id}">${escapeHtml(c.serviceType)} (+${formatRate(c.chargeAmount)}/unit)</label>
     </div>`;
     });
     optionsEl.innerHTML = html;
@@ -8212,7 +8212,7 @@ App.Production = {
         return;
       }
       let text = `Payable: ${formatCurrency(qty * (rate + extra))} (${this.formatQty(qty)} x ${rate}/unit`;
-      if (extraChargeType) text += ` + ${extraChargeType} ${formatCurrency(extra)}/unit`;
+      if (extraChargeType) text += ` + ${extraChargeType} ${formatRate(extra)}/unit`;
       text += ')';
       if (kept && kept !== cardRate) text += ` Saved rate kept; the rate card says ${cardRate}.`;
       hintEl.innerText = text;

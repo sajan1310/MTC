@@ -362,9 +362,9 @@ App.Issue = {
       <td><input type="text" class="form-control i-item-name" list="itemList" value="${escapeHtml(item.name || '')}" required placeholder="Item name"></td>
       <td><input type="text" class="form-control i-item-size" list="sizeList-${rowUid}" value="${escapeHtml(item.size || '')}" placeholder="Size">
           <datalist class="row-size-list" id="sizeList-${rowUid}"></datalist></td>
-      <td><input type="number" class="form-control i-item-qty" step="0.01" value="${escapeHtml(String(item.qty ?? ''))}" required min="0.01" placeholder="Qty"></td>
+      <td><input type="number" class="form-control i-item-qty" step="any" value="${escapeHtml(String(item.qty ?? ''))}" required min="0.0001" placeholder="Qty"></td>
       <td><input type="text" class="form-control item-unit" list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
-      <td><input type="number" class="form-control i-item-rate" min="0" step="0.01" value="${escapeHtml(String(item.rate ?? ''))}" placeholder="Optional"></td>
+      <td><input type="number" class="form-control i-item-rate" min="0" step="any" value="${escapeHtml(String(item.rate ?? ''))}" placeholder="Optional"></td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>
     </tr>`;
   },

@@ -35,6 +35,7 @@ function loadDesktop() {
     'global.escapeHtml = escapeHtml;',
     'global.toNumber = toNumber;',
     'global.formatCurrency = formatCurrency;',
+    'global.formatRate = formatRate;',
     'global.formatQty = formatQty;',
     'global.dateToInputValue = dateToInputValue;',
     'global.todayIso = todayIso;'

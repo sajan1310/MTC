@@ -21,6 +21,7 @@ function loadGlobals() {
     'global.escapeHtml = escapeHtml;',
     'global.toNumber = toNumber;',
     'global.formatCurrency = formatCurrency;',
+    'global.formatRate = formatRate;',
     'global.formatQty = formatQty;',
   ].join('\n'));
   global.$ = (sel, root = document) => root.querySelector(sel);

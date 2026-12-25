@@ -411,7 +411,7 @@ App.Bill = {
           <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;color:#555;">${escapeHtml(item.narration || '')}</td>
           <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;">${escapeHtml(item.size || '')}</td>
           <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;font-weight:600;">${escapeHtml(String(toNumber(item.qty)))} ${escapeHtml(item.unit || 'Pcs')}</td>
-          <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${formatCurrency(item.price)}</td>
+          <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${formatRate(item.price)}</td>
           <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${escapeHtml(String(item.gstRatePct ?? 0))}%</td>
           <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;color:${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">${formatCurrency(item.lineTotal)}</td>
         </tr>`;
@@ -801,10 +801,10 @@ App.Bill = {
       <td class="labor-col"><select class="form-select b-color-select"></select></td>
       <td><input type="text"   class="form-control b-item-narration" list="narrationList-${rowUid}" value="${escapeHtml(item.narration || '')}">
           <datalist class="row-narration-list" id="narrationList-${rowUid}"></datalist></td>
-      <td><input type="number" class="form-control b-item-qty"                   value="${escapeHtml(String(item.qty ?? ''))}" required>
+      <td><input type="number" class="form-control b-item-qty"   step="any"      value="${escapeHtml(String(item.qty ?? ''))}" required>
           <div class="form-text unit-conv-hint" data-role="unit-conv-hint">${escapeHtml(unitHint)}</div></td>
       <td><input type="text"   class="form-control item-unit"    list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
-      <td><input type="number" class="form-control b-item-price" step="0.01"     value="${escapeHtml(String(item.price ?? ''))}" required>
+      <td><input type="number" class="form-control b-item-price" step="any"      value="${escapeHtml(String(item.price ?? ''))}" required>
           <div class="rate-conflict-info small mt-1" data-role="rate-conflict-info"></div></td>
       <td><input type="number" class="form-control b-item-gst"   step="0.01"     value="${escapeHtml(String(item.gstRatePct ?? 0))}"></td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>

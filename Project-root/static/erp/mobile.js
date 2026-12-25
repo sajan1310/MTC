@@ -622,6 +622,14 @@ MApp.Util = {
     return `₹${this.toNumber(value).toFixed(2)}`;
   },
 
+  // Mirrors formatRate() on desktop: what one unit costs, to four decimals.
+  formatRate(value) {
+    if (!MApp.Access.seesMoney()) return '—';
+    const rate = Number(this.toNumber(value).toFixed(4));
+    const inPaise = rate.toFixed(2);
+    return `₹${Number(inPaise) === rate ? inPaise : rate}`;
+  },
+
   // Phase 6 Round 1 -- the "you're looking at cached data" banner shown
   // when MApp.Api.callCached() fell back to IndexedDB. Reuses the
   // .mb-offline-banner class (already styled, previously only used for
@@ -2414,6 +2422,7 @@ MApp.Print = {
       escapeHtml: MApp.Util.escapeHtml.bind(MApp.Util),
       toNumber: MApp.Util.toNumber.bind(MApp.Util),
       formatCurrency: MApp.Util.formatCurrency.bind(MApp.Util),
+      formatRate: MApp.Util.formatRate.bind(MApp.Util),
       formatNameCase: MApp.Util.formatNameCase.bind(MApp.Util),
       brandColor: MApp.Print.BRAND_COLOR
     };
@@ -7495,7 +7504,7 @@ MApp.Production = {
   _extraChargeLabel() {
     if (!this.selectedExtraChargeType) return 'None';
     return this.selectedExtraChargeAmount
-      ? `${this.selectedExtraChargeType} (+${MApp.Util.formatCurrency(this.selectedExtraChargeAmount)})`
+      ? `${this.selectedExtraChargeType} (+${MApp.Util.formatRate(this.selectedExtraChargeAmount)})`
       : this.selectedExtraChargeType;
   },
 
@@ -7928,11 +7937,11 @@ MApp.Production = {
       hint.style.color = 'var(--mb-enamel-amber-ink)';
       return;
     }
-    let text = `${kept ? 'Saved rate' : 'Rate on file'}: ${MApp.Util.formatCurrency(rate)} per unit.`;
-    if (kept && kept !== this._rate) text += ` The rate card says ${MApp.Util.formatCurrency(this._rate)}.`;
+    let text = `${kept ? 'Saved rate' : 'Rate on file'}: ${MApp.Util.formatRate(rate)} per unit.`;
+    if (kept && kept !== this._rate) text += ` The rate card says ${MApp.Util.formatRate(this._rate)}.`;
     if (qty) {
-      text += ` Payable ${MApp.Util.formatCurrency(qty * (rate + extra))} (${MApp.LotModel.formatQty(qty)} × ${MApp.Util.formatCurrency(rate)}`;
-      if (extra) text += ` + ${this.selectedExtraChargeType} ${MApp.Util.formatCurrency(extra)}`;
+      text += ` Payable ${MApp.Util.formatCurrency(qty * (rate + extra))} (${MApp.LotModel.formatQty(qty)} × ${MApp.Util.formatRate(rate)}`;
+      if (extra) text += ` + ${this.selectedExtraChargeType} ${MApp.Util.formatRate(extra)}`;
       text += ').';
     }
     hint.textContent = text;
@@ -7956,7 +7965,7 @@ MApp.Production = {
     }
     const items = [
       { value: '', label: 'None' },
-      ...charges.map(c => ({ value: c.serviceType, label: `${c.serviceType} (+${MApp.Util.formatCurrency(c.chargeAmount)})`, amount: MApp.Util.toNumber(c.chargeAmount) }))
+      ...charges.map(c => ({ value: c.serviceType, label: `${c.serviceType} (+${MApp.Util.formatRate(c.chargeAmount)})`, amount: MApp.Util.toNumber(c.chargeAmount) }))
     ];
     const picked = await MApp.Picker.open({ title: 'Extra charge', items, selectedValue: this.selectedExtraChargeType });
     if (!picked) return;
@@ -10160,7 +10169,7 @@ MApp.PurchaseHints = {
   rateNote(line) {
     const hint = line.rateHint;
     if (!hint) return '';
-    const rate = MApp.Util.formatCurrency(hint.rate);
+    const rate = MApp.Util.formatRate(hint.rate);
     if (line.priceAuto) return `Filled from ${hint.source}. Type a rate to change it.`;
     if (MApp.Util.toNumber(line.price) !== MApp.Util.toNumber(hint.rate)) return `Last rate ${rate}, from ${hint.source}.`;
     return '';
@@ -11354,15 +11363,15 @@ MApp.Bill = {
       return `<div class="mb-text-sm mb-text-steel" style="margin-top:var(--mb-sp-1);">${MApp.Util.escapeHtml(MApp.PurchaseHints.rateNote(line))}</div>`;
     }
     const esc = v => MApp.Util.escapeHtml(v);
-    const money = v => MApp.Util.formatCurrency(v);
+    const rate = v => MApp.Util.formatRate(v);
     const unit = line.unit || 'unit';
     const poUnit = conflict.poUnit || unit;
     const poSide = MApp.PurchaseHints._k(poUnit) === MApp.PurchaseHints._k(unit)
-      ? `${money(conflict.poRate)}/${esc(poUnit)}`
-      : `${money(conflict.poRate)}/${esc(poUnit)} (${money(conflict.rate)}/${esc(unit)})`;
+      ? `${rate(conflict.poRate)}/${esc(poUnit)}`
+      : `${rate(conflict.poRate)}/${esc(poUnit)} (${rate(conflict.rate)}/${esc(unit)})`;
     return `
       <div class="mb-mt-2" style="display:flex; flex-direction:column; gap:var(--mb-sp-1);">
-        <div class="mb-text-sm" style="color:var(--mb-enamel-amber-ink);">PO ${esc(conflict.poNumber)} rate is ${poSide}; this bill says ${money(conflict.billRate)}/${esc(unit)}.</div>
+        <div class="mb-text-sm" style="color:var(--mb-enamel-amber-ink);">PO ${esc(conflict.poNumber)} rate is ${poSide}; this bill says ${rate(conflict.billRate)}/${esc(unit)}.</div>
         <div style="display:flex; gap:var(--mb-sp-4); flex-wrap:wrap;">
           <button type="button" class="mb-btn-text" style="padding:0;min-height:auto;" onclick="MApp.Bill.usePoRate(${i})">Use PO rate</button>
           <button type="button" class="mb-btn-text" style="padding:0;min-height:auto;" onclick="MApp.Bill.keepBillRate(${i})">Keep bill rate</button>
@@ -13580,7 +13589,7 @@ MApp.Rates = {
             ${ident ? `<span class="mb-card-sub">${ident}</span>` : ''}
           </span>
           <span class="mb-rate-figure">
-            <span class="mb-card-number">${MApp.Util.formatCurrency(bought ? it.lowestRate : it.lowestQuoteRate)}</span>
+            <span class="mb-card-number">${MApp.Util.formatRate(bought ? it.lowestRate : it.lowestQuoteRate)}</span>
             <span class="mb-card-sub">per ${e(it.unit)}${bought ? '' : ', quoted'}</span>
           </span>
         </span>
@@ -13655,7 +13664,7 @@ MApp.Rates = {
   },
 
   _vendorHtml(it, v, lowest, e) {
-    const money = value => MApp.Util.formatCurrency(value);
+    const rate = value => MApp.Util.formatRate(value);
     const latest = v.latest !== null ? it.purchases[v.latest] : null;
     const master = v.masterRate !== null && v.masterRate !== undefined;
     if (!latest) {
@@ -13664,7 +13673,7 @@ MApp.Rates = {
         <div class="mb-rate-vendor" role="listitem">
           <div class="mb-card-row">
             <span class="mb-rate-vendor-name">${e(v.vendor)}</span>
-            <span class="mb-rate-amount">${money(v.masterRate)}</span>
+            <span class="mb-rate-amount">${rate(v.masterRate)}</span>
           </div>
           <div class="mb-card-sub">Items Master rate${saved}</div>
           <div class="mb-card-sub">No bill or PO from this vendor yet</div>
@@ -13678,27 +13687,27 @@ MApp.Rates = {
     const previous = v.previous !== null ? it.purchases[v.previous] : null;
     const now = v.changePct === 0 ? ' · the same now' : v.changePct ? ` · now ${this._changeHtml(v.changePct)}` : '';
     const change = previous
-      ? `<div class="mb-card-sub">Previous ${money(previous.rate)} on ${e(previous.date)}${now}</div>`
+      ? `<div class="mb-card-sub">Previous ${rate(previous.rate)} on ${e(previous.date)}${now}</div>`
       : '';
     return `
       <div class="mb-rate-vendor${isLowest ? ' is-lowest' : ''}" role="listitem">
         <div class="mb-card-row">
           <span class="mb-rate-vendor-name">${e(v.vendor)}</span>
           <span class="mb-rate-figure">
-            <span class="mb-rate-amount">${money(latest.rate)}</span>
+            <span class="mb-rate-amount">${rate(latest.rate)}</span>
             ${badge}
           </span>
         </div>
         <div class="mb-card-sub">Latest: ${this._docLabel(latest, e)} · ${this._datesHtml(latest, e)} · ${this._plural(v.purchaseCount, 'purchase')}</div>
         ${change}
-        ${master ? `<div class="mb-card-sub">Items Master rate ${money(v.masterRate)}</div>` : ''}
+        ${master ? `<div class="mb-card-sub">Items Master rate ${rate(v.masterRate)}</div>` : ''}
       </div>`;
   },
 
   // One bill or PO line: what was entered on it (quantity, unit, price as
   // typed) and the rate that makes, per the unit the item is shown in.
   _purchaseHtml(it, p, e) {
-    const asEntered = `${MApp.Util.formatQty(p.qty)} ${e(p.unit)} at ${MApp.Util.formatCurrency(p.price)}`;
+    const asEntered = `${MApp.Util.formatQty(p.qty)} ${e(p.unit)} at ${MApp.Util.formatRate(p.price)}`;
     const narration = p.narration ? ` · ${e(p.narration)}` : '';
     return `
       <div class="mb-rate-row">
@@ -13707,7 +13716,7 @@ MApp.Rates = {
           <div class="mb-card-sub">${this._datesHtml(p, e)}</div>
           <div class="mb-card-sub">${asEntered}${narration}</div>
         </div>
-        <span class="mb-rate-amount">${MApp.Util.formatCurrency(p.rate)}</span>
+        <span class="mb-rate-amount">${MApp.Util.formatRate(p.rate)}</span>
       </div>`;
   }
 };
@@ -22318,7 +22327,7 @@ MApp.ContractorDetail = {
               <div class="mb-card-title">${MApp.Util.escapeHtml(r.processType)}</div>
               <div class="mb-card-sub">${MApp.Util.escapeHtml(r.size || 'All sizes')}${r.remarks ? ' · ' + MApp.Util.escapeHtml(r.remarks) : ''}</div>
             </div>
-            <div class="mb-card-number">${money(r.ratePerUnit)}</div>
+            <div class="mb-card-number">${MApp.Util.formatRate(r.ratePerUnit)}</div>
           </div>
           <div class="mb-mt-2"><button type="button" class="mb-btn-text" style="padding:0;min-height:auto;color:var(--mb-enamel-red-ink);" data-del-rate="${MApp.Util.escapeHtml(r.processType)}" data-size="${MApp.Util.escapeHtml(r.size || '')}">Delete rate</button></div>
         </div>`).join(''));
@@ -22332,7 +22341,7 @@ MApp.ContractorDetail = {
               <div class="mb-card-title">${MApp.Util.escapeHtml(c.serviceType)}</div>
               ${c.remarks ? `<div class="mb-card-sub">${MApp.Util.escapeHtml(c.remarks)}</div>` : ''}
             </div>
-            <div class="mb-card-number">${money(c.chargeAmount)}</div>
+            <div class="mb-card-number">${MApp.Util.formatRate(c.chargeAmount)}</div>
           </div>
           <div class="mb-mt-2"><button type="button" class="mb-btn-text" style="padding:0;min-height:auto;color:var(--mb-enamel-red-ink);" data-del-charge="${MApp.Util.escapeHtml(c.serviceType)}">Delete charge</button></div>
         </div>`).join(''));

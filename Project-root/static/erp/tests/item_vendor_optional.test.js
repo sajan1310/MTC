@@ -43,7 +43,8 @@ describe('the desktop item dialog', () => {
       read('api.js').replace(/^const Api = /m, 'global.Api = '),
       'global.escapeHtml = escapeHtml;',
       'global.toNumber = toNumber;',
-      'global.formatCurrency = formatCurrency;'
+      'global.formatCurrency = formatCurrency;',
+      'global.formatRate = formatRate;'
     ].join('\n'));
     // eslint-disable-next-line no-eval
     eval(read('print-templates.js').replace(/^const PrintTemplates = /m, 'global.PrintTemplates = '));

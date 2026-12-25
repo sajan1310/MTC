@@ -304,7 +304,7 @@ App.BOM = {
       const colorBadge = c.color
         ? `<span class="badge bg-info text-dark me-1" style="font-size:0.65em;vertical-align:middle;">${escapeHtml(c.color)}</span>`
         : '';
-      return `${groupBadge}${colorBadge}• ${escapeHtml(c.itemName)} [${escapeHtml(c.size || '-')}] (${escapeHtml(String(c.qtyPerProduct))} qty @ ${formatCurrency(c.rate)} from ${escapeHtml(c.vendor || 'Custom')})`;
+      return `${groupBadge}${colorBadge}• ${escapeHtml(c.itemName)} [${escapeHtml(c.size || '-')}] (${escapeHtml(String(c.qtyPerProduct))} qty @ ${formatRate(c.rate)} from ${escapeHtml(c.vendor || 'Custom')})`;
     });
 
     const PREVIEW_LIMIT = 3;
@@ -1166,14 +1166,14 @@ App.BOM = {
           ? v.ratePerBaseUnit
           : v.rate;
         const rateHint = Math.abs(ratePerBaseUnit - v.rate) > 0.0001
-          ? ` <span class="text-muted">(${formatCurrency(ratePerBaseUnit)}/${escapeHtml(item.baseUnit || 'Pcs')})</span>`
+          ? ` <span class="text-muted">(${formatRate(ratePerBaseUnit)}/${escapeHtml(item.baseUnit || 'Pcs')})</span>`
           : '';
 
         radioHtml += `
       <div class="form-check mb-1">
         <input class="form-check-input rate-radio" type="radio" name="rate_vendor_${rowId}" id="${rowId}_v_${vIdx}" value="${escapeHtml(v.vendor)}|${ratePerBaseUnit}" ${checkedAttr} onchange="App.BOM.calculateCost()">
         <label class="form-check-label small text-dark" for="${rowId}_v_${vIdx}">
-          <strong>${escapeHtml(v.vendor)}</strong>: ${formatCurrency(v.rate)}${rateHint}
+          <strong>${escapeHtml(v.vendor)}</strong>: ${formatRate(v.rate)}${rateHint}
         </label>
       </div>
     `;
@@ -1200,7 +1200,7 @@ App.BOM = {
 
     <div class="custom-fields-box mt-1 p-2 bg-light rounded" style="border: 1px dashed #cbd5e1;" ${customChecked ? '' : 'hidden'}>
       <select class="form-select form-select-sm mb-1 custom-vendor-select">${preVendorOption}</select>
-      <input type="number" class="form-control form-control-sm custom-rate-input" placeholder="Rate (₹)" min="0" step="0.01" value="${customRateVal}" oninput="App.BOM.calculateCost()">
+      <input type="number" class="form-control form-control-sm custom-rate-input" placeholder="Rate (₹)" min="0" step="any" value="${customRateVal}" oninput="App.BOM.calculateCost()">
     </div>
   </div>
 `;
@@ -1257,7 +1257,7 @@ App.BOM = {
     </td>
     <td>
       <div class="input-group">
-        <input type="number" class="form-control cost-rate" placeholder="0.00" min="0" step="0.01" value="${rate}" oninput="App.BOM.calculateCost()">
+        <input type="number" class="form-control cost-rate" placeholder="0.00" min="0" step="any" value="${rate}" oninput="App.BOM.calculateCost()">
         <button type="button" class="btn btn-outline-secondary btn-sm" title="Fill rate from this contractor's rate card" onclick="App.BOM.useContractorRate('${rowId}')">Use Rate</button>
       </div>
     </td>

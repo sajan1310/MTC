@@ -47,6 +47,7 @@ App.Print = {
       escapeHtml,
       toNumber,
       formatCurrency,
+      formatRate,
       formatNameCase: App.Utils.formatNameCase.bind(App.Utils),
       sameText: App.Utils.sameText.bind(App.Utils),
       brandColor: App.BRAND_COLOR,

@@ -533,6 +533,7 @@ const PrintTemplates = {
       esc: d.escapeHtml || (typeof escapeHtml === 'function' ? escapeHtml : String),
       num: d.toNumber || (v => Number(v) || 0),
       money: d.formatCurrency || (v => String(Number(v) || 0)),
+      rate: d.formatRate || d.formatCurrency || (v => String(Number(v) || 0)),
       nameCase: d.formatNameCase || (v => String(v == null ? '' : v)),
       sameText: d.sameText || ((a, b) =>
         String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()),
@@ -552,7 +553,7 @@ const PrintTemplates = {
   // checkboxes) wants every time.
   poDocument(po, deps, options) {
     const p = po || {};
-    const { esc, num, money, nameCase, brand } = this._deps(deps);
+    const { esc, num, money, rate, nameCase, brand } = this._deps(deps);
     const opt = options || {};
     const includeRates = opt.includeRates !== false;
     const includeTotal = opt.includeTotal !== false;
@@ -616,7 +617,7 @@ const PrintTemplates = {
         <td style="${tdBase}text-align:center;font-weight:600;">${esc(String(qty))} ${esc(item.unit || 'Pcs')}</td>`;
 
       if (includeRates) {
-        row += `<td style="${tdBase}text-align:right;">${money(price)}</td>`;
+        row += `<td style="${tdBase}text-align:right;">${rate(price)}</td>`;
         if (includeTotal) {
           const lineTotal = qty * price;
           grandTotal += lineTotal;
@@ -643,7 +644,7 @@ const PrintTemplates = {
   // ── Vendor Bill ──────────────────────────────────────────────────────
   billDocument(bill, deps) {
     const b = bill || {};
-    const { esc, num, money, nameCase } = this._deps(deps);
+    const { esc, num, money, rate, nameCase } = this._deps(deps);
 
     this._setText('print-bill-number', b.billNumber || '');
     this._setText('print-bill-date', b.billDate || '');
@@ -671,7 +672,7 @@ const PrintTemplates = {
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;color:#555;">${esc(item.narration || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;">${esc(item.size || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;font-weight:600;">${esc(String(num(item.qty)))} ${esc(item.unit || 'Pcs')}</td>
-        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${money(item.price)}</td>
+        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${rate(item.price)}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${esc(String(item.gstRatePct == null ? 0 : item.gstRatePct))}%</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;color:#6F42C1;-webkit-print-color-adjust:exact;print-color-adjust:exact;">${money(item.lineTotal)}</td>
       </tr>`;
@@ -840,7 +841,7 @@ const PrintTemplates = {
 
   // ── Goods Return Note ────────────────────────────────────────────────
   returnNote(ret, deps) {
-    const { esc, num, nameCase } = this._deps(deps);
+    const { esc, num, rate, nameCase } = this._deps(deps);
     const brandHeader = (deps && deps.brandHeaderHtml) || (() => '');
     const BRAND = '#FD7E14';
 
@@ -854,7 +855,7 @@ const PrintTemplates = {
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;color:#555;">${esc(item.narration || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;">${esc(item.size || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;font-weight:600;">${esc(String(num(item.qty)))} ${esc(item.unit || 'Pcs')}</td>
-        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${formatCurrency(item.price)}</td>
+        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${rate(item.price)}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;color:#555;">${esc(item.reason || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;color:${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">${formatCurrency(item.lineTotal)}</td>
       </tr>`;
@@ -1110,7 +1111,7 @@ const PrintTemplates = {
   // load -- partials/print.html defines the handful they need, scoped to
   // .print-container, so the same markup prints on both shells.
   itemLedgerSections(name, src, deps) {
-    const { esc, num, money } = this._deps(deps);
+    const { esc, num, money, rate } = this._deps(deps);
     const getPendingByItem = (deps && deps.getPendingByItem) || (() => ({}));
     src = src || {};
     const nameLower = name.toLowerCase();
@@ -1174,8 +1175,8 @@ const PrintTemplates = {
     compList.forEach(entry => {
       const vendorInfo = (src.vendors || []).find(vendor => vendor.name.toLowerCase() === entry.vendor.toLowerCase());
       const contact = vendorInfo ? (vendorInfo.contact || vendorInfo.address || '-') : '-';
-      const mRateText = entry.masterRate !== null ? money(entry.masterRate) : '-';
-      const pRateText = entry.latestPoRate !== null ? money(entry.latestPoRate) : '-';
+      const mRateText = entry.masterRate !== null ? rate(entry.masterRate) : '-';
+      const pRateText = entry.latestPoRate !== null ? rate(entry.latestPoRate) : '-';
 
       compHtml += `<tr>
         <td><strong>${esc(entry.size)}</strong></td>
@@ -1314,7 +1315,7 @@ const PrintTemplates = {
         <td><strong class="text-dark">${esc(entry.ref || '-')}</strong></td>
         <td><strong class="text-primary">${esc(entry.party || '-')}</strong></td>
         <td><small class="text-muted">${esc(entry.narration || '-')}</small>${countNote}</td>
-        <td class="text-end">${entry.price !== null && entry.price !== undefined ? money(entry.price) : '-'}</td>
+        <td class="text-end">${entry.price !== null && entry.price !== undefined ? rate(entry.price) : '-'}</td>
         <td class="text-center text-primary fw-bold">${fmtQty(entry.orderQty)}</td>
         <td class="text-center text-success fw-bold">${fmtQty(entry.incomingQty)}${entry.incomingQty ? enteredNote : ''}</td>
         <td class="text-center text-danger fw-bold">${fmtQty(entry.outgoingQty)}${entry.outgoingQty ? enteredNote : ''}</td>
@@ -1592,7 +1593,7 @@ const PrintTemplates = {
   // Desktop prints one or many; the phone had the recipes on screen and no
   // way to put one on paper.
   bomCostSheet(bom, deps) {
-    const { esc, num, money, brand: _brand } = this._deps(deps);
+    const { esc, num, money, rate, brand: _brand } = this._deps(deps);
     const qty = (deps && deps.formatQty) || (v => String(v == null ? '' : v));
     const brandHeader = (deps && deps.brandHeaderHtml) || (() => '');
     const BRAND = '#6610f2';
@@ -1619,7 +1620,7 @@ const PrintTemplates = {
       <td style="padding:6px;border:1px solid #e5e5e5;color:#555;">${esc(c.narration || '-')}</td>
       <td style="padding:6px;border:1px solid #e5e5e5;">${esc(c.vendor || 'Custom')}</td>
       <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;">${Number(num(c.qtyPerProduct).toFixed(4))}</td>
-      <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;">${money(c.rate)}</td>
+      <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;">${rate(c.rate)}</td>
       <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${money(c.lineCost)}</td>
     </tr>`;
       });
@@ -1648,7 +1649,7 @@ const PrintTemplates = {
     (bom.additionalCosts || []).forEach(cost => {
       costsRows += `<tr>
     <td style="padding:6px;border:1px solid #e5e5e5;">${esc(cost.description)}</td>
-    <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${money(cost.rate)}</td>
+    <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${rate(cost.rate)}</td>
   </tr>`;
     });
     const costsSectionHtml = (bom.additionalCosts && bom.additionalCosts.length > 0) ? `

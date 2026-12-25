@@ -679,7 +679,7 @@ App.Client = {
     qtyInput.type = 'number';
     qtyInput.className = 'form-control pi-line-qty';
     qtyInput.min = '0.001';
-    qtyInput.step = '0.001';
+    qtyInput.step = 'any';
     qtyInput.required = true;
 
     const remarksInput = document.createElement('input');

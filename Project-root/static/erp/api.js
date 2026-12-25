@@ -592,6 +592,15 @@ function formatCurrency(value) {
   return `₹${toNumber(value).toFixed(2)}`;
 }
 
+// What one unit costs, to the four decimals a worked-out rate has: 250 a
+// Gross is 1.7361 a piece. As "₹1.74" it doesn't make the amount beside it.
+function formatRate(value) {
+  if (moneyIsHidden()) return '—';
+  const rate = Number(toNumber(value).toFixed(4));
+  const inPaise = rate.toFixed(2);
+  return `₹${Number(inPaise) === rate ? inPaise : rate}`;
+}
+
 // Resolves a sortable Date from a record's ISO timestamp, falling back to
 // its DD/MM/YYYY display date (e.g. PO/Bill poDate/billDate fields).
 function parseRecordDate(rawIso, displayDate) {

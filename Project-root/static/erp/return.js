@@ -521,9 +521,9 @@ App.Return = {
       <td><input type="text"   class="form-control r-item-size"  list="sizeList-${rowUid}" value="${escapeHtml(item.size || '')}">
           <datalist class="row-size-list" id="sizeList-${rowUid}"></datalist></td>
       <td><input type="text"   class="form-control r-item-narration" value="${escapeHtml(item.narration || '')}"></td>
-      <td><input type="number" class="form-control r-item-qty"  step="0.01" value="${escapeHtml(String(item.qty ?? ''))}" required></td>
+      <td><input type="number" class="form-control r-item-qty"  step="any" value="${escapeHtml(String(item.qty ?? ''))}" required></td>
       <td><input type="text"   class="form-control item-unit"   list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
-      <td><input type="number" class="form-control r-item-price" step="0.01"   value="${escapeHtml(String(item.price ?? ''))}"></td>
+      <td><input type="number" class="form-control r-item-price" step="any"   value="${escapeHtml(String(item.price ?? ''))}"></td>
       <td><input type="text"   class="form-control r-item-reason" value="${escapeHtml(item.reason || '')}" placeholder="Defective, excess..."></td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>
     </tr>`;
@@ -889,7 +889,7 @@ App.Wastage = {
       <td><input type="text" class="form-control w-item-name" data-suggest="items" data-suggest-size=".w-item-size" value="${escapeHtml(item.name || '')}" placeholder="Item name"></td>
       <td><input type="text" class="form-control w-item-size" list="sizeList-${rowUid}" value="${escapeHtml(item.size || '')}" placeholder="Size">
           <datalist class="row-size-list" id="sizeList-${rowUid}"></datalist></td>
-      <td><input type="number" class="form-control w-item-qty" step="0.01" value="${escapeHtml(String(item.qty ?? ''))}" min="0.01" placeholder="Qty"></td>
+      <td><input type="number" class="form-control w-item-qty" step="any" value="${escapeHtml(String(item.qty ?? ''))}" min="0.0001" placeholder="Qty"></td>
       <td><input type="text" class="form-control item-unit" list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
       <td><input type="text" class="form-control w-item-reason" value="${escapeHtml(item.reason || '')}" placeholder="e.g. Broken during cutting, Expired…"></td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>

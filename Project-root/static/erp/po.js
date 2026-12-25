@@ -1051,7 +1051,7 @@ App.PO = {
       <td><input type="number" class="form-control item-qty"   min="0" step="any"   value="${escapeHtml(String(item.qty ?? ''))}" required>
           <div class="form-text unit-conv-hint" data-role="unit-conv-hint">${escapeHtml(unitHint)}</div></td>
       <td><input type="text"   class="form-control item-unit"      list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
-      <td><input type="number" class="form-control item-price" min="0" step="0.01"   value="${escapeHtml(String(item.price ?? ''))}" required></td>
+      <td><input type="number" class="form-control item-price" min="0" step="any"    value="${escapeHtml(String(item.price ?? ''))}" required></td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>
     </tr>`;
   },
@@ -1084,7 +1084,7 @@ App.PO = {
     const perUnit = item.purchaseUnit || item.baseUnit || 'Pcs';
     const parts = item.vendors.map(v => {
       const isCurrent = vendorName && (v.vendor || '').trim().toLowerCase() === vendorName;
-      const label = `${escapeHtml(App.Utils.formatNameCase(v.vendor))}: <strong>${formatCurrency(v.rate)}</strong>/${escapeHtml(perUnit)}`;
+      const label = `${escapeHtml(App.Utils.formatNameCase(v.vendor))}: <strong>${formatRate(v.rate)}</strong>/${escapeHtml(perUnit)}`;
       return isCurrent ? `<span class="text-primary">${label}</span>` : label;
     });
 
@@ -1272,7 +1272,7 @@ App.PO = {
         <td>${escapeHtml(r.size)}</td>
         <td>${escapeHtml(r.narration)}</td>
         <td>${escapeHtml(App.Utils.formatNameCase(r.vendor))}</td>
-        <td class="text-end">${formatCurrency(r.rate)}</td>
+        <td class="text-end">${formatRate(r.rate)}</td>
         <td>${escapeHtml(r.lastDate)}</td>
       </tr>`).join('');
 

@@ -34,6 +34,7 @@ function loadDesktop() {
     'global.toNumber = toNumber;',
     'global.formatQty = formatQty;',
     'global.formatCurrency = formatCurrency;',
+    'global.formatRate = formatRate;',
     'global.todayIso = todayIso;'
   ].join('\n'));
   // eslint-disable-next-line no-eval

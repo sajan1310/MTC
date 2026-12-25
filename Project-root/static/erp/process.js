@@ -1187,7 +1187,7 @@ App.Process = {
 
     const rowHtml = `<tr id="${rowId}">
   <td><select class="form-control proc-rate-contractor-select" style="width:100%;"></select></td>
-  <td><input type="number" class="form-control text-end proc-rate-amount" value="${rate && rate.ratePerUnit ? rate.ratePerUnit : 0}" min="0" step="0.01"></td>
+  <td><input type="number" class="form-control text-end proc-rate-amount" value="${rate && rate.ratePerUnit ? rate.ratePerUnit : 0}" min="0" step="any"></td>
   <td><textarea class="form-control proc-rate-remarks" data-one-line rows="1">${escapeHtml((rate && rate.remarks) || '')}</textarea></td>
   <td class="text-center">
     <button type="button" class="btn btn-sm btn-outline-success" onclick="App.Process.saveContractorRateRow('${rowId}')">Save</button>

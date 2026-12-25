@@ -420,8 +420,8 @@ App.Vendor = {
       });
 
       itemsList.forEach(entry => {
-        const mRateText = entry.masterRate !== null ? formatCurrency(entry.masterRate) : '-';
-        const pRateText = entry.latestPoRate !== null ? formatCurrency(entry.latestPoRate) : '-';
+        const mRateText = entry.masterRate !== null ? formatRate(entry.masterRate) : '-';
+        const pRateText = entry.latestPoRate !== null ? formatRate(entry.latestPoRate) : '-';
         rHtml += `<tr>
           <td><strong class="text-primary">${escapeHtml(entry.name)}</strong></td>
           <td><small class="text-muted">${escapeHtml(entry.narration)}</small></td>

@@ -89,6 +89,7 @@ beforeAll(() => {
     'global.escapeHtml = escapeHtml;',
     'global.toNumber = toNumber;',
     'global.formatCurrency = formatCurrency;',
+    'global.formatRate = formatRate;',
     'global.formatQty = formatQty;',
     'global.formatItemsPreview = formatItemsPreview;',
     'global.PO_STATUS = PO_STATUS;',

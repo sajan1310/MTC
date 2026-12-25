@@ -300,7 +300,7 @@ App.Contractor = {
   <td class="text-center">${checkboxCell}</td>
   <td><select class="form-select form-select-sm rate-process-type">${this.buildProcessTypeOptionsHtml(originalProcessType)}</select></td>
   <td><select class="form-select form-select-sm rate-size">${this.buildSizeOptionsHtml(originalSize)}</select></td>
-  <td><input type="number" class="form-control form-control-sm text-end rate-amount" value="${rate.ratePerUnit || 0}" min="0" step="0.01"></td>
+  <td><input type="number" class="form-control form-control-sm text-end rate-amount" value="${rate.ratePerUnit || 0}" min="0" step="any"></td>
   <td><textarea class="form-control form-control-sm rate-remarks" data-one-line rows="1">${escapeHtml(rate.remarks || '')}</textarea></td>
   <td class="text-center">
     <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Contractor.deleteRateRow('${rowId}')">✕</button>
@@ -495,7 +495,7 @@ App.Contractor = {
     return `<tr id="${rowId}" data-original-service-type="${escapeHtml(originalServiceType)}">
   <td class="text-center">${checkboxCell}</td>
   <td><input type="text" class="form-control form-control-sm charge-service-type" value="${escapeHtml(originalServiceType)}" placeholder="e.g. Mounting Tyre/Tube"></td>
-  <td><input type="number" class="form-control form-control-sm text-end charge-amount" value="${charge.chargeAmount || 0}" min="0" step="0.01"></td>
+  <td><input type="number" class="form-control form-control-sm text-end charge-amount" value="${charge.chargeAmount || 0}" min="0" step="any"></td>
   <td><textarea class="form-control form-control-sm charge-remarks" data-one-line rows="1">${escapeHtml(charge.remarks || '')}</textarea></td>
   <td class="text-center">
     <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Contractor.deleteServiceChargeRow('${rowId}')">✕</button>
