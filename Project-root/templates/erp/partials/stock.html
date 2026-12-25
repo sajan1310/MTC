@@ -211,7 +211,8 @@
           <i class="bi bi-info-circle-fill me-2"></i><strong>File Format Requirements</strong>:
           <ul class="mb-0 mt-1 pl-3">
             <li>Supports <strong>.csv</strong>, <strong>.xlsx</strong>, or <strong>.xls</strong> files.</li>
-            <li>Headers must include: <strong>Item Name</strong>, <strong>Size</strong>, and <strong>Quantity</strong>.</li>
+            <li>Headers must include: <strong>Item Name</strong>, <strong>Size</strong> (empty for items without one), and <strong>Quantity</strong> (a number, in the item's Base Unit).</li>
+            <li>Rows that can't be read are listed before anything is stored.</li>
             <li>Existing item records will update their initial stock values (preserving thresholds).</li>
             <li>New items will be added to the stock registry.</li>
           </ul>

@@ -29,6 +29,7 @@ rename path).
 
 from __future__ import annotations
 
+import math
 import time
 from typing import NamedTuple
 
@@ -1223,9 +1224,13 @@ def import_stock_data(conn, cur, items):
         try:
             qty = float(item.get("initialStock"))
         except (TypeError, ValueError):
-            continue
-        if not name or qty < 0:
-            continue
+            qty = -1
+        # The page lists such rows and asks before it leaves them out.
+        if not name or not 0 <= qty < math.inf:
+            raise ValueError(
+                f'"{name or "A row without an item name"}" has no usable quantity. '
+                "Nothing was imported."
+            )
 
         key = _stock_key(name, size)
 

@@ -2858,6 +2858,119 @@ App.Stock = {
     }
   },
 
+  // What an import sheet's rows say: the figures that can be stored, and
+  // every other row with the reason it can't, so that none is passed over in
+  // silence. The headings are the first row that isn't blank; `firstRow` is
+  // the sheet's own number of rows[0].
+  readImportRows(rows, firstRow = 1) {
+    const text = v => String(v ?? '').trim();
+    const heading = rows.findIndex(row => (row || []).some(cell => text(cell)));
+    if (heading === -1 || rows.length < heading + 2) {
+      throw new Error('File does not contain enough data (missing header or content rows).');
+    }
+    const titles = Array.from(rows[heading], text);
+    const headers = titles.map(h => h.toLowerCase());
+
+    const nameIdx = headers.findIndex(h => h.includes('item name') || h === 'item' || h === 'name' || h === 'item_name');
+    if (nameIdx === -1) {
+      throw new Error('Could not find column for "Item Name" in headers.');
+    }
+    // Without it every row used to count for a size called GENERAL, an item
+    // of its own beside the real one.
+    const sizeIdx = headers.includes('size') ? headers.indexOf('size') : headers.findIndex(h => h.includes('size'));
+    if (sizeIdx === -1) {
+      throw new Error('Could not find column for "Size" in headers. Add one, and leave it empty for items without a size.');
+    }
+
+    // "Minimum Stock" is no count of what there is, and a sheet with both an
+    // opening and a closing figure has to say which one is meant.
+    const aCount = i => i !== nameIdx && i !== sizeIdx &&
+      !/\b(min|minimum|max|maximum|low|reorder|re-order|threshold|alert|safety)\b/.test(headers[i]);
+    const named = test => headers.map((h, i) => i).filter(i => aCount(i) && test(headers[i]));
+    const found = [
+      h => h === 'quantity' || h === 'qty',
+      h => h.includes('quantity') || h.includes('qty'),
+      h => h.includes('initial') || h.includes('stock')
+    ].map(named).find(cols => cols.length > 0) || [];
+    if (found.length === 0) {
+      throw new Error('Could not find column for "Quantity" or "Qty" or "Initial Stock" in headers.');
+    }
+    if (found.length > 1) {
+      throw new Error(`More than one column could be the quantity: ${found.map(i => `"${titles[i]}"`).join(', ')}. ` +
+        'Name the right one "Quantity".');
+    }
+    const qtyIdx = found[0];
+
+    const left = [];
+    const byItem = new Map();
+    for (let i = heading + 1; rows.length > i; i++) {
+      const row = rows[i] || [];
+      const name = text(row[nameIdx]);
+      const figure = text(row[qtyIdx]);
+      if (!name && !figure) continue;
+
+      const at = firstRow + i;
+      if (!name) {
+        left.push({ row: at, why: `no item name (quantity ${figure})` });
+        continue;
+      }
+      const size = this._importSize(name, text(row[sizeIdx]));
+      const label = size ? `${name} [${size}]` : name;
+      if (!figure) {
+        left.push({ row: at, why: `${label} has no quantity` });
+        continue;
+      }
+      const qty = Number(/^\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?$/.test(figure) ? figure.replace(/,/g, '') : figure);
+      if (!Number.isFinite(qty) || qty < 0) {
+        left.push({ row: at, why: `${label}: "${figure}" is not a quantity` });
+        continue;
+      }
+
+      const key = `${name}|${size}`.toLowerCase();
+      if (byItem.has(key)) {
+        left.push({ row: byItem.get(key).at, why: `${label} is in row ${at} again, and that figure counts` });
+      }
+      byItem.set(key, { at, item: { name, size, initialStock: qty } });
+    }
+    left.sort((a, b) => a.row - b.row);
+    return { items: Array.from(byItem.values(), r => r.item), left };
+  },
+
+  // GENERAL is what this page and its printed list show for "no size", so a
+  // sheet made from them says it too. It is a size only where one is on file.
+  _importSize(name, size) {
+    if (size.toLowerCase() !== 'general') return size;
+    const onFile = (App.State.globalStock || []).some(r =>
+      App.Utils.sameText(r.name, name) && App.Utils.sameText(r.size || '', size));
+    return onFile ? size : '';
+  },
+
+  async _sendImport(items, leftOut) {
+    const submitBtn = document.getElementById('stockImportSubmitBtn');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.innerText = 'Uploading to Server...';
+    }
+    try {
+      const res = await Api.mutate('importStockData', items);
+      if (!res?.success) {
+        App.Utils.showToast(res?.message || 'Failed to import stock.', true);
+        return;
+      }
+      safeModalHide('importStockModal');
+      App.Utils.showToast((res.message || 'Stock imported successfully.') +
+        (leftOut ? ` Rows left out: ${leftOut}.` : ''), false);
+      await this.loadData();
+    } catch (err) {
+      App.Utils.showToast(err.message || 'Failed to import stock.', true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerText = 'Start Import';
+      }
+    }
+  },
+
   handleImport(e) {
     e.preventDefault();
 
@@ -2899,57 +3012,23 @@ App.Stock = {
         const worksheet = workbook.Sheets[firstSheetName];
 
         const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
-        if (2 > rows.length) {
-          throw new Error('File does not contain enough data (missing header or content rows).');
-        }
-
-        const headers = (rows[0] || []).map(h => String(h || '').trim().toLowerCase());
-
-        const nameIdx = headers.findIndex(h => h.includes('item name') || h === 'item' || h === 'name' || h === 'item_name');
-        const sizeIdx = headers.findIndex(h => h === 'size' || h.includes('size'));
-        const qtyIdx = headers.findIndex(h => h.includes('quantity') || h.includes('qty') || h.includes('initial') || h.includes('stock'));
-
-        if (nameIdx === -1) {
-          throw new Error('Could not find column for "Item Name" in headers.');
-        }
-        if (qtyIdx === -1) {
-          throw new Error('Could not find column for "Quantity" or "Qty" or "Initial Stock" in headers.');
-        }
-
-        const items = [];
-        for (let i = 1; rows.length > i; i++) {
-          const row = rows[i];
-          if (!row || row.length === 0) continue;
-
-          const name = String(row[nameIdx] || '').trim();
-          const size = sizeIdx !== -1 ? String(row[sizeIdx] || '').trim() : 'GENERAL';
-          const qty = Number(row[qtyIdx]);
-
-          if (name && !isNaN(qty) && qty >= 0) {
-            items.push({
-              name: name,
-              size: size,
-              initialStock: qty
-            });
-          }
-        }
+        const firstRow = XLSX.utils.decode_range(worksheet['!ref'] || 'A1').s.r + 1;
+        const { items, left } = this.readImportRows(rows, firstRow);
+        const why = left.slice(0, 10).map(l => `Row ${l.row}: ${l.why}`)
+          .concat(left.length > 10 ? [`and ${left.length - 10} more`] : []).join('\n');
 
         if (items.length === 0) {
-          throw new Error('No valid item records found in the file. Check item names and quantity numbers.');
+          throw new Error(`No row can be read.${why ? `\n${why}` : ''}`);
         }
-
-        if (submitBtn) {
-          submitBtn.innerText = 'Uploading to Server...';
+        if (left.length === 0) {
+          await this._sendImport(items, 0);
+          return;
         }
-
-        const res = await Api.mutate('importStockData', items);
-
-        safeModalHide('importStockModal');
-        App.Utils.showToast(res?.message || 'Stock imported successfully.', !res?.success);
-
-        if (res?.success) {
-          await this.loadData();
-        }
+        App.Utils.confirmAction(
+          `${left.length} of ${items.length + left.length} rows will be left out:\n\n${why}\n\n` +
+          `Import the other ${items.length}?`,
+          () => this._sendImport(items, left.length)
+        );
       } catch (err) {
         App.Utils.showToast('Failed to parse and import file: ' + err.message, true);
       } finally {

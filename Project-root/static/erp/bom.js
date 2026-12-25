@@ -585,6 +585,16 @@ App.BOM = {
     }
   },
 
+  // A process component's quantity as a product lists it. A process may say
+  // "3 Dozen"; a product has no unit beside its quantity, and is costed per
+  // Base Unit. '' when the two can't be converted.
+  _qtyInBaseUnit(c) {
+    if (!c.unit) return c.qtyPerUnit;
+    const record = App.Utils.findItemRecord(c.itemName, c.size);
+    const per = App.Utils.baseUnitsPer(c.unit, c.sourceType === 'POOL' ? App.Utils.poolUnitItem(record) : record);
+    return per === null ? '' : Math.round(c.qtyPerUnit * per * 1e6) / 1e6;
+  },
+
   // Imports a Process's predefined recipe (components + qty) as a new
   // component group, plus one Additional Cost row per contractor rate
   // card entry for that process -- a one-time copy, not a live link.
@@ -610,12 +620,23 @@ App.BOM = {
     try {
       const [compRes, rateRes] = await Promise.all([
         Api.call('getProcessComponentsData', processId),
-        Api.call('getContractorRatesData')
+        Api.call('getContractorRatesData'),
+        App.Unit.ensureLoaded()
       ]);
 
-      const components = compRes.success ? (compRes.data || []) : [];
+      // Nothing is imported from half an answer: it would read as a process
+      // without components, or without a contractor's rate.
+      const refused = [compRes, rateRes].find(r => !r?.success);
+      if (refused) throw new Error(refused.message || 'Failed to import process');
+
+      const components = compRes.data || [];
+      const unconverted = [];
       this.addGroup(process.processId, components.length > 0
-        ? components.map(c => ({ itemName: c.itemName, size: c.size, narration: c.narration, qtyPerProduct: c.qtyPerUnit }))
+        ? components.map(c => {
+          const qty = this._qtyInBaseUnit(c);
+          if (qty === '') unconverted.push(`${c.itemName}${c.size ? ` [${c.size}]` : ''} (${c.qtyPerUnit} ${c.unit})`);
+          return { itemName: c.itemName, size: c.size, narration: c.narration, qtyPerProduct: qty };
+        })
         : null);
 
       // Rate Card is keyed by (Contractor, Process Type, Size), not this
@@ -623,9 +644,8 @@ App.BOM = {
       // the process's own Type + Size.
       const processTypeLower = (process.processType || '').toLowerCase();
       const processSize = App.Utils.getSizeFromOutputItemName(process.outputItemName);
-      const rates = rateRes.success
-        ? (rateRes.data || []).filter(r => r.processType.toLowerCase() === processTypeLower && r.size.toLowerCase() === processSize.toLowerCase())
-        : [];
+      const rates = (rateRes.data || []).filter(r =>
+        r.processType.toLowerCase() === processTypeLower && r.size.toLowerCase() === processSize.toLowerCase());
       rates.forEach(r => {
         this.addCostRow({
           description: `${process.processName} - Contractor`,
@@ -640,6 +660,9 @@ App.BOM = {
 
       const costNote = rates.length > 0 ? ` and ${rates.length} contractor cost line(s)` : ' (no contractor rate card entry found for this process — add a cost line manually if needed)';
       App.Utils.showToast(`Imported "${process.processName}" recipe${costNote}.`, false);
+      if (unconverted.length > 0) {
+        App.Utils.showToast(`Fill in the quantity in Base Units, which these can't be converted to: ${unconverted.join(', ')}.`, true);
+      }
     } catch (err) {
       App.Utils.showToast(err.message || 'Failed to import process', true);
     } finally {
