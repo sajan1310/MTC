@@ -38,6 +38,8 @@ from datetime import datetime
 
 from psycopg2 import sql
 
+from . import locks
+
 SCHEMA = "erp"
 
 # Suffixes are only ever reached by same-second saves, so single digits are
@@ -71,7 +73,11 @@ def next_document_number(
     Only AUTO-GENERATED numbers should come through here. A duplicate the
     user typed themselves must still be an error, because there the message
     is something they can act on.
+
+    Two saves at the same instant take turns, one kind of document at a time:
+    the second waits for the first to be stored, and then sees its number.
     """
+    locks.lock_keys(cur, locks.DOCUMENT_NUMBER, [table])
     base = build_base(prefix, now)
 
     taken = sql.SQL(

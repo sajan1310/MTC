@@ -375,6 +375,11 @@ def _generate_lot_number(cur, lot_prefix: str) -> str:
     final say on shape (LIKE can't express "digits only", and % would also
     match e.g. LOT-AB-01-REWORK).
 
+    One lot at a time, whatever the prefix: two saves within the time one
+    takes used to read the same highest number and both use the next. A
+    PI/Estimate asks for one per product line, in the lines' order, so a
+    lock per prefix could leave two of them waiting for each other.
+
     LIKE metacharacters in the prefix are escaped as defence in depth only:
     save_process already constrains Lot Prefix to 1-6 letters/digits, so
     none can occur today. It is one line because the failure it prevents is
@@ -384,6 +389,7 @@ def _generate_lot_number(cur, lot_prefix: str) -> str:
     prefix = str(lot_prefix or "").strip().upper()
     pattern = re.compile(rf"^LOT-{re.escape(prefix)}-(\d+)$", re.IGNORECASE)
     like_prefix = prefix.replace("\\", r"\\").replace("%", r"\%").replace("_", r"\_")
+    locks.lock_namespace(cur, locks.LOT_NUMBER)
     cur.execute(
         "SELECT lot_number FROM erp.production WHERE lower(lot_number) LIKE lower(%s)",
         (f"LOT-{like_prefix}-%",),

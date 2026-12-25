@@ -15,9 +15,11 @@ from __future__ import annotations
 import time
 import uuid
 
+import psycopg2.errors
 from flask import current_app, jsonify, request
 from flask_login import current_user, login_required
 
+import database
 from app.middleware.request_id import get_request_id
 
 from . import erp_rpc_bp
@@ -43,6 +45,34 @@ from .services.roles_service import (
 # Anything else reaching this handler is a bug, not a validation message,
 # and must not be shown to the user verbatim -- see the except block below.
 _DOMAIN_ERROR_TYPES = (ValueError, RuntimeError)
+
+# What the database says to one of two saves made at the same instant: the
+# other one stored the same number or name first, or each was waiting for what
+# the other had locked.
+_LOST_A_RACE = (psycopg2.errors.UniqueViolation, psycopg2.errors.DeadlockDetected)
+_RACE_ATTEMPTS = 3
+
+
+def _run(spec: RpcSpec, args: list):
+    """Call the method, again if another save got in first.
+
+    Every check of the form "is this number taken?" had just been passed, so
+    all that was known was a constraint's name, and the person read "Something
+    went wrong on our end". Run again, the same checks see the other save and
+    give their own answer, or the save simply goes through. Only while nothing
+    of it has been stored, and with the form as it was sent: a method may
+    change the one it is given.
+    """
+    for attempt in range(1, _RACE_ATTEMPTS + 1):
+        stored = database.commit_count()
+        try:
+            return spec.func(*args)
+        except _LOST_A_RACE:
+            if attempt == _RACE_ATTEMPTS or database.commit_count() != stored:
+                raise
+            current_app.logger.info("%s lost a race; running it again", spec.name)
+            args = (request.get_json(cache=False) or {}).get("args") or []
+    raise AssertionError("unreachable")
 
 
 def _deny(spec: RpcSpec, reason: str, message: str):
@@ -236,7 +266,7 @@ def call(method: str):
     started_at = time.perf_counter()
     try:
         try:
-            result = spec.func(*args)
+            result = _run(spec, args)
         except _DOMAIN_ERROR_TYPES as exc:
             # Expected, user-correctable (bad input, business-rule violation) --
             # safe to show verbatim, same behaviour as before this change.

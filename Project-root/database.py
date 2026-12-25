@@ -224,6 +224,12 @@ def connection_depth() -> int:
     return getattr(_nesting, "depth", 0)
 
 
+def commit_count() -> int:
+    """How many transactions this thread has committed. Unchanged around a
+    piece of work that failed, it says that nothing of it was stored."""
+    return getattr(_nesting, "commits", 0)
+
+
 @contextmanager
 def allow_nested_connections():
     """Suspend the nesting guard for a block that genuinely needs two
@@ -348,6 +354,7 @@ def get_conn(cursor_factory=None, autocommit=False):
         # Commit transaction if not in autocommit mode
         if not autocommit:
             conn.commit()
+        _nesting.commits = commit_count() + 1
 
     except psycopg2.OperationalError as e:
         # Connection-level error (network, server crash, etc.)
