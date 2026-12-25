@@ -1,7 +1,12 @@
 FROM python:3.12-slim
 
+# The app reads this clock for "today": the default date of every new entry,
+# today's dispatches, month-to-date totals. A container runs in UTC, where
+# today only begins at 05:30 in the morning in India. deploy/provision.sh sets
+# the same zone, and database.py pins it on every connection (DB_TIMEZONE).
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    TZ=Asia/Kolkata
 
 WORKDIR /app
 
@@ -20,7 +25,7 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libpq-dev gcc \
-        postgresql-client \
+        postgresql-client tzdata \
         libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 \
         fonts-noto-core \
     && rm -rf /var/lib/apt/lists/*

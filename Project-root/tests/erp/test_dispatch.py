@@ -756,9 +756,7 @@ def test_the_order_fills_in_the_client_and_its_own_spelling(order_of_ten):
     assert (row["orderNumber"], row["clientName"]) == (o.number, o.owner)
 
 
-def test_a_bill_already_on_a_wrong_order_can_still_be_corrected(
-    erp_app, order_of_ten
-):
+def test_a_bill_already_on_a_wrong_order_can_still_be_corrected(erp_app, order_of_ten):
     """Saved before this was checked: its GR number can be added, and its
     order put right, but it can't be moved to another wrong one."""
     o = order_of_ten
@@ -783,9 +781,7 @@ def test_a_bill_already_on_a_wrong_order_can_still_be_corrected(
     assert right["success"] is True, right["message"]
 
 
-def test_a_product_the_order_does_not_have_is_noted(
-    erp_app, erp_client, order_of_ten
-):
+def test_a_product_the_order_does_not_have_is_noted(erp_app, erp_client, order_of_ten):
     token = _get_bom_token(erp_app, erp_client)
     name, product_id = _save_bom_product(erp_client, token)
     _payload, process_id = _save_process(erp_client, isFinalStage=True)

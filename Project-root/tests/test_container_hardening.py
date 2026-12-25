@@ -129,6 +129,27 @@ def test_get_backup_dir_falls_back_when_nothing_is_configured(app, monkeypatch):
     assert resolved.replace("\\", "/").endswith("/backups")
 
 
+# ── The clock ────────────────────────────────────────────────────────────
+
+
+def test_the_container_runs_on_the_business_clock(dockerfile):
+    """A container is in UTC until told otherwise, and there "today" -- the
+    default date of every new entry -- only begins at 05:30 in India."""
+    from config import Config
+
+    zones = [
+        arg.split("TZ=", 1)[1].split()[0]
+        for name, arg in _instructions(dockerfile)
+        if name == "ENV" and "TZ=" in arg
+    ]
+    assert zones == [Config.DB_TIMEZONE]
+    # Without the zone files TZ is read as UTC, with no error.
+    assert "tzdata" in dockerfile
+
+    compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    assert compose["services"]["postgres"]["environment"]["TZ"] == zones[0]
+
+
 # ── Backups survive the container ────────────────────────────────────────
 
 

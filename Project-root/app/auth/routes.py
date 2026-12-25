@@ -737,9 +737,6 @@ def api_forgot_password():
         if user_exists:
             token = generate_reset_token(email)
             reset_url = url_for("auth.reset_password", token=token, _external=True)
-            current_app.logger.info(
-                f"[ForgotPassword] Reset link for {email}: {reset_url}"
-            )
 
             if current_app.config.get("MAIL_SERVER"):
                 if not send_reset_email(email, reset_url):
@@ -751,6 +748,12 @@ def api_forgot_password():
                         f"[ForgotPassword] Email send FAILED for {email} -- see above"
                     )
             else:
+                # The log is the only way the link can reach anyone here: an
+                # administrator passes it on (DEPLOYMENT.md, LAN section 2).
+                # Where mail is set up it goes to its owner and nowhere else.
+                current_app.logger.info(
+                    f"[ForgotPassword] Reset link for {email}: {reset_url}"
+                )
                 # No SMTP configured -- surface the link directly in
                 # dev/test so the flow is testable end to end. NEVER do this
                 # outside dev/testing: it would let anyone who submits an

@@ -170,6 +170,30 @@ def test_a_deactivated_account_cannot_reset_its_password(client, app, account):
     assert _hash_of(account["user_id"]) == before
 
 
+@pytest.mark.parametrize("mail_server", ["smtp.example.invalid", None])
+def test_the_link_is_logged_only_where_it_cannot_be_mailed(
+    app, account, monkeypatch, caplog, mail_server
+):
+    """On the factory LAN an administrator reads it from the log and passes it
+    on. With mail set up it is for the owner of the mailbox alone."""
+    import app.auth.routes as routes
+
+    monkeypatch.setitem(app.config, "MAIL_SERVER", mail_server)
+    mailed = []
+    monkeypatch.setattr(
+        routes, "send_reset_email", lambda to, url: mailed.append((to, url)) or True
+    )
+    with caplog.at_level("DEBUG"):
+        response = app.test_client().post(
+            "/auth/api/forgot-password", json={"email": account["email"]}
+        )
+
+    assert response.status_code == 200
+    assert ("/auth/reset-password/" in caplog.text) is (mail_server is None)
+    assert [to for to, _url in mailed] == ([account["email"]] if mail_server else [])
+    assert all("/auth/reset-password/" in url for _to, url in mailed)
+
+
 def test_no_token_is_issued_for_a_deactivated_account(app, account):
     with database.get_conn() as (_c, cur):
         cur.execute(

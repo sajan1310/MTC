@@ -49,6 +49,12 @@ SECRET_KEY=your-super-secret-key-min-32-chars-random
 FLASK_ENV=production
 ENV=production
 
+# === The clock ===
+# Must be set on the host or platform itself: hosted containers run in UTC,
+# where "today" only begins at 05:30 in the morning in India. The Docker image
+# and deploy/provision.sh already set it.
+TZ=Asia/Kolkata
+
 # === Database Configuration ===
 DATABASE_URL=postgresql://user:password@host:5432/dbname
 DB_POOL_MIN=4
@@ -159,6 +165,7 @@ railway variables set SECRET_KEY=$(python -c "import secrets; print(secrets.toke
 railway variables set GOOGLE_CLIENT_ID="your-client-id"
 railway variables set GOOGLE_CLIENT_SECRET="your-secret"
 railway variables set BASE_URL="https://your-app.up.railway.app"
+railway variables set TZ="Asia/Kolkata"
 ```
 
 #### Step 5: Deploy
@@ -214,6 +221,7 @@ SECRET_KEY=<generated-secret>
 GOOGLE_CLIENT_ID=<your-client-id>
 GOOGLE_CLIENT_SECRET=<your-secret>
 BASE_URL=https://inventory-management.onrender.com
+TZ=Asia/Kolkata
 ```
 
 #### Step 4: Deploy
@@ -256,6 +264,7 @@ heroku config:set SECRET_KEY=$(python -c "import secrets; print(secrets.token_he
 heroku config:set GOOGLE_CLIENT_ID="your-client-id"
 heroku config:set GOOGLE_CLIENT_SECRET="your-secret"
 heroku config:set BASE_URL="https://your-app-name.herokuapp.com"
+heroku config:set TZ="Asia/Kolkata"
 ```
 
 #### Step 5: Deploy

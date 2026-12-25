@@ -60,6 +60,9 @@ COPY . .
 # Set Python path
 ENV PATH=/root/.local/bin:$PATH
 
+# The app reads this clock for "today"; a container is in UTC until told otherwise
+ENV TZ=Asia/Kolkata
+
 # Create non-root user
 RUN useradd -m -u 1000 appuser && \
     chown -R appuser:appuser /app

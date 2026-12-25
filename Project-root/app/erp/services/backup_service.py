@@ -41,6 +41,11 @@ _SCHEDULER_CHECK_INTERVAL = 3600
 # Nightly backup interval in seconds (24 hours)
 _NIGHTLY_INTERVAL_SECONDS = 24 * 3600
 
+# A backup that failed is tried again this long after. Waiting out the day
+# left the site without that night's snapshot for the price of one full disk
+# or one restart of Postgres.
+_RETRY_INTERVAL_SECONDS = 3600
+
 # In-memory record of the last backup attempt
 _LAST_BACKUP_STATUS: Dict[str, Any] = {
     "timestamp": None,
@@ -565,21 +570,24 @@ def _run_scheduled_backup_safely() -> None:
             # and the next holder of the advisory lock ran a full backup
             # regardless of the one an hour earlier.
             run = _read_run_state()
-            last_time_str = None
-            if run and isinstance(run.get("result"), dict):
-                last_time_str = run["result"].get("timestamp")
-            if not last_time_str:
+            last = run.get("result") if run else None
+            if not isinstance(last, dict) or not last.get("timestamp"):
                 with _STATUS_LOCK:
-                    last_time_str = _LAST_BACKUP_STATUS.get("timestamp")
+                    last = dict(_LAST_BACKUP_STATUS)
 
             should_run = False
-            if not last_time_str:
+            if not last.get("timestamp"):
                 should_run = True
             else:
+                wait = (
+                    _RETRY_INTERVAL_SECONDS
+                    if last.get("status") == "FAILED"
+                    else _NIGHTLY_INTERVAL_SECONDS
+                )
                 try:
-                    last_time = datetime.datetime.fromisoformat(last_time_str)
+                    last_time = datetime.datetime.fromisoformat(last["timestamp"])
                     elapsed = (datetime.datetime.now() - last_time).total_seconds()
-                    if elapsed >= _NIGHTLY_INTERVAL_SECONDS:
+                    if elapsed >= wait:
                         should_run = True
                 except Exception:
                     should_run = True
