@@ -79,7 +79,7 @@ App.Vendor = {
   // Everything a ledger is made of, as it is now. Read again within seconds,
   // the lists come from api.js's own memory.
   loadDocuments() {
-    return Promise.all([App.PO, App.Bill, App.Return, App.Issue].map(page => page && page.loadData()));
+    return Promise.all([App.PO, App.Bill, App.Return, App.Issue, App.Wastage].map(page => page && page.loadData()));
   },
 
   filterData(searchTerm) {
@@ -308,14 +308,15 @@ App.Vendor = {
     if (printBtn) printBtn.disabled = false;
   },
 
-  // Shared with MApp (print-templates.js) -- four collections merged into
-  // one dated run, and the phone has all four.
+  // Shared with MApp (print-templates.js) -- five collections merged into
+  // one dated run, and the phone has them all.
   calculateLedgerAndPending(vendorName) {
     return PrintTemplates.vendorLedger(vendorName, {
       pos: App.State.globalPOs,
       bills: App.State.globalBills,
       returns: App.State.globalReturns,
-      issues: App.State.globalIssues
+      issues: App.State.globalIssues,
+      wastage: App.State.globalWastage
     }, App.Print ? App.Print.templateDeps() : {});
   },
 
@@ -327,8 +328,8 @@ App.Vendor = {
       // Zero is a real balance here (everything received has gone back),
       // so it prints "0" -- unlike the qty columns above, where "-" means
       // "this document had no quantity of that kind". Negative means more
-      // was returned or issued than ever came in, which is worth seeing
-      // rather than clamping.
+      // was returned, issued or written off than ever came in, which is
+      // worth seeing rather than clamping.
       const balanceCell = entry => {
         if (entry.balance === null || entry.balance === undefined) {
           return '<span class="text-muted">-</span>';
@@ -348,7 +349,7 @@ App.Vendor = {
           <td class="text-center text-success fw-bold">${entry.incomingQty || '-'}</td>
           <td class="text-center text-danger fw-bold">${entry.outgoingQty || '-'}</td>
           <td class="text-center fw-bold">${balanceCell(entry)}</td>
-          <td class="fw-bold text-end">${formatCurrency(entry.value)}</td>
+          <td class="fw-bold text-end">${entry.value == null ? '-' : formatCurrency(entry.value)}</td>
         </tr>`;
       });
       lBody.innerHTML = lHtml || '<tr><td colspan="9" class="text-center text-muted p-4">No transaction history found.</td></tr>';
@@ -488,7 +489,8 @@ App.Vendor = {
       pos: App.State.globalPOs,
       bills: App.State.globalBills,
       returns: App.State.globalReturns,
-      issues: App.State.globalIssues
+      issues: App.State.globalIssues,
+      wastage: App.State.globalWastage
     }, {
       ...App.Print.templateDeps(),
       brandHeaderHtml: b => App.Print.brandHeaderHtml(b)

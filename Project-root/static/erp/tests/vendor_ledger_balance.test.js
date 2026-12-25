@@ -2,7 +2,7 @@
  * Vendor Ledger running balance.
  *
  * The column answers "net units taken from this vendor to date": bills add,
- * returns and issues subtract. Two properties decide whether it is truthful,
+ * returns, issues and wastage subtract. Two properties decide whether it is truthful,
  * and both are easy to break by editing calculateLedgerAndPending without
  * noticing the balance depends on it:
  *
@@ -71,6 +71,7 @@ beforeEach(() => {
   App.State.globalBills = [];
   App.State.globalReturns = [];
   App.State.globalIssues = [];
+  App.State.globalWastage = [];
 });
 
 describe('Vendor Ledger running balance', () => {
@@ -104,6 +105,34 @@ describe('Vendor Ledger running balance', () => {
       { ref: 'B-1', balance: 50 },
       { ref: 'I-1', balance: 38 },
     ]);
+  });
+
+  test('wastage that names the vendor subtracts, in base units, and has no amount', () => {
+    App.State.globalBills = [{
+      vendor: VENDOR, billNumber: 'B-1', billDate: '01/01/2026',
+      items: [{ name: 'Spoke', qty: 2, unit: 'Gross', baseQty: 288 }], totalAmount: 500
+    }];
+    App.State.globalIssues = [{
+      vendor: VENDOR, issueId: 'I-1', date: '02/01/2026', items: [{ name: 'Spoke', qty: 8 }], totalValue: 1
+    }];
+    App.State.globalWastage = [
+      { vendor: VENDOR.toUpperCase(), wastageId: 'W-1', date: '02/01/2026', totalQty: 3, items: [
+        { name: 'Spoke', qty: 1, unit: 'Gross', baseQty: 144, sourceType: 'ITEM' },
+        { name: 'Frame', qty: 2, unit: 'Pcs', baseQty: 2, sourceType: 'POOL', color: 'Red', productTag: 'Kalpi' }
+      ] },
+      { vendor: 'Someone Else', wastageId: 'W-2', date: '02/01/2026', items: [{ name: 'Spoke', qty: 5 }] },
+      { vendor: '', wastageId: 'W-3', date: '02/01/2026', items: [{ name: 'Spoke', qty: 7 }] }
+    ];
+
+    expect(balancesInDateOrder(VENDOR)).toEqual([
+      { ref: 'B-1', balance: 288 },
+      { ref: 'I-1', balance: 280 },
+      { ref: 'W-1', balance: 134 },
+    ]);
+    expect(ledgerFor(VENDOR)[0]).toMatchObject({
+      type: 'Wastage', incomingQty: 0, outgoingQty: 146, value: null,
+      items: 'Spoke (1 Gross), Frame (Red · Kalpi, 2 Pcs)'
+    });
   });
 
   test('a PO carries no balance and does not move the running total', () => {

@@ -14174,7 +14174,10 @@ MApp.Directory = {
     try {
       src = await MApp.Print.sources(isClient
         ? { dispatches: ['getDispatchData'], orders: ['getClientOrdersData'] }
-        : { pos: ['getPOData'], bills: ['getBillData'], returns: ['getReturnData'], issues: ['getIssueData'] });
+        : {
+          pos: ['getPOData'], bills: ['getBillData'], returns: ['getReturnData'],
+          issues: ['getIssueData'], wastage: ['getWastageData']
+        });
     } catch (err) {
       MApp.Toast.error('Could not load the whole ledger: ' + (err.message || ''));
       return undefined;
@@ -14242,7 +14245,7 @@ MApp.Directory = {
           <td class="text-center text-success fw-bold">${entry.incomingQty || '-'}</td>
           <td class="text-center text-danger fw-bold">${entry.outgoingQty || '-'}</td>
           <td class="text-center fw-bold">${balanceCell(entry)}</td>
-          <td class="fw-bold text-end">${MApp.Util.formatCurrency(entry.value)}</td>
+          <td class="fw-bold text-end">${entry.value == null ? '-' : MApp.Util.formatCurrency(entry.value)}</td>
         </tr>`;
     });
     return lHtml || '<tr><td colspan="9" class="text-center text-muted p-4">No transaction history found.</td></tr>';

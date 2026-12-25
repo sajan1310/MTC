@@ -5,7 +5,8 @@
  * lists, and those were read once: a bill entered on another computer stayed
  * out of the vendor's ledger, its Pending badge, its print and its PDF until
  * the page was reloaded. The PDF also left out every "Stock Issued" line
- * unless the Issue page had been opened first.
+ * unless the Issue page had been opened first. Wastage logged against a vendor
+ * was in none of them.
  */
 
 'use strict';
@@ -21,6 +22,7 @@ const PO = { poNumber: '1001', vendor: 'Acme', grandTotal: 50, ...dated('poDate'
 const BILL = { billNumber: 'B-1', vendor: 'Acme', totalAmount: 50, ...dated('billDate', 10) };
 BILL.items[0].poNumber = '1001';
 const ISSUE = { issueId: 'ISS-1', vendor: 'Acme', issuedTo: 'Acme', totalQty: 3, ...dated('date', 3) };
+const WASTAGE = { wastageId: 'WST-1', vendor: 'Acme', totalQty: 2, ...dated('date', 2) };
 const ORDER = {
   orderNumber: 'PI-1', orderDate: '20/12/2026', clientName: 'Rita', status: 'Order Confirmed',
   lines: [{ productId: 'P1', productName: 'Bicycle', qty: 4, rate: 9 }]
@@ -43,7 +45,7 @@ beforeEach(() => {
     getVendorsData: [{ name: 'Acme' }],
     getItemsData: [{ name: 'Rim', size: '', baseUnit: 'Pcs', vendors: [] }],
     getClientsData: [{ name: 'Rita' }],
-    getPOData: [PO], getBillData: [], getReturnData: [], getIssueData: [],
+    getPOData: [PO], getBillData: [], getReturnData: [], getIssueData: [], getWastageData: [],
     getClientOrdersData: [], getDispatchData: [],
     getItemLedgerData: { entries: [{ kind: 'BILL', ref: 'B-0', date: '01/12/2026' }] }
   };
@@ -68,14 +70,18 @@ describe('the Vendors page', () => {
 
   test('opens a ledger with everything entered up to now, and prints it only then', async () => {
     await App.Navigation._loadTab('vendorMaster');
-    Object.assign(file, { getBillData: [BILL], getIssueData: [ISSUE] });
+    Object.assign(file, { getBillData: [BILL], getIssueData: [ISSUE], getWastageData: [WASTAGE] });
     const print = document.getElementById('btn-print-vendor-ledger');
 
     const opened = App.Vendor.openProfileModal('Acme');
     expect(print.disabled).toBe(true);
     await opened;
 
-    expect(refs('vendorLedgerBody').sort()).toEqual(['B-1', 'ISS-1', 'PO-1001']);
+    expect(refs('vendorLedgerBody').sort()).toEqual(['B-1', 'ISS-1', 'PO-1001', 'WST-1']);
+    // Nothing was paid or refunded for it, so no amount is shown.
+    const [wastage] = document.getElementById('vendorLedgerBody').rows;
+    expect([...wastage.cells].map(td => td.textContent)).toEqual(
+      ['20/12/2026', 'Wastage', 'WST-1', 'Rim (2 Pcs)', '-', '-', '2', '5', '-']);
     expect(print.disabled).toBe(false);
   });
 
@@ -94,12 +100,13 @@ describe('the Vendors page', () => {
       return build(vendors[0]);
     }],
     ['Download PDFs', () => App.Vendor.bulkDownloadPDF(), () => App.Print.downloadMany.mock.calls[0][0][0].html]
-  ])('%s has the stock issued, and the latest bill', async (_button, press, sheet) => {
+  ])('%s has the stock issued, the wastage, and the latest bill', async (_button, press, sheet) => {
     await App.Navigation._loadTab('vendorMaster');
-    Object.assign(file, { getBillData: [BILL], getIssueData: [ISSUE] });
+    Object.assign(file, { getBillData: [BILL], getIssueData: [ISSUE], getWastageData: [WASTAGE] });
     App.State.selectedVendors = ['Acme'];
     await press();
     expect(sheet()).toContain('ISS-1');
+    expect(sheet()).toContain('WST-1');
     expect(sheet()).toContain('B-1');
   });
 });

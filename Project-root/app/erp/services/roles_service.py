@@ -159,7 +159,9 @@ _PURCHASE_HISTORY = frozenset(
 _PROCESS_LISTS = frozenset({"getProcessData", "getProcessColorGroups"})
 
 LOOKUPS_BY_TAB = {
-    "vendorMaster": _ITEM_LISTS | _PURCHASE_HISTORY | {"getIssueData"},
+    "vendorMaster": _ITEM_LISTS
+    | _PURCHASE_HISTORY
+    | {"getIssueData", "getWastageData"},
     "itemMaster": _ITEM_LISTS | _PURCHASE_HISTORY | {"getProcessesForItem"},
     "poLedger": _ITEM_LISTS | _PURCHASE_HISTORY,
     "billLedger": _ITEM_LISTS

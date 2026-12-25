@@ -1739,11 +1739,11 @@ const PrintTemplates = {
 </div>`;
   },
   // ── Vendor ledger ────────────────────────────────────────────────────
-  // What came in from this vendor and what went back: POs, bills, returns
-  // and issues merged into one dated run with a running quantity, plus
-  // what is still outstanding per item. Assembled from four collections,
-  // which is why the phone -- where all four were reachable -- still had
-  // no vendor ledger.
+  // What came in from this vendor and what went back: POs, bills, returns,
+  // issues and wastage merged into one dated run with a running quantity,
+  // plus what is still outstanding per item. Assembled from five
+  // collections, which is why the phone -- where all of them were reachable
+  // -- still had no vendor ledger.
   vendorLedger(vendorName, src, deps) {
     const { esc, num, sameText } = this._deps(deps);
     src = src || {};
@@ -1751,6 +1751,7 @@ const PrintTemplates = {
     const vendorBills = src.bills.filter(b => sameText(b.vendor, vendorName));
     const vendorReturns = (src.returns || []).filter(r => sameText(r.vendor, vendorName));
     const vendorIssues = (src.issues || []).filter(iss => sameText(iss.vendor, vendorName));
+    const vendorWastage = (src.wastage || []).filter(w => sameText(w.vendor, vendorName));
 
     // The figures are added up in each item's base unit, so they can be: a
     // Gross in and 27 pieces out leave 117, where counting the Gross as 1
@@ -1822,6 +1823,23 @@ const PrintTemplates = {
       });
     });
 
+    // Goods written off against this vendor. They left the stock as a return
+    // does, so they count out; a wastage entry records no amount.
+    vendorWastage.forEach(w => {
+      ledger.push({
+        dateObj: parseRecordDate(w.dateRaw, w.date),
+        dateStr: w.date,
+        type: 'Wastage',
+        ref: w.wastageId,
+        items: summary(w.items),
+        orderQty: 0,
+        incomingQty: 0,
+        outgoingQty: inBaseUnits(w.items),
+        value: null,
+        badgeClass: 'bg-danger'
+      });
+    });
+
     // Running qty balance: net units taken from this vendor to date.
     //
     // Accumulated oldest-first, then displayed in the exact reverse, like
@@ -1837,7 +1855,7 @@ const PrintTemplates = {
     // reports null rather than the carried-forward figure. Counting a PO
     // here would double every order: once when placed, once when received.
     // This mirrors countsTowardStock in get_item_ledger_data.
-    const KINDS = ['PO Issued', 'Bill Received', 'Goods Returned', 'Stock Issued'];
+    const KINDS = ['PO Issued', 'Bill Received', 'Goods Returned', 'Stock Issued', 'Wastage'];
     ledger.reverse();
     ledger.sort((a, b) => a.dateObj - b.dateObj || KINDS.indexOf(a.type) - KINDS.indexOf(b.type));
     let runningQty = 0;
@@ -1936,7 +1954,7 @@ const PrintTemplates = {
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.incomingQty || '-'}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.outgoingQty || '-'}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${balance}</td>
-        <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${money(entry.value)}</td>
+        <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${entry.value == null ? '-' : money(entry.value)}</td>
       </tr>`;
     });
     const ledgerRows = ledgerHtml || '<tr><td colspan="9" style="padding:10px;text-align:center;color:#999;">No transaction history found.</td></tr>';
