@@ -1828,14 +1828,21 @@ MApp.Shell = {
   // Written through the history API rather than by assigning location.hash
   // so it fires no hashchange and never re-enters showTab. `replace` keeps
   // the boot-time write from leaving an entry behind the user's first Back.
+  //
+  // A screen reached from a sheet (the global search picking "Stock") comes
+  // right behind that sheet's own Back step, so this waits for it as
+  // MApp.Sheet.open does. Written at once, the step was undone with it: the
+  // hash fell back to the old tab and the operator with it.
   syncHash(tab, replace) {
     const target = `#${tab}`;
-    if (location.hash === target) return;
-    try {
-      history[replace ? 'replaceState' : 'pushState'](null, '', target);
-    } catch (e) {
-      location.hash = tab; // history API unavailable
-    }
+    MApp.Sheet.afterBack(() => {
+      if (location.hash === target) return;
+      try {
+        history[replace ? 'replaceState' : 'pushState'](null, '', target);
+      } catch (e) {
+        location.hash = tab; // history API unavailable
+      }
+    });
   },
 
   handleHashChange() {
@@ -1951,10 +1958,11 @@ document.addEventListener('DOMContentLoaded', () => {
 // SHEET — full-screen form overlays (Log Lot, New Dispatch, ...)
 // ================================================================
 MApp.Sheet = {
-  // Entries are { id, onDismiss } -- onDismiss lets a sheet that owns
-  // more state than its DOM (the Picker, which has a pending promise to
+  // Entries are { id, onDismiss, hasStep } -- onDismiss lets a sheet that
+  // owns more state than its DOM (the Picker, which has a pending promise to
   // settle) be torn down correctly when something other than its own
-  // close button dismisses it.
+  // close button dismisses it. hasStep says its history entry exists, so
+  // that close() never takes back one that was never added.
   _stack: [],
   _drag: null,
   // True only while a popstate is being handled. close() reads it to know
@@ -1962,14 +1970,55 @@ MApp.Sheet = {
   // time -- which matters through indirection like popstate -> onDismiss
   // -> Picker.cancel() -> Sheet.close().
   _inPopstate: false,
-  // How many history entries close() has asked the browser to unwind that
-  // have not come back as popstate yet. history.back() is asynchronous, so
+  // How many history entries the browser is taking back for close() that
+  // have not come back as popstate yet. history.go() is asynchronous, so
   // without this the popstate it causes arrives AFTER the sheet is already
   // off the stack and gets read as a Back press against the sheet
   // underneath. Picking a vendor in New Bill closed the whole bill form
   // that way -- and so did every other picker opened over a form.
   _pendingBack: 0,
+  // Entries to take back that the browser has not been asked for yet.
+  _moreBack: 0,
+  // New history entries held back until all of those have landed, in order.
+  _afterBack: [],
   DRAG_DISMISS_PX: 110,
+
+  // One request at a time, and one for everything closed in the same tick (a
+  // picker resolving a form that then saves and closes itself): Chrome moves
+  // twice for two back() calls made together, Safari only once, and a count
+  // of two would then swallow the operator's next Back press.
+  _takeBack() {
+    this._moreBack += 1;
+    if (this._pendingBack > 0 || this._moreBack > 1) return; // under way, or asked for in this tick
+    Promise.resolve().then(() => this._goBack());
+  },
+
+  _goBack() {
+    this._pendingBack = this._moreBack;
+    this._moreBack = 0;
+    try {
+      history.go(-this._pendingBack);
+    } catch (e) { // history API unavailable
+      this._pendingBack = 0;
+      this._backLanded();
+    }
+  },
+
+  _backLanded() {
+    if (this._moreBack > 0) { this._goBack(); return; }
+    while (this._pendingBack === 0 && this._moreBack === 0 && this._afterBack.length > 0) this._afterBack.shift()();
+  },
+
+  // Runs `step` (which adds a history entry) once the browser has finished
+  // taking back what close() asked for: now, when nothing is on its way. An
+  // entry added in between is lost, because the browser settled where Back
+  // leads before it was there. A form opened from Home saved, closed itself
+  // and opened its list that way, and the list's own Back step was gone: X or
+  // Back on it left the app.
+  afterBack(step) {
+    if (this._pendingBack > 0 || this._moreBack > 0) this._afterBack.push(step);
+    else step();
+  },
 
   open(sheetId, opts) {
     const backdrop = document.getElementById('mapp-sheet-backdrop');
@@ -1987,7 +2036,8 @@ MApp.Sheet = {
     // edge while one is open, or it floats with a strip of sheet showing
     // underneath it.
     document.body.classList.add('mb-sheet-open');
-    this._stack.push({ id: sheetId, onDismiss: opts && opts.onDismiss });
+    const entry = { id: sheetId, onDismiss: opts && opts.onDismiss, hasStep: false };
+    this._stack.push(entry);
 
     // Sheets are this app's entire secondary navigation (Log Lot, New
     // Dispatch, Log Return, ~20 of them) and none of them used to
@@ -1999,15 +2049,20 @@ MApp.Sheet = {
     // hash is untouched: Back over it fires popstate (which we handle)
     // and NOT hashchange (which Shell handles), so the two routers never
     // fight over the same gesture.
-    try {
-      history.pushState({ mappSheet: sheetId }, '');
-    } catch (e) { /* history API unavailable -- Back reverts to old behaviour */ }
+    this.afterBack(() => {
+      if (this._stack.indexOf(entry) === -1) return; // closed again before its turn came
+      try {
+        history.pushState({ mappSheet: sheetId }, '');
+        entry.hasStep = true;
+      } catch (e) { /* history API unavailable -- Back reverts to old behaviour */ }
+    });
   },
 
   // `fromHistory` is set only by the popstate handler below.
   close(sheetId, fromHistory) {
     const sheet = document.getElementById(sheetId);
-    const wasTop = this._stack.length > 0 && this._stack[this._stack.length - 1].id === sheetId;
+    const top = this._stack[this._stack.length - 1];
+    const ownsTopStep = !!top && top.id === sheetId && top.hasStep;
     if (sheet) sheet.classList.remove('open');
     this._stack = this._stack.filter(entry => entry.id !== sheetId);
     if (this._stack.length === 0) {
@@ -2023,16 +2078,7 @@ MApp.Sheet = {
     // a stale entry and appears to do nothing. Only for the top sheet:
     // closing something mid-stack out of order would pop the wrong entry,
     // and leaving that one behind is the safer of the two failures.
-    if (!fromHistory && !this._inPopstate && wasTop) {
-      // Counted, not flagged: two sheets can close in the same tick (a
-      // picker resolving a form that then saves and closes itself), and a
-      // boolean would let the second popstate through to dismiss a third
-      // sheet that nobody asked to close.
-      try {
-        history.back();
-        this._pendingBack += 1;
-      } catch (e) { /* history API unavailable */ }
-    }
+    if (!fromHistory && !this._inPopstate && ownsTopStep) this._takeBack();
   },
 
   isOpen(sheetId) {
@@ -2052,11 +2098,12 @@ MApp.Sheet = {
 
   initHistory() {
     window.addEventListener('popstate', () => {
-      // Our own history.back() coming back to us. The sheet it belonged to
-      // is already closed; dismissing anything now would take a sheet the
-      // user is still using.
+      // Our own history.go() coming back to us, once for however many steps
+      // it took. The sheets they belonged to are already closed; dismissing
+      // anything now would take a sheet the user is still using.
       if (this._pendingBack > 0) {
-        this._pendingBack -= 1;
+        this._pendingBack = 0;
+        this._backLanded(); // what was opened meanwhile gets its own step now
         return;
       }
       if (this._stack.length === 0) return; // not ours -- let Shell's hashchange handle it
