@@ -111,7 +111,7 @@ App.Contractor = {
       const balanceDue = ledger ? ledger.balanceDue : 0;
       const balanceClass = balanceDue > 0 ? 'text-danger' : (balanceDue < 0 ? 'text-success' : 'text-dark');
       const checkedAttr = App.Selection.isSelected(App.State.selectedContractors, c.contractorName) ? 'checked' : '';
-      html += `<tr>
+      html += `<tr data-contractor-name="${escapeHtml(c.contractorName)}">
     <td class="text-center">
       <input type="checkbox" class="form-check-input contractor-select-chk" data-key="${escapeHtml(c.contractorName)}" ${checkedAttr} onchange="App.Contractor.onRowSelectChange()">
     </td>
@@ -120,8 +120,8 @@ App.Contractor = {
     <td class="text-center">${ledger ? escapeHtml(String(ledger.lotCount)) : '0'}</td>
     <td class="text-end fw-bold ${balanceClass}">${formatCurrency(balanceDue)}</td>
     <td class="text-center">
-      <button class="btn btn-sm btn-outline-primary btn-action mb-1" onclick="App.Contractor.openProfileModal('${escapeHtml(c.contractorName)}')">Profile / Rate Card</button>
-      <button class="btn btn-sm btn-danger btn-action" onclick="App.Contractor.delete('${escapeHtml(c.contractorName)}')">Delete</button>
+      <button class="btn btn-sm btn-outline-primary btn-action mb-1" onclick="App.Contractor.openProfileModal(this.closest('tr').dataset.contractorName)">Profile / Rate Card</button>
+      <button class="btn btn-sm btn-danger btn-action" onclick="App.Contractor.delete(this.closest('tr').dataset.contractorName)">Delete</button>
     </td>
   </tr>`;
     });
@@ -181,6 +181,7 @@ App.Contractor = {
     const form = document.getElementById('contractorForm');
     if (form) form.reset();
     document.getElementById('originalContractorName').value = '';
+    App.Utils.keepVersion('contractorForm', null);
     document.getElementById('contractorProfileTitle').innerText = 'Register New Contractor';
     document.getElementById('contractorSubmitBtn').innerText = 'Register Contractor';
 
@@ -205,6 +206,7 @@ App.Contractor = {
     if (form) form.reset();
 
     document.getElementById('originalContractorName').value = contractor.contractorName;
+    App.Utils.keepVersion('contractorForm', contractor);
     document.getElementById('ctrFormName').value = contractor.contractorName;
     document.getElementById('ctrFormContact').value = contractor.contact;
     document.getElementById('ctrFormAddress').value = contractor.address;
@@ -298,8 +300,8 @@ App.Contractor = {
   <td class="text-center">${checkboxCell}</td>
   <td><select class="form-select form-select-sm rate-process-type">${this.buildProcessTypeOptionsHtml(originalProcessType)}</select></td>
   <td><select class="form-select form-select-sm rate-size">${this.buildSizeOptionsHtml(originalSize)}</select></td>
-  <td><input type="number" class="form-control form-control-sm text-end rate-amount" value="${rate.ratePerUnit || 0}" min="0" step="0.01"></td>
-  <td><input type="text" class="form-control form-control-sm rate-remarks" value="${escapeHtml(rate.remarks || '')}"></td>
+  <td><input type="number" class="form-control form-control-sm text-end rate-amount" value="${rate.ratePerUnit || 0}" min="0" step="any"></td>
+  <td><textarea class="form-control form-control-sm rate-remarks" data-one-line rows="1">${escapeHtml(rate.remarks || '')}</textarea></td>
   <td class="text-center">
     <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Contractor.deleteRateRow('${rowId}')">✕</button>
   </td>
@@ -493,8 +495,8 @@ App.Contractor = {
     return `<tr id="${rowId}" data-original-service-type="${escapeHtml(originalServiceType)}">
   <td class="text-center">${checkboxCell}</td>
   <td><input type="text" class="form-control form-control-sm charge-service-type" value="${escapeHtml(originalServiceType)}" placeholder="e.g. Mounting Tyre/Tube"></td>
-  <td><input type="number" class="form-control form-control-sm text-end charge-amount" value="${charge.chargeAmount || 0}" min="0" step="0.01"></td>
-  <td><input type="text" class="form-control form-control-sm charge-remarks" value="${escapeHtml(charge.remarks || '')}"></td>
+  <td><input type="number" class="form-control form-control-sm text-end charge-amount" value="${charge.chargeAmount || 0}" min="0" step="any"></td>
+  <td><textarea class="form-control form-control-sm charge-remarks" data-one-line rows="1">${escapeHtml(charge.remarks || '')}</textarea></td>
   <td class="text-center">
     <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Contractor.deleteServiceChargeRow('${rowId}')">✕</button>
   </td>
@@ -793,7 +795,8 @@ App.Contractor = {
           ? `<input type="checkbox" class="form-check-input payment-select-chk" data-key="${e.rowIdx}" ${App.Selection.isSelected(App.State.selectedContractorPayments, String(e.rowIdx)) ? 'checked' : ''} onchange="App.Contractor.onPaymentRowSelectChange()">`
           : '';
         const deleteBtn = e.type === 'Payment'
-          ? `<button class="btn btn-sm btn-outline-danger" onclick="App.Contractor.deletePayment(${e.rowIdx}, '${escapeHtml(contractorName)}', ${e.rawAmount}, '${escapeHtml(e.date)}')">✕</button>`
+          ? `<button class="btn btn-sm btn-outline-danger" data-contractor-name="${escapeHtml(contractorName)}" data-date="${escapeHtml(e.date)}"
+               onclick="App.Contractor.deletePayment(${e.rowIdx}, this.dataset.contractorName, ${e.rawAmount}, this.dataset.date)">✕</button>`
           : '';
         return `<tr>
       <td class="text-center">${checkboxCell}</td>
@@ -981,6 +984,8 @@ document.addEventListener('DOMContentLoaded', function () {
           } else {
             App.Contractor.openCreateModal();
           }
+        } else if (response.data?.recordChanged) {
+          await App.Contractor.loadData();
         }
         App.Utils.showToast(response.message, !response.success, response.success
           ? { type: 'contractor', value: formData.contractorName || formData.originalContractorName }

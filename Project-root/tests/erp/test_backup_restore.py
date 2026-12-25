@@ -429,6 +429,35 @@ def test_retention_keeps_recent_snapshots_and_prunes_the_rest(tmp_path):
         )
 
 
+def test_backing_up_by_hand_does_not_remove_the_nightly_snapshots(tmp_path):
+    """Seven files were kept, not seven days: "Back up now" pressed seven
+    times in a day deleted the nightly snapshots of the five days before."""
+    import datetime as dt
+
+    def take(when):
+        path = tmp_path / f"mtc_{when:%Y%m%d_%H%M%S}.dump"
+        path.write_bytes(b"x")
+        db_backup.prune_snapshots(str(tmp_path))
+        return path
+
+    first = dt.datetime(2026, 12, 1, 2, 0)
+    nightly = [take(first + dt.timedelta(days=n)) for n in range(24)]
+    by_hand = [
+        take(dt.datetime(2026, 12, 24, 9) + dt.timedelta(minutes=n)) for n in range(40)
+    ]
+
+    # The day's newest, and the nightly one of each of the six days before.
+    assert by_hand[-1].exists()
+    assert [p.name for p in nightly[-7:-1] if not p.exists()] == []
+    # The newest seven files whatever their day, and no more than that: the
+    # disk filling up is a way to lose the database too.
+    assert [p.exists() for p in by_hand] == [False] * 33 + [True] * 7
+    most = (
+        2 * db_backup.RETAIN_DAILY + db_backup.RETAIN_WEEKLY + db_backup.RETAIN_MONTHLY
+    )
+    assert len(list(tmp_path.glob("mtc_*.dump"))) <= most
+
+
 def test_retention_never_removes_the_only_snapshot(tmp_path):
     only = tmp_path / "mtc_20260825_120000.dump"
     only.write_bytes(b"x")

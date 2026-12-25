@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import uuid
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -44,7 +46,7 @@ def _save_non_final_process(client):
     """
     payload = {
         "processName": _unique_name("LedgerProcess"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("LedgerOutput"),
         "sequence": 1,
         "isFinalStage": False,

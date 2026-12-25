@@ -19,6 +19,8 @@ from datetime import date, timedelta
 import database
 from app.erp.services import warehouse_service
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -34,7 +36,7 @@ def _unique_name(prefix: str) -> str:
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Output"),
         "sequence": 1,
         "isFinalStage": False,
@@ -367,24 +369,55 @@ def test_adjust_warehouse_pool_manually_computes_delta(erp_client):
     assert match["availableQty"] == 15
 
 
-def test_adjust_warehouse_pool_manually_same_value_is_noop(erp_client):
-    payload, process_id = _save_process(erp_client)
+def _opening(client, process_id, qty, on=None):
     _rpc(
-        erp_client,
+        client,
         "saveWarehousePoolOpening",
-        [{"processId": process_id, "qty": 20}],
+        [{"processId": process_id, "qty": qty, **({"date": on} if on else {})}],
         mutation=True,
     )
 
-    resp = _rpc(
+
+def test_a_pool_count_that_matches_the_book_becomes_the_starting_point(erp_client):
+    """Turned away as "nothing to adjust", the bucket went on starting from
+    what it held before, and goods entered later for a day before the count
+    were added to a shelf that had been counted with them on it."""
+    payload, process_id = _save_process(erp_client)
+    _opening(erp_client, process_id, 20)
+
+    body = _rpc(
         erp_client,
         "adjustWarehousePoolManually",
-        [payload["outputItemName"], process_id, "", "", 20, "No change"],
+        [payload["outputItemName"], process_id, "", "", 20, "Counted"],
         mutation=True,
+    ).get_json()
+    assert body["success"] is True, body["message"]
+    assert "the same as the book" in body["message"]
+    assert body["data"]["newAvailableQty"] == 20
+
+    _opening(erp_client, process_id, 5, on="2026-01-05")
+    pool = _rpc(erp_client, "getWarehousePoolData").get_json()["data"]
+    [bucket] = [b for b in pool if b["outputItemName"] == payload["outputItemName"]]
+    assert bucket["availableQty"] == 20
+
+
+def test_a_pool_shortfall_can_not_be_confirmed_as_a_count(erp_client, monkeypatch):
+    payload, process_id = _save_process(erp_client)
+    monkeypatch.setattr(
+        warehouse_service,
+        "_get_warehouse_pool_bucket_available_qty",
+        lambda *_args: -4.0,
     )
-    body = resp.get_json()
+
+    body = _rpc(
+        erp_client,
+        "adjustWarehousePoolManually",
+        [payload["outputItemName"], process_id, "", "", -4, "No change"],
+        mutation=True,
+    ).get_json()
+
     assert body["success"] is False
-    assert body["data"] == {"oldAvailableQty": 20, "newAvailableQty": 20}
+    assert body["data"] == {"oldAvailableQty": -4, "newAvailableQty": -4}
 
 
 def test_manual_correction_cannot_drive_produced_below_zero(erp_client):

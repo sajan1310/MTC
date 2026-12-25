@@ -67,7 +67,7 @@ describe('App.DispatchPlan', () => {
     };
 
     loadDispatchPlan();
-    App.DispatchPlan._pendingEmptyCards = new Set();
+    App.DispatchPlan._pendingEmptyCards = new Map();
     Api.call.mockResolvedValue({ success: true, data: [] });
   });
 
@@ -81,7 +81,7 @@ describe('App.DispatchPlan', () => {
 
   test('changing the date input updates state, clears pending-empty cards, and re-renders', () => {
     App.DispatchPlan.init();
-    App.DispatchPlan._pendingEmptyCards.add('DraftClient');
+    App.DispatchPlan._pendingEmptyCards.set('DraftClient', '');
     App.PlanningBoard.mount.mockClear();
 
     const input = document.getElementById('dispatchPlanDate');
@@ -113,7 +113,7 @@ describe('App.DispatchPlan', () => {
       { lineId: 2, planDate: '2026-08-09', clientName: 'Acme', productId: 'P2', productName: 'Gadget', qty: 1, fulfilled: true },
       { lineId: 3, planDate: '2026-08-10', clientName: 'OtherDayClient', productId: 'P1', productName: 'Widget', qty: 2, fulfilled: false },
     ];
-    App.DispatchPlan._pendingEmptyCards.add('NewClient');
+    App.DispatchPlan._pendingEmptyCards.set('NewClient', '');
 
     const cards = App.DispatchPlan._buildCards();
 
@@ -152,7 +152,7 @@ describe('App.DispatchPlan', () => {
   test('_buildCards defaults a pending (empty, unsaved) card\'s transport to an empty string', () => {
     App.State.dispatchPlanDate = '2026-08-09';
     App.State.globalDispatchPlans = [];
-    App.DispatchPlan._pendingEmptyCards.add('DraftClient');
+    App.DispatchPlan._pendingEmptyCards.set('DraftClient', '');
 
     const draft = App.DispatchPlan._buildCards().find(c => c.id === 'DraftClient');
 
@@ -170,7 +170,7 @@ describe('App.DispatchPlan', () => {
   test('_handleDrop saves each dropped item, resolves the productName from Ready to Dispatch, and clears the pending-empty flag', async () => {
     App.State.dispatchPlanDate = '2026-08-09';
     App.State.globalReadyToDispatch = [{ productId: 'P1', productName: 'Widget', availableToPlan: 10, readyQty: 10 }];
-    App.DispatchPlan._pendingEmptyCards.add('Acme');
+    App.DispatchPlan._pendingEmptyCards.set('Acme', '');
     Api.mutate.mockResolvedValue({ success: true, data: { lineId: 99 } });
 
     await App.DispatchPlan._handleDrop([{ poolItemId: 'P1', qty: 4 }], 'Acme');
@@ -239,72 +239,223 @@ describe('App.DispatchPlan', () => {
     expect(Api.mutate).toHaveBeenCalledWith('saveDispatchPlanLine', expect.objectContaining({ transport: '' }));
   });
 
-  test('_handleRateChange resends every other field of the line unchanged, overriding only rate', async () => {
+  // The rest of the line stays as the server has it. The board used to send
+  // the whole line as it had last read it, which put back the box changed
+  // just before, and whatever somebody else had changed.
+  test.each([
+    ['_handleQtyChange', 7, { qty: 7 }],
+    ['_handleRateChange', 9.5, { rate: 9.5 }],
+    ['_handleRemarksChange', 'Fragile', { remarks: 'Fragile' }],
+  ])('%s sends the box that was changed, and nothing else of the line', async (handler, value, change) => {
     App.State.globalDispatchPlans = [
       { lineId: 5, planDate: '2026-08-09', clientName: 'Acme', productId: 'P1', productName: 'Widget', qty: 3, sortOrder: 0, rate: 0, remarks: 'Old remark', transport: 'Old truck' },
     ];
     Api.mutate.mockResolvedValue({ success: true, data: {} });
 
-    await App.DispatchPlan._handleRateChange(5, 9.5);
+    expect(await App.DispatchPlan[handler](5, value)).toBe(true);
+    expect(Api.mutate.mock.calls).toEqual([['saveDispatchPlanLine', { lineId: 5, ...change }]]);
 
-    expect(Api.mutate).toHaveBeenCalledWith('saveDispatchPlanLine', expect.objectContaining({
-      lineId: 5, qty: 3, rate: 9.5, remarks: 'Old remark', transport: 'Old truck',
-    }));
+    Api.mutate.mockClear();
+    await App.DispatchPlan[handler](999, value); // no longer on the board
+    expect(Api.mutate).not.toHaveBeenCalled();
   });
 
-  test('_handleRemarksChange resends every other field of the line unchanged, overriding only remarks', async () => {
-    App.State.globalDispatchPlans = [
-      { lineId: 5, planDate: '2026-08-09', clientName: 'Acme', productId: 'P1', productName: 'Widget', qty: 3, sortOrder: 0, rate: 9.5, remarks: '', transport: 'Old truck' },
-    ];
-    Api.mutate.mockResolvedValue({ success: true, data: {} });
-
-    await App.DispatchPlan._handleRemarksChange(5, 'Fragile');
-
-    expect(Api.mutate).toHaveBeenCalledWith('saveDispatchPlanLine', expect.objectContaining({
-      lineId: 5, qty: 3, rate: 9.5, remarks: 'Fragile', transport: 'Old truck',
-    }));
-  });
-
-  test('_handleTransportChange updates every OPEN line of the card (not fulfilled ones), preserving each line\'s own qty/rate/remarks', async () => {
+  test('_handleTransportChange changes every OPEN line of the card, and nothing else of them', async () => {
     App.State.dispatchPlanDate = '2026-08-09';
     App.State.globalDispatchPlans = [
       { lineId: 1, planDate: '2026-08-09', clientName: 'Acme', productId: 'P1', productName: 'Widget', qty: 3, rate: 5, remarks: 'a', transport: '', fulfilled: false },
       { lineId: 2, planDate: '2026-08-09', clientName: 'Acme', productId: 'P2', productName: 'Gadget', qty: 1, rate: 0, remarks: '', transport: '', fulfilled: true },
       { lineId: 3, planDate: '2026-08-09', clientName: 'OtherClient', productId: 'P1', productName: 'Widget', qty: 9, rate: 0, remarks: '', transport: '', fulfilled: false },
+      { lineId: 4, planDate: '2026-08-09', clientName: 'Acme', productId: 'P3', productName: 'Gizmo', qty: 2, rate: 0, remarks: '', transport: '', fulfilled: false },
     ];
     Api.mutate.mockResolvedValue({ success: true, data: {} });
 
-    await App.DispatchPlan._handleTransportChange('Acme', 'Van #2');
+    expect(await App.DispatchPlan._handleTransportChange('Acme', 'Van #2')).toBe(true);
 
-    expect(Api.mutate).toHaveBeenCalledTimes(1);
-    expect(Api.mutate).toHaveBeenCalledWith('saveDispatchPlanLine', expect.objectContaining({
-      lineId: 1, qty: 3, rate: 5, remarks: 'a', transport: 'Van #2',
-    }));
+    expect(Api.mutate.mock.calls).toEqual([
+      ['saveDispatchPlanLine', { lineId: 1, transport: 'Van #2' }],
+      ['saveDispatchPlanLine', { lineId: 4, transport: 'Van #2' }],
+    ]);
   });
 
-  test('_handleTransportChange is a no-op for a card with no open lines (e.g. a pending empty card)', async () => {
+  test('a transport typed on a card that is still empty goes out with its first line', async () => {
     App.State.dispatchPlanDate = '2026-08-09';
-    App.State.globalDispatchPlans = [];
+    Api.mutate.mockResolvedValue({ success: true, data: {} });
+    App.DispatchPlan._handleAddCard('Fresh Client');
 
-    await App.DispatchPlan._handleTransportChange('DraftClient', 'Van #2');
-
+    expect(await App.DispatchPlan._handleTransportChange('Fresh Client', 'Van #2')).toBe(true);
+    App.DispatchPlan._handleAddCard('Fresh Client'); // typed a second time in "+ New Client..."
     expect(Api.mutate).not.toHaveBeenCalled();
+    expect(App.PlanningBoard.mount.mock.lastCall[1].cards).toEqual([
+      { id: 'Fresh Client', title: 'Fresh client', transport: 'Van #2', lines: [] },
+    ]);
+
+    await App.DispatchPlan._handleDrop([{ poolItemId: 'P1', qty: 5 }], 'Fresh Client');
+    expect(Api.mutate).toHaveBeenCalledWith('saveDispatchPlanLine', expect.objectContaining({ transport: 'Van #2' }));
   });
 
-  test('_handleQtyChange resaves the existing line with its own identity; unknown lineId is a no-op', async () => {
+  test('the transport of a card that has all gone is a record: the box goes back, and says why', async () => {
+    App.State.dispatchPlanDate = '2026-08-09';
     App.State.globalDispatchPlans = [
-      { lineId: 5, planDate: '2026-08-09', clientName: 'Acme', productId: 'P1', productName: 'Widget', qty: 3, sortOrder: 0 },
+      { lineId: 2, planDate: '2026-08-09', clientName: 'Acme', productId: 'P2', productName: 'Gadget', qty: 1, transport: 'Tempo', fulfilled: true },
     ];
-    Api.mutate.mockResolvedValue({ success: true, data: {} });
 
-    await App.DispatchPlan._handleQtyChange(5, 7);
-    expect(Api.mutate).toHaveBeenCalledWith('saveDispatchPlanLine', expect.objectContaining({
-      lineId: 5, clientName: 'Acme', productId: 'P1', qty: 7,
-    }));
+    expect(await App.DispatchPlan._handleTransportChange('Acme', 'Van #2')).toBe(false);
 
-    Api.mutate.mockClear();
-    await App.DispatchPlan._handleQtyChange(999, 7);
     expect(Api.mutate).not.toHaveBeenCalled();
+    expect(App.Utils.showToast).toHaveBeenCalledWith(expect.stringContaining('has been dispatched'), true);
+  });
+
+  describe('a change that is not saved is never passed over in silence', () => {
+    const LINE = { lineId: 5, planDate: '2026-08-09', clientName: 'Acme', productId: 'P1', productName: 'Widget', qty: 3, transport: '', fulfilled: false };
+    const CHANGES = [
+      ['quantity', plan => plan._handleQtyChange(5, 7)],
+      ['rate', plan => plan._handleRateChange(5, 7)],
+      ['remarks', plan => plan._handleRemarksChange(5, 'x')],
+      ['transport', plan => plan._handleTransportChange('Acme', 'Van #2')],
+      ['goods dropped on a card', plan => plan._handleDrop([{ poolItemId: 'P1', qty: 2 }], 'Acme')],
+      ['a line removed', plan => plan._handleRemoveLine(5)],
+      ['a card cancelled', plan => { plan._handleCancelCard('Acme'); return App.Utils.confirmAction.mock.results[0].value; }],
+    ];
+
+    beforeEach(() => {
+      App.State.dispatchPlanDate = '2026-08-09';
+      App.State.globalDispatchPlans = [LINE, { ...LINE, lineId: 6 }];
+    });
+
+    test.each(CHANGES)('no answer from the server: %s', async (what, change) => {
+      Api.mutate.mockRejectedValue(new Error('No answer came back from the server.'));
+
+      const kept = await change(App.DispatchPlan);
+
+      expect(kept || false).toBe(false);
+      // Said once, and last: a list that can't be read either would cover it.
+      expect(App.Utils.showToast.mock.calls).toEqual([['No answer came back from the server.', true]]);
+      expect(Api.call).not.toHaveBeenCalled();
+    });
+
+    test.each(CHANGES)('the server refuses it: %s', async (what, change) => {
+      Api.mutate.mockResolvedValue({ success: false, message: 'Only 1 unit(s) of "P1" are available to plan.' });
+
+      const kept = await change(App.DispatchPlan);
+
+      expect(kept || false).toBe(false);
+      expect(App.Utils.showToast.mock.calls).toEqual([['Only 1 unit(s) of "P1" are available to plan.', true]]);
+      expect(Api.call).toHaveBeenCalledWith('getDispatchPlans'); // the board shows what is saved
+      expect(App.PlanningBoard.mount).toHaveBeenCalled();
+    });
+
+    test('a new card keeps its place, and its transport, until goods on it are saved', async () => {
+      App.DispatchPlan._handleAddCard('Fresh Client');
+      await App.DispatchPlan._handleTransportChange('Fresh Client', 'Van #2');
+      Api.mutate.mockResolvedValueOnce({ success: false, message: 'Only 1' }).mockResolvedValue({ success: true, data: {} });
+
+      await App.DispatchPlan._handleDrop([{ poolItemId: 'P1', qty: 5 }], 'Fresh Client');
+      expect(App.DispatchPlan._buildCards().map(c => [c.id, c.transport])).toContainEqual(['Fresh Client', 'Van #2']);
+
+      await App.DispatchPlan._handleDrop([{ poolItemId: 'P1', qty: 1 }], 'Fresh Client');
+      expect(App.DispatchPlan._pendingEmptyCards.has('Fresh Client')).toBe(false);
+    });
+
+    test('nor is a board that could not be read', async () => {
+      Api.call.mockRejectedValue(new Error('Could not reach the server.'));
+      await App.DispatchPlan.loadData();
+      expect(App.Utils.showToast).toHaveBeenCalledWith('Could not reach the server.', true);
+      expect(App.State.globalDispatchPlans).toHaveLength(2);
+    });
+  });
+
+  test('the same change straight after is not sent before the first is back', async () => {
+    // Enter in a box saves it, and leaving the box, which Enter does as well,
+    // saves it too. The server refuses the second: "already being processed".
+    App.State.globalDispatchPlans = [
+      { lineId: 5, planDate: '2026-08-09', clientName: 'Acme', productId: 'P1', productName: 'Widget', qty: 3, fulfilled: false },
+    ];
+    Api.call.mockResolvedValue({ success: true, data: App.State.globalDispatchPlans });
+    const sent = () => Api.mutate.mock.calls.map(([, payload]) => payload.qty);
+    const answers = [];
+    Api.mutate.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+
+    const both = Promise.all([App.DispatchPlan._handleQtyChange(5, 2), App.DispatchPlan._handleQtyChange(5, 2)]);
+    expect(sent()).toEqual([2]);
+    // With another in between it is a change of its own.
+    const after = Promise.all([App.DispatchPlan._handleQtyChange(5, 4), App.DispatchPlan._handleQtyChange(5, 2)]);
+    expect(sent()).toEqual([2, 4, 2]);
+    answers.forEach(answer => answer({ success: true, data: {} }));
+    expect([...await both, ...await after]).toEqual([true, true, true, true]);
+
+    // And so it is once that is back.
+    App.DispatchPlan._handleQtyChange(5, 2);
+    expect(sent()).toEqual([2, 4, 2, 2]);
+  });
+
+  test('two changes are both kept, whichever is answered first', async () => {
+    App.State.globalDispatchPlans = [
+      { lineId: 5, planDate: '2026-08-09', clientName: 'Acme', productId: 'P1', productName: 'Widget', qty: 3, rate: 0, fulfilled: false },
+    ];
+    const answers = [];
+    Api.mutate.mockImplementation(() => new Promise(resolve => { answers.push(() => resolve({ success: true, data: {} })); }));
+
+    const qty = App.DispatchPlan._handleQtyChange(5, 2);
+    const rate = App.DispatchPlan._handleRateChange(5, 9);
+    answers[1]();
+    expect(await rate).toBe(true);
+    answers[0]();
+    expect(await qty).toBe(true);
+    expect(App.DispatchPlan._saves.size).toBe(0);
+  });
+
+  describe('a button pressed straight after typing', () => {
+    const LINE = { lineId: 5, planDate: '2026-08-09', clientName: 'Acme', productId: 'P1', productName: 'Widget', qty: 3, rate: 0, remarks: '', transport: '', fulfilled: false };
+    const settle = () => new Promise(resolve => setTimeout(resolve));
+    let answer;
+
+    beforeEach(() => {
+      App.State.dispatchPlanDate = '2026-08-09';
+      App.State.globalDispatchPlans = [LINE];
+      Api.mutate.mockImplementation(() => new Promise((resolve, reject) => { answer = { resolve, reject }; }));
+      Api.call.mockResolvedValue({ success: true, data: [{ ...LINE, qty: 2 }] });
+    });
+
+    test('Dispatch opens on what was typed, not on what was there before', async () => {
+      App.DispatchPlan._handleQtyChange(5, 2);
+      App.DispatchPlan._handleConvertCard('Acme');
+      await settle();
+      expect(App.Dispatch.openPrefilledDispatchModal).not.toHaveBeenCalled();
+
+      answer.resolve({ success: true, data: {} });
+      await settle();
+      const [client, lines] = App.Dispatch.openPrefilledDispatchModal.mock.calls[0];
+      expect([client, lines[0].qty]).toEqual(['Acme', 2]);
+    });
+
+    test('so does Print', async () => {
+      App.DispatchPlan._handleQtyChange(5, 2);
+      App.DispatchPlan.printPlan();
+      await settle();
+      expect(App.Print.trigger).not.toHaveBeenCalled();
+
+      answer.resolve({ success: true, data: {} });
+      await settle();
+      expect(App.Print.trigger).toHaveBeenCalledTimes(1);
+      expect(document.getElementById('print-bulk-body').innerHTML).toContain('>2</td>');
+    });
+
+    test('neither goes on with the old value when the change was not saved', async () => {
+      App.DispatchPlan._handleQtyChange(5, 2);
+      App.DispatchPlan._handleConvertCard('Acme');
+      App.DispatchPlan.printPlan();
+      answer.reject(new Error('No answer came back from the server.'));
+      await settle();
+
+      expect(App.Dispatch.openPrefilledDispatchModal).not.toHaveBeenCalled();
+      expect(App.Print.trigger).not.toHaveBeenCalled();
+      expect(App.Utils.showToast).toHaveBeenCalledWith('No answer came back from the server.', true);
+
+      // Pressed again, once that has been read, it works with what is saved.
+      App.DispatchPlan._handleConvertCard('Acme');
+      expect(App.Dispatch.openPrefilledDispatchModal.mock.calls[0][1][0].qty).toBe(3);
+    });
   });
 
   test('_handleRemoveLine deletes by id then reloads plan + ready data', async () => {
@@ -328,7 +479,7 @@ describe('App.DispatchPlan', () => {
 
     expect(App.Dispatch.openPrefilledDispatchModal).toHaveBeenCalledWith(
       'Acme',
-      [{ productId: 'P1', qty: 3, rate: undefined }],
+      [{ productId: 'P1', productName: 'Widget', qty: 3, rate: undefined }],
       [1],
       '',
       '',
@@ -345,7 +496,7 @@ describe('App.DispatchPlan', () => {
 
     expect(App.Dispatch.openPrefilledDispatchModal).toHaveBeenCalledWith(
       'Acme',
-      [{ productId: 'P1', qty: 3, rate: 12.5 }],
+      [{ productId: 'P1', productName: 'Widget', qty: 3, rate: 12.5 }],
       [1],
       'Truck #7',
       'Handle with care',
@@ -376,7 +527,7 @@ describe('App.DispatchPlan', () => {
   });
 
   test('_handleCancelCard on a pending (unsaved) empty card just drops it locally -- no confirm, no API call', () => {
-    App.DispatchPlan._pendingEmptyCards.add('DraftClient');
+    App.DispatchPlan._pendingEmptyCards.set('DraftClient', '');
 
     App.DispatchPlan._handleCancelCard('DraftClient');
 
@@ -453,7 +604,7 @@ describe('App.DispatchPlan', () => {
   test('printPlan() omits cards with no lines (a pending/empty card) from the printed document', () => {
     App.State.dispatchPlanDate = '2026-08-09';
     App.State.globalDispatchPlans = [];
-    App.DispatchPlan._pendingEmptyCards.add('EmptyDraftClient');
+    App.DispatchPlan._pendingEmptyCards.set('EmptyDraftClient', '');
 
     App.DispatchPlan.printPlan();
 

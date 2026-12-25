@@ -52,20 +52,16 @@ App.Dispatch = {
       App.DispatchPlan.loadData()
     ];
 
-    if (!App.State.globalOrders || !App.State.globalOrders.length) {
-      fetches.push(
-        Api.call('getClientOrdersData')
-          .then(res => { if (res.success) App.State.globalOrders = res.data; })
-          .catch(() => { /* Ignored -- order dropdown will simply be empty until PI/Estimates load elsewhere. */ })
-      );
-    }
-    if (!App.State.globalClients || !App.State.globalClients.length) {
-      fetches.push(
-        Api.call('getClientsData')
-          .then(res => { if (res.success) App.State.globalClients = res.data; })
-          .catch(() => { /* Ignored -- client dropdown will simply be empty until Clients load elsewhere. */ })
-      );
-    }
+    // Read on every visit: an order taken on another computer is one to
+    // dispatch against.
+    fetches.push(
+      Api.call('getClientOrdersData')
+        .then(res => { if (res.success) App.State.globalOrders = res.data; })
+        .catch(() => { /* Ignored -- the order dropdown keeps what it had. */ }),
+      Api.call('getClientsData')
+        .then(res => { if (res.success) App.State.globalClients = res.data; })
+        .catch(() => { /* Ignored -- the client dropdown keeps what it had. */ })
+    );
 
     await Promise.all(fetches);
 
@@ -138,7 +134,7 @@ App.Dispatch = {
       const breakdown = r.colorBreakdown || [];
       const hasColorInfo = breakdown.length > 1 || (breakdown.length === 1 && breakdown[0].color);
       const colorsCell = hasColorInfo
-        ? `<button type="button" class="btn btn-sm btn-outline-dark" onclick="App.Dispatch.openColorBreakdown('${escapeHtml(r.key || r.productId)}')">
+        ? `<button type="button" class="btn btn-sm btn-outline-dark" data-ready-key="${escapeHtml(r.key || r.productId)}" onclick="App.Dispatch.openColorBreakdown(this.dataset.readyKey)">
              <i class="bi bi-palette me-1"></i>${breakdown.length}
            </button>`
         : '<span class="text-muted">&#8211;</span>';
@@ -147,10 +143,10 @@ App.Dispatch = {
         <td><strong>${escapeHtml(r.productName)}</strong></td>
         <td class="text-center">${App.Production.formatQty(r.producedQty)}</td>
         <td class="text-center">${App.Production.formatQty(r.dispatchedQty)}</td>
-        <td class="text-center ${readyClass}">${App.Production.formatQty(r.readyQty)}${this.wastedNote(r.wastedQty)}</td>
+        <td class="text-center ${readyClass}">${App.Production.formatQty(r.readyQty)}${this.goneNote(r)}</td>
         <td class="text-center">${colorsCell}</td>
         <td class="text-center">
-          <button class="btn btn-sm btn-success btn-action" ${r.readyQty > 0 ? '' : 'disabled'} onclick="App.Dispatch.openCreateDispatchModal('${escapeHtml(r.productId)}')">Dispatch</button>
+          <button class="btn btn-sm btn-success btn-action" ${r.readyQty > 0 ? '' : 'disabled'} data-product-id="${escapeHtml(r.productId)}" onclick="App.Dispatch.openCreateDispatchModal(this.dataset.productId)">Dispatch</button>
         </td>
       </tr>`;
     });
@@ -158,13 +154,14 @@ App.Dispatch = {
     tbody.innerHTML = html;
   },
 
-  // Finished goods written off as wastage are neither dispatched nor ready,
-  // so without this line Produced - Dispatched would not come to Ready and
-  // nothing on the row would say why.
-  wastedNote(wastedQty) {
-    return wastedQty > 0
-      ? `<div class="small text-muted fw-normal">${App.Production.formatQty(wastedQty)} wasted</div>`
-      : '';
+  // Finished goods written off as wastage, or returned to a vendor, are
+  // neither dispatched nor ready, so without this line Produced - Dispatched
+  // would not come to Ready and nothing on the row would say why.
+  goneNote(row) {
+    const notes = [[row.wastedQty, 'wasted'], [row.returnedQty, 'returned']]
+      .filter(([qty]) => qty > 0)
+      .map(([qty, what]) => `${App.Production.formatQty(qty)} ${what}`);
+    return notes.length ? `<div class="small text-muted fw-normal">${notes.join(', ')}</div>` : '';
   },
 
   // Read-only detail popup for one row's own color makeup -- see
@@ -194,7 +191,7 @@ App.Dispatch = {
           <td>${colorCell}</td>
           <td class="text-center">${App.Production.formatQty(c.producedQty)}</td>
           <td class="text-center">${App.Production.formatQty(c.dispatchedQty)}</td>
-          <td class="text-center ${readyClass}">${App.Production.formatQty(c.readyQty)}${this.wastedNote(c.wastedQty)}</td>
+          <td class="text-center ${readyClass}">${App.Production.formatQty(c.readyQty)}${this.goneNote(c)}</td>
         </tr>`;
       }).join('');
       body.innerHTML = rows || '<tr><td colspan="4" class="text-center text-muted p-3">No color data recorded for this product.</td></tr>';
@@ -243,6 +240,7 @@ App.Dispatch = {
       if (!bill) {
         bill = {
           dispatchNumber: d.dispatchNumber,
+          version: d.version,
           dispatchDate: d.dispatchDate,
           dateRaw: d.dateRaw,
           orderNumber: d.orderNumber,
@@ -275,6 +273,9 @@ App.Dispatch = {
       bill.totalLogisticsCost += Number(d.logisticsCost) || 0;
     });
     App.State.globalDispatchBills = Array.from(byNumber.values());
+    // The list has the newest line first; a bill keeps the order it was
+    // entered in. Left as listed, every edit turned it round.
+    App.State.globalDispatchBills.forEach(bill => bill.items.sort((x, y) => x.lineId - y.lineId));
   },
 
   // Dispatch had no date filter of any kind, which made "what went out
@@ -396,9 +397,9 @@ App.Dispatch = {
         <td><small>${b.invoiceNumber ? `Inv: ${escapeHtml(b.invoiceNumber)}` : '<span class="text-muted">No Invoice #</span>'}${b.grNumber ? `<br>GR: ${escapeHtml(b.grNumber)}` : ''}</small></td>
         <td class="text-end">${b.totalLogisticsCost ? `${formatCurrency(b.totalLogisticsCost)}<br><small class="text-muted">${escapeHtml(App.Utils.formatNameCase(b.logisticsContractor))}</small>` : '<span class="text-muted">&mdash;</span>'}</td>
         <td class="text-center">
-          <button class="btn btn-sm btn-outline-dark btn-action w-100 mb-1" onclick="App.Dispatch.print('${escapeHtml(key)}')">Print Challan</button>
-          <button class="btn btn-sm btn-outline-primary btn-action w-100 mb-1" onclick="App.Dispatch.openEditDispatchModal('${escapeHtml(key)}')">Edit</button>
-          <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.Dispatch.delete('${escapeHtml(key)}', ${items.length}, ${b.totalQty})">Delete</button>
+          <button class="btn btn-sm btn-outline-dark btn-action w-100 mb-1" onclick="App.Dispatch.print(this.closest('tr').dataset.rowKey)">Print Challan</button>
+          <button class="btn btn-sm btn-outline-primary btn-action w-100 mb-1" onclick="App.Dispatch.openEditDispatchModal(this.closest('tr').dataset.rowKey)">Edit</button>
+          <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.Dispatch.delete(this.closest('tr').dataset.rowKey, ${items.length}, ${b.totalQty})">Delete</button>
         </td>
       </tr>`;
   },
@@ -724,16 +725,20 @@ App.Dispatch = {
     if (!tbody) return;
     tbody.insertAdjacentHTML('beforeend', this.dispatchLineRowHtml(line));
     const row = tbody.lastElementChild;
-    this.populateDispatchLineProductSelect(row.querySelector('.dispatch-line-product'), line?.productId);
+    this.populateDispatchLineProductSelect(row.querySelector('.dispatch-line-product'), line?.productId, line?.productName);
     this.recalcDispatchLineAmount(row);
     this.refreshDispatchLineHints();
   },
 
   // Ready-to-Dispatch options for one line's product picker. `preselect` is
-  // kept selectable even if its readyQty is currently exhausted (e.g.
-  // reopening a saved line whose product has since sold out elsewhere), so
-  // editing a bill never silently drops a line's product choice.
-  populateDispatchLineProductSelect(select, preselect) {
+  // kept selectable even when the list doesn't hold it (its stage is no
+  // longer a last one, or the list hasn't loaded), with the name it was saved
+  // with: the server used to leave out a line that came without a name.
+  //
+  // Every variant of one product ("Cycle 24T / Red", "Cycle 24T / Blue") has
+  // the same productId, so only the saved name tells which one it was. The
+  // first of them must not stand in for it.
+  populateDispatchLineProductSelect(select, preselect, savedName) {
     if (!select) return;
     let html = '<option value="">Choose a Product...</option>';
     (App.State.globalReadyToDispatch || []).forEach(r => {
@@ -741,10 +746,15 @@ App.Dispatch = {
     });
     select.innerHTML = html;
     if (preselect) {
-      if (!Array.from(select.options).some(o => o.value === preselect)) {
-        select.add(new Option(preselect, preselect));
+      const same = Array.from(select.options).filter(o => o.value === preselect);
+      let option = same.find(o => App.Utils.sameText(o.dataset.productName, savedName)) ||
+        (same.length === 1 ? same[0] : null);
+      if (!option) {
+        option = new Option(savedName ? `${savedName} (${preselect})` : preselect, preselect);
+        option.dataset.productName = savedName || '';
+        select.add(option);
       }
-      select.value = preselect;
+      option.selected = true;
     }
   },
 
@@ -771,9 +781,10 @@ App.Dispatch = {
   // Client-side mirror of the server's availability guard -- informational
   // only, the server is authoritative at save time (see saveDispatch's own
   // per-line cumulative check). For each row, sums qty used by OTHER rows
-  // of the same product in the currently-open form, and credits back this
-  // bill's own original qty for that product when editing (dispatchEdit
-  // OriginalQtyByProduct, populated in openEditDispatchModal).
+  // of the same product in the currently-open form. When editing, what this
+  // bill already sent (dispatchEditOriginalQtyByProduct, populated in
+  // openEditDispatchModal) stays available to it, however short the product
+  // is by now.
   refreshDispatchLineHints() {
     const rows = $$('#dispatchLinesBody tr');
     const usedByProduct = new Map();
@@ -794,9 +805,11 @@ App.Dispatch = {
       const pid = select.value;
       if (!pid) { avail.innerText = ''; return; }
       const key = pid.toLowerCase();
-      const ready = (App.State.globalReadyToDispatch || []).find(r => r.productId === pid);
-      const readyQty = ready ? ready.readyQty : 0;
-      const available = readyQty + (originalByProduct[key] || 0);
+      // Every variant of a product is one stock to dispatch from.
+      const readyQty = (App.State.globalReadyToDispatch || [])
+        .filter(r => r.productId === pid)
+        .reduce((sum, r) => sum + toNumber(r.readyQty), 0);
+      const available = Math.max(readyQty, 0) + (originalByProduct[key] || 0);
       avail.innerText = `Available: ${App.Production.formatQty(available)} unit(s) (this bill uses ${App.Production.formatQty(usedByProduct.get(key) || 0)})`;
     });
   },
@@ -828,21 +841,14 @@ App.Dispatch = {
     if (!select) return;
 
     const editingDispatchNumber = document.getElementById('dispatchNumberHidden')?.value || '';
-
-    const dispatchedByKey = new Map();
-    (App.State.globalDispatch || []).forEach(d => {
-      if (editingDispatchNumber && d.dispatchNumber === editingDispatchNumber) return;
-      const key = `${d.orderNumber}|${d.productId}`;
-      dispatchedByKey.set(key, (dispatchedByKey.get(key) || 0) + (Number(d.qty) || 0));
-    });
+    const dispatches = (App.State.globalDispatch || []).filter(
+      d => !editingDispatchNumber || d.dispatchNumber !== editingDispatchNumber);
 
     let html = '<option value="">— Direct Supply (No Order) —</option>';
     (App.State.globalOrders || []).forEach(o => {
       if (o.status !== 'Order Confirmed') return;
 
-      (o.lines || []).forEach(line => {
-        const dispatched = dispatchedByKey.get(`${o.orderNumber}|${line.productId}`) || 0;
-        const pending = (Number(line.qty) || 0) - dispatched;
+      PrintTemplates.orderProgress(o, dispatches).forEach(({ line, pendingQty: pending }) => {
         const value = `${o.orderNumber}|${line.productId}`;
         if (pending <= 0.0001 && value !== currentValue) return;
 
@@ -869,12 +875,7 @@ App.Dispatch = {
 
     document.getElementById('dispatchOrderNumber').value = option.dataset.order;
 
-    const clientSelect = document.getElementById('dispatchClientSelect');
-    if (clientSelect) {
-      clientSelect.value = option.dataset.client || '';
-      if (window.jQuery?.fn?.select2 && window.jQuery(clientSelect).data('select2'))
-        window.jQuery(clientSelect).trigger('change.select2');
-    }
+    App.Utils.setSavedChoice(document.getElementById('dispatchClientSelect'), option.dataset.client);
   },
 
   // `originalQty` adds back this dispatch's own quantity when editing, since
@@ -894,6 +895,7 @@ App.Dispatch = {
     if (form) form.reset();
 
     document.getElementById('dispatchNumberHidden').value = '';
+    App.Utils.keepVersion('dispatchForm', null);
     document.getElementById('dispatchVisibleNumber').value = '';
     document.getElementById('dispatchDate').value = todayIso();
     App.State.dispatchEditOriginalQtyByProduct = {};
@@ -954,20 +956,9 @@ App.Dispatch = {
     if (transport) document.getElementById('dispatchTransport').value = transport;
     if (remarks) document.getElementById('dispatchRemarks').value = remarks;
 
-    const clientEl = document.getElementById('dispatchClientSelect');
-    if (clientEl && clientName) {
-      // A plan card's client is free text (the board's "+ New Client..."
-      // accepts any name), but populateClientSelect only lists names from
-      // the Clients master -- assigning a value with no matching <option>
-      // silently leaves the select blank, losing the client entirely. Add
-      // the option when it's missing, same as initLogisticsContractorSelect2
-      // does for an off-list contractor.
-      const known = Array.from(clientEl.options).some(o => o.value === clientName);
-      if (!known) clientEl.add(new Option(App.Utils.formatNameCase(clientName), clientName));
-      clientEl.value = clientName;
-      if (window.jQuery?.fn?.select2 && window.jQuery(clientEl).data('select2'))
-        window.jQuery(clientEl).trigger('change.select2');
-    }
+    // A plan card's client is free text (the board's "+ New Client..."
+    // accepts any name), so it may not be on the Clients list.
+    if (clientName) App.Utils.setSavedChoice(document.getElementById('dispatchClientSelect'), clientName);
 
     document.getElementById('dispatchLinesBody').innerHTML = '';
     (lines && lines.length ? lines : [null]).forEach(line => this.addDispatchLineRow(line));
@@ -984,7 +975,9 @@ App.Dispatch = {
 
     const $select = window.jQuery(selectEl);
     if ($select.data('select2')) $select.select2('destroy');
-    selectEl.innerHTML = '';
+    // The blank choice comes first: without one the browser picks the first
+    // contractor in the list, and a form left alone saves that one.
+    selectEl.innerHTML = '<option value=""></option>';
     if (currentValue) selectEl.add(new Option(App.Utils.formatNameCase(currentValue), currentValue, true, true));
 
     const $parentModal = $select.closest('.modal');
@@ -1070,6 +1063,7 @@ App.Dispatch = {
     if (form) form.reset();
 
     document.getElementById('dispatchNumberHidden').value = b.dispatchNumber;
+    App.Utils.keepVersion('dispatchForm', b);
     document.getElementById('dispatchVisibleNumber').value = b.dispatchNumber;
     // Editing an existing bill is never a plan conversion -- see
     // openCreateDispatchModal's own comment for why this is cleared here too.
@@ -1107,7 +1101,7 @@ App.Dispatch = {
     if (window.jQuery?.fn?.select2 && window.jQuery(editDispatchClientEl).data('select2'))
       window.jQuery(editDispatchClientEl).select2('destroy');
     App.Client.populateClientSelect(editDispatchClientEl);
-    if (editDispatchClientEl) editDispatchClientEl.value = b.clientName || '';
+    App.Utils.setSavedChoice(editDispatchClientEl, b.clientName);
     if (editDispatchClientEl && window.jQuery?.fn?.select2) {
       const $modal = window.jQuery(editDispatchClientEl).closest('.modal');
       window.jQuery(editDispatchClientEl).select2({
@@ -1197,6 +1191,8 @@ document.addEventListener('DOMContentLoaded', function () {
             if (formData.sourcePlanLineIds) await App.DispatchPlan._reload();
             App.Dispatch.openCreateDispatchModal('');
           }
+        } else if (res.data?.recordChanged) {
+          await App.Dispatch.loadDispatchData();
         }
         App.Utils.showToast(res.message, !res.success, res.success
           ? { type: 'dispatch', value: res.data?.dispatchNumber || formData.existingDispatchNumber }

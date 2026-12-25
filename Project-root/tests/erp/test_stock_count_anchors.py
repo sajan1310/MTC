@@ -31,6 +31,8 @@ import pytest
 
 import database
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -94,7 +96,7 @@ def _ddmmyyyy(d: date) -> str:
 def _process(client):
     payload = {
         "processName": _unique_name("AnchorProcess"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("AnchorOutput"),
         "sequence": 1,
         "isFinalStage": False,

@@ -39,6 +39,8 @@ import database
 from app import limiter
 from app.erp.services import audit_service, bom_service
 
+from .lot_prefix import lot_prefix
+
 
 @pytest.fixture(autouse=True)
 def _no_hourly_cap():
@@ -137,7 +139,7 @@ def _item(client, size=""):
 def _process(client, output, components=(), **extra):
     payload = {
         "processName": _unique("FlowProcess"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": output,
         "sequence": 1,
         "isFinalStage": False,

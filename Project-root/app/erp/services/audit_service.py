@@ -879,6 +879,8 @@ def _check_counts_before_completion(ctx: _Context) -> list:
         r, ptype = lots_info.get(c["lotNumber"], (None, ""))
         if r is None or ptype in JOB_WORK_PROCESS_TYPES or not r["completed_at"]:
             continue
+        if c["ownMoment"]:  # a receipt, judged by its own time
+            continue
         created = r["created_at"]
         if created is None or created == datetime.combine(
             r["production_date"], time.min, tzinfo=created.tzinfo
@@ -1307,7 +1309,7 @@ def _check_units(ctx: _Context) -> list:
             UNION ALL
             SELECT lower(btrim(l.unit)), count(*), min('Return ' || h.return_number)
               FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
-             WHERE h.deleted_at IS NULL GROUP BY 1
+             WHERE h.deleted_at IS NULL AND l.source_type <> 'POOL' GROUP BY 1
             UNION ALL
             SELECT lower(btrim(l.unit)), count(*), min('Wastage ' || h.wastage_id)
               FROM erp.wastage_lines l JOIN erp.wastage_headers h ON h.id = l.header_id
@@ -2040,6 +2042,16 @@ _BASE_QTY_SOURCES = (
         """,
     ),
     (
+        "Labor bill",
+        "bills",
+        """
+        SELECT 'Bill ' || h.bill_number || ' (' || h.vendor || ')' AS ref, h.bill_date AS d,
+               l.item_name, COALESCE(l.size, '') AS size, l.qty, l.unit, l.base_qty
+          FROM erp.bill_lines l JOIN erp.bill_headers h ON h.id = l.header_id
+         WHERE h.deleted_at IS NULL AND l.bill_type = 'LABOR' AND l.adds_to_pool
+        """,
+    ),
+    (
         "PO",
         "pos",
         """
@@ -2056,7 +2068,7 @@ _BASE_QTY_SOURCES = (
         SELECT 'Return ' || h.return_number AS ref, h.return_date AS d,
                l.item_name, COALESCE(l.size, '') AS size, l.qty, l.unit, l.base_qty
           FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
-         WHERE h.deleted_at IS NULL
+         WHERE h.deleted_at IS NULL AND l.source_type <> 'POOL'
         """,
     ),
     (
@@ -2096,12 +2108,14 @@ def _grouped(g: dict, ref, day, stored: float, now: float) -> None:
 def _check_stored_base_qty(ctx: _Context) -> list:
     """Bills, returns, wastage and issues move Items Stock by the base
     quantity stored on each line when it was saved, and PO pending figures
-    are built the same way. Converted again with today's Units and Items
-    Master, each line should give the same figure. Where it does not:
+    are built the same way, as is what a Labor bill put in the Warehouse Pool.
+    Converted again with today's Units and Items Master, each line should give
+    the same figure. Where it does not:
 
     - the master changed after the line was saved, or the unit could not be
       converted then (a Gross missing from Units, a PO raised before its item
-      existed): stored_base_qty_stale, off by the factor;
+      existed), or a Labor bill was counted in its item's Base Unit rather
+      than in pieces: stored_base_qty_stale, off by the factor;
     - the unit has since been DELETED from the Units master. A line saved
       before that holds the factor it had, which is not a mistake in itself
       -- but today's fallback of 1 is not a true conversion either, and
@@ -2130,8 +2144,12 @@ def _check_stored_base_qty(ctx: _Context) -> list:
             qty = float(r["qty"] or 0)
             if abs(qty) <= _EPS or not str(r["item_name"] or "").strip():
                 continue
-            info = items_service.lookup_item_unit_info(
-                item_units, r["item_name"], r["size"]
+            info = (
+                items_service.pool_unit_info(item_units, units_map, r["item_name"])
+                if doc == "Labor bill"
+                else items_service.lookup_item_unit_info(
+                    item_units, r["item_name"], r["size"]
+                )
             )
             unit = str(r["unit"] or "").strip()
             stored = float(r["base_qty"] or 0)
@@ -2181,11 +2199,10 @@ def _check_stored_base_qty(ctx: _Context) -> list:
                 _grouped(stale[key], r["ref"], r["d"], stored, now)
 
     def counts_on(doc):
-        return (
-            "The PO Ledger's pending figures count"
-            if doc == "PO"
-            else "Items Stock counts"
-        )
+        return {
+            "PO": "The PO Ledger's pending figures count",
+            "Labor bill": "The Warehouse Pool counts",
+        }.get(doc, "Items Stock counts")
 
     out = []
     for (doc, area, name, size, unit, base, was, is_now, _then), g in stale.items():
@@ -2200,7 +2217,12 @@ def _check_stored_base_qty(ctx: _Context) -> list:
                 f"Saved as {_fmt(was)} {base} per {unit or 'unit'}; today's Units and Items "
                 f"Master make it {_fmt(is_now)}. {counts_on(doc)} the saved figure: "
                 f"{_fmt(g['stored'])} {base} where today's conversion gives {_fmt(g['now'])}. "
-                f"On: {_listed(refs)}.",
+                f"On: {_listed(refs)}."
+                + (
+                    " Open each bill and save it again to put the pool right."
+                    if doc == "Labor bill"
+                    else ""
+                ),
                 item=name,
                 size=size,
                 refs=refs,
@@ -2552,9 +2574,7 @@ def _check_dispatch(ctx: _Context) -> list:
     # Ready to Dispatch is the pool's finished goods, however it is grouped.
     ready: dict = defaultdict(float)
     for entry in dispatch_service._compute_ready_to_dispatch_map(cur).values():
-        ready[entry["baseKey"]] += (
-            entry["producedQty"] - entry["dispatchedQty"] - entry["wastedQty"]
-        )
+        ready[entry["baseKey"]] += dispatch_service._ready_of(entry)
     cur.execute(
         "SELECT output_item_name, product_tag, process_id, available_qty "
         "FROM erp.warehouse_pool WHERE counts_toward_total"
@@ -3969,7 +3989,11 @@ _LEDGERS = (
     ),
     ("issues", "Issue Stock", "its item and the party it went to"),
     ("wastage", "Wastage Ledger", "Items Stock or the pool bucket it names"),
-    ("returns", "Returns Ledger", "its item, its vendor and its bill"),
+    (
+        "returns",
+        "Returns Ledger",
+        "Items Stock or the pool bucket it names, its vendor and its bill",
+    ),
     ("pos", "PO Ledger", "the PO line each bill was entered against"),
     ("references", "Party ledgers", "the vendor, client or contractor it names"),
     (
@@ -4030,6 +4054,8 @@ _LANDING_CHECKS = frozenset(
         "return_exceeds_bill",
         "return_item_never_billed",
         "return_item_not_on_bill",
+        "return_not_in_pool",
+        "return_wrong_source",
         "stock_paths_disagree",
         "stock_row_missing",
         "stock_statement_mismatch",

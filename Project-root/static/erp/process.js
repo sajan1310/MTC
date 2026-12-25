@@ -497,7 +497,7 @@ App.Process = {
             const leadCells = '<td></td>'.repeat(level + 1);
             const colspan = 10 - level;
             const indentClass = level === 0 ? 'fw-bold py-2' : `fw-semibold py-1 ps-${Math.min(level + 3, 5)} small`;
-            html += `<tr class="table-light process-group-header" style="cursor:pointer;" onclick="App.Process.toggleGroup('${escapeHtml(groupKey)}')">
+            html += `<tr class="table-light process-group-header" style="cursor:pointer;" data-group-key="${escapeHtml(groupKey)}" onclick="App.Process.toggleGroup(this.dataset.groupKey)">
       ${leadCells}<td colspan="${colspan}" class="text-secondary ${indentClass}"><i class="bi ${chevron} me-2"></i>${escapeHtml(value)}</td>
     </tr>`;
           }
@@ -521,7 +521,7 @@ App.Process = {
     const idx = App.State.globalProcesses.indexOf(p);
     const checked = App.Selection.isSelected(App.State.selectedProcesses, p.processId) ? 'checked' : '';
     const rowAttrs = dragEnabled
-      ? `draggable="true" ondragstart="App.Process.onDragStart(event,'${escapeHtml(p.processId)}')" ondragover="App.Process.onDragOver(event)" ondrop="App.Process.onDrop(event,'${escapeHtml(p.processId)}')" ondragend="App.Process.onDragEnd(event)"`
+      ? `draggable="true" ondragstart="App.Process.onDragStart(event,this.dataset.processKey)" ondragover="App.Process.onDragOver(event)" ondrop="App.Process.onDrop(event,this.dataset.processKey)" ondragend="App.Process.onDragEnd(event)"`
       : '';
     const handleCell = dragEnabled
       ? '<td class="text-center text-muted" style="cursor:grab;"><i class="bi bi-grip-vertical"></i></td>'
@@ -540,7 +540,7 @@ App.Process = {
     <td class="text-center">
       <button class="btn btn-sm btn-outline-primary btn-action mb-1" onclick="App.Process.openEditModal('${idx}')">Edit</button>
       <button class="btn btn-sm btn-outline-dark btn-action mb-1" onclick="App.Process.openDuplicateModal('${idx}')">Duplicate</button>
-      <button class="btn btn-sm btn-danger btn-action" onclick="App.Process.delete('${escapeHtml(p.processId)}')">Delete</button>
+      <button class="btn btn-sm btn-danger btn-action" onclick="App.Process.delete(this.closest('tr').dataset.processKey)">Delete</button>
     </td>
   </tr>`;
   },
@@ -857,6 +857,8 @@ App.Process = {
     if (form) form.reset();
 
     document.getElementById('processFormProcessId').value = '';
+    App.Utils.keepVersion('processForm', null);
+    App.Utils.keepVersion('processForm', null, 'expectedRecipeVersion');
     document.getElementById('processFormActive').checked = true;
     document.getElementById('processFormIsFinalStage').checked = false;
     document.getElementById('processFormOutputItemName').value = '';
@@ -916,6 +918,7 @@ App.Process = {
     if (form) form.reset();
 
     document.getElementById('processFormProcessId').value = p.processId;
+    App.Utils.keepVersion('processForm', p);
     document.getElementById('processFormName').value = p.processName;
     document.getElementById('processFormSequence').value = p.sequence;
     const editPrefixEl = document.getElementById('processFormLotPrefix');
@@ -947,20 +950,23 @@ App.Process = {
         this.loadContractorRatesForProcess(p.processType, App.Utils.getSizeFromOutputItemName(p.outputItemName), seq)
       ]);
       if (seq !== this._modalLoadSeq) return;
-      this.renderComponentsGrouped(compRes.success ? compRes.data : []);
-      this.renderColorLinksData(linksRes.success ? linksRes.data : []);
+      if (!compRes.success) throw new Error(compRes.message);
+      if (!linksRes.success) throw new Error(linksRes.message);
+      App.Utils.keepVersion('processForm', compRes, 'expectedRecipeVersion');
+      this.renderComponentsGrouped(compRes.data);
+      this.renderColorLinksData(linksRes.data);
       await this.refreshFormColorAxes();
     } catch (err) {
-      App.Utils.showToast(err.message || 'Failed to load process components', true);
+      if (seq !== this._modalLoadSeq) return;
+      // Not opened: the form would hold no components, or those of the
+      // process opened before it, and Save would store them as this one's.
+      App.Utils.showToast(`Could not load this process: ${err.message || 'please try again.'}`, true);
+      safeModalHide('editProcessModal');
+      return;
     }
     if (seq !== this._modalLoadSeq) return;
     App.ProcessType.populateSelect();
-    const editProcTypeEl = document.getElementById('processFormProcessType');
-    if (editProcTypeEl) {
-      editProcTypeEl.value = p.processType || '';
-      if (window.jQuery?.fn?.select2 && window.jQuery(editProcTypeEl).data('select2'))
-        window.jQuery(editProcTypeEl).trigger('change.select2');
-    }
+    App.Utils.setSavedChoice(document.getElementById('processFormProcessType'), p.processType, p.processType);
 
     document.getElementById('processFormTitle').innerText = `Edit Process: ${p.processName}`;
     document.getElementById('processSubmitBtn').innerText = 'Update Process';
@@ -1016,6 +1022,8 @@ App.Process = {
     const seq = ++this._modalLoadSeq;
 
     document.getElementById('processFormProcessId').value = '';
+    App.Utils.keepVersion('processForm', null);
+    App.Utils.keepVersion('processForm', null, 'expectedRecipeVersion');
     document.getElementById('processFormName').value = `${p.processName} (Copy)`;
     document.getElementById('processFormSequence').value = p.sequence;
     const prefixEl = document.getElementById('processFormLotPrefix');
@@ -1039,19 +1047,17 @@ App.Process = {
       await App.ProcessType.ensureLoaded();
       const res = await Api.call('getProcessComponentsData', p.processId);
       if (seq !== this._modalLoadSeq) return;
-      this.renderComponentsGrouped(res.success ? res.data : []);
+      if (!res.success) throw new Error(res.message);
+      this.renderComponentsGrouped(res.data);
     } catch (err) {
+      // Not left showing the components of the process opened before it.
+      if (seq === this._modalLoadSeq) this.renderComponentsGrouped([]);
       App.Utils.showToast(err.message || 'Failed to load process components', true);
     }
     if (seq !== this._modalLoadSeq) return;
     this.refreshFormColorAxes();
     App.ProcessType.populateSelect();
-    const procTypeEl = document.getElementById('processFormProcessType');
-    if (procTypeEl) {
-      procTypeEl.value = p.processType || '';
-      if (window.jQuery?.fn?.select2 && window.jQuery(procTypeEl).data('select2'))
-        window.jQuery(procTypeEl).trigger('change.select2');
-    }
+    App.Utils.setSavedChoice(document.getElementById('processFormProcessType'), p.processType, p.processType);
 
     this.clearColorLinks();
     this.toggleColorLinksAvailability(false);
@@ -1090,7 +1096,7 @@ App.Process = {
     }
     if (empty) empty.style.display = 'none';
     container.innerHTML = list.map(p => `
-      <button type="button" class="list-group-item list-group-item-action" onclick="App.Process.chooseImportCandidate('${escapeHtml(p.processId)}')">
+      <button type="button" class="list-group-item list-group-item-action" data-process-id="${escapeHtml(p.processId)}" onclick="App.Process.chooseImportCandidate(this.dataset.processId)">
         <div class="d-flex justify-content-between align-items-center gap-2">
           <span class="fw-bold">${escapeHtml(p.processName)}</span>
           <span class="badge bg-secondary">${escapeHtml(p.processType || 'General')}</span>
@@ -1181,8 +1187,8 @@ App.Process = {
 
     const rowHtml = `<tr id="${rowId}">
   <td><select class="form-control proc-rate-contractor-select" style="width:100%;"></select></td>
-  <td><input type="number" class="form-control text-end proc-rate-amount" value="${rate && rate.ratePerUnit ? rate.ratePerUnit : 0}" min="0" step="0.01"></td>
-  <td><input type="text" class="form-control proc-rate-remarks" value="${escapeHtml((rate && rate.remarks) || '')}"></td>
+  <td><input type="number" class="form-control text-end proc-rate-amount" value="${rate && rate.ratePerUnit ? rate.ratePerUnit : 0}" min="0" step="any"></td>
+  <td><textarea class="form-control proc-rate-remarks" data-one-line rows="1">${escapeHtml((rate && rate.remarks) || '')}</textarea></td>
   <td class="text-center">
     <button type="button" class="btn btn-sm btn-outline-success" onclick="App.Process.saveContractorRateRow('${rowId}')">Save</button>
     <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Process.deleteContractorRateRow('${rowId}')">✕</button>
@@ -1200,7 +1206,9 @@ App.Process = {
 
     const $select = window.jQuery(selectEl);
     if ($select.data('select2')) $select.select2('destroy');
-    selectEl.innerHTML = '';
+    // The blank choice comes first: without one the browser picks the first
+    // contractor in the list, and a form left alone saves that one.
+    selectEl.innerHTML = '<option value=""></option>';
     if (currentValue) selectEl.add(new Option(App.Utils.formatNameCase(currentValue), currentValue, true, true));
 
     const $parentModal = $select.closest('.modal');
@@ -2246,6 +2254,12 @@ App.Process = {
 
     container.insertAdjacentHTML('beforeend', html);
     const card = document.getElementById(cardId);
+    // The saved links, until the table below shows them. Save sends them as
+    // they are (see serializeColorLinks), so a card whose colors are still on
+    // their way, or didn't load, loses none.
+    card._savedPairs = pairs;
+    // Its process may be newer than the process list this page has loaded.
+    if (!isSelf) App.Utils.setSavedChoice(card.querySelector('.proc-colorlink-process-select'), otherProcessId, pairs[0]?.otherProcessName);
     this.initColorLinkSelect2(card, myProcessId);
 
     if (isSelf) {
@@ -2271,6 +2285,7 @@ App.Process = {
       });
     }
     selectEl.addEventListener('change', () => {
+      card._savedPairs = [];
       const value = selectEl.value;
       const selfWrapper = card.querySelector('.proc-colorlink-self-axes-wrapper');
       if (value === this.COLOR_LINK_SELF_VALUE) {
@@ -2289,18 +2304,30 @@ App.Process = {
   // pairing flow (one real axis's own colors on each side, see
   // populateSelfAxisMapping) so the two only differ in WHERE
   // myColors/theirColors come from, not in how the table is built.
+  //
+  // Every saved link gets a row. A color linked to several has one for each:
+  // three frame colors that share one rim color, seen from the rim's side,
+  // are three links on that rim color, and one row could keep only the last.
+  // A link whose color is no longer in either list is shown all the same,
+  // to be unmapped by hand.
   _renderColorLinkMappingRows(tbody, myColors, theirColors, existingPairs) {
-    const existingByMyColor = {};
-    (existingPairs || []).forEach(p => { existingByMyColor[String(p.myColor || '').toLowerCase()] = p.theirColor; });
+    const pairs = existingPairs || [];
+    const missing = (list, colors) => colors.filter((c, i) =>
+      c && !list.some(x => App.Utils.sameText(x, c)) && colors.findIndex(x => App.Utils.sameText(x, c)) === i);
+    const allMine = [...myColors, ...missing(myColors, pairs.map(p => p.myColor))];
+    const allTheirs = [...theirColors, ...missing(theirColors, pairs.map(p => p.theirColor))];
 
     const theirOptionsHtml = (selected) => '<option value="">— Unmapped —</option>' +
-      theirColors.map(c => `<option value="${escapeHtml(c)}" ${App.Utils.sameText(c, selected || '') ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('');
+      allTheirs.map(c => `<option value="${escapeHtml(c)}" ${App.Utils.sameText(c, selected || '') ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('');
 
-    tbody.innerHTML = myColors.map(myColor => `
+    tbody.innerHTML = allMine.map(myColor => {
+      const saved = pairs.filter(p => App.Utils.sameText(p.myColor, myColor));
+      return (saved.length ? saved : [{}]).map(p => `
         <tr>
           <td class="proc-colorlink-my-color" data-color="${escapeHtml(myColor)}">${escapeHtml(myColor)}</td>
-          <td><select class="form-select form-select-sm proc-colorlink-their-color">${theirOptionsHtml(existingByMyColor[myColor.toLowerCase()])}</select></td>
+          <td><select class="form-select form-select-sm proc-colorlink-their-color">${theirOptionsHtml(p.theirColor)}</select></td>
         </tr>`).join('');
+    }).join('');
   },
 
   // Fetches both processes' color lists (via getProcessColorGroups, same
@@ -2323,10 +2350,14 @@ App.Process = {
         Api.call('getProcessColorGroups', myProcessId),
         Api.call('getProcessColorGroups', otherProcessId)
       ]);
-      const myColors = myRes?.success ? (myRes.data || []) : [];
-      const theirColors = theirRes?.success ? (theirRes.data || []) : [];
+      // Another process was chosen while these colors were on their way.
+      if (card.querySelector('.proc-colorlink-process-select')?.value !== otherProcessId) return;
+      const refused = [myRes, theirRes].find(r => !r?.success);
+      if (refused) throw new Error(refused?.message || 'please try again.');
+      const myColors = myRes.data || [];
+      const theirColors = theirRes.data || [];
 
-      if (myColors.length === 0 || theirColors.length === 0) {
+      if (!existingPairs.length && (myColors.length === 0 || theirColors.length === 0)) {
         if (hint) {
           hint.style.display = '';
           hint.textContent = myColors.length === 0
@@ -2337,6 +2368,7 @@ App.Process = {
       }
 
       this._renderColorLinkMappingRows(tbody, myColors, theirColors, existingPairs);
+      card._savedPairs = [];
       if (hint) hint.style.display = 'none';
       if (wrapper) wrapper.style.display = '';
     } catch (err) {
@@ -2366,7 +2398,9 @@ App.Process = {
     let axes = [];
     try {
       const res = await Api.call('getProcessColorAxes', myProcessId);
-      axes = (res?.success && Array.isArray(res.data?.axes)) ? res.data.axes : [];
+      if (card.querySelector('.proc-colorlink-process-select')?.value !== this.COLOR_LINK_SELF_VALUE) return;
+      if (!res?.success) throw new Error(res?.message || 'please try again.');
+      axes = Array.isArray(res.data?.axes) ? res.data.axes : [];
     } catch (err) {
       if (hint) { hint.style.display = ''; hint.textContent = 'Failed to load this process\'s axes: ' + (err.message || err); }
       return;
@@ -2387,9 +2421,13 @@ App.Process = {
 
     if (hint) { hint.style.display = ''; hint.textContent = 'Choose which two of this process\'s own axes to pair.'; }
 
-    const tryRenderMapping = () => this.populateSelfAxisMapping(card, axes, myAxisSelect.value, theirAxisSelect.value, existingPairs);
-    myAxisSelect.onchange = tryRenderMapping;
-    theirAxisSelect.onchange = tryRenderMapping;
+    // The saved links belong to the two axes they were saved on.
+    const tryRenderMapping = () => this.populateSelfAxisMapping(card, axes, myAxisSelect.value, theirAxisSelect.value,
+      myAxisSelect.value === presetMyAxisKey && theirAxisSelect.value === presetTheirAxisKey ? existingPairs : []);
+    myAxisSelect.onchange = theirAxisSelect.onchange = () => {
+      card._savedPairs = [];
+      tryRenderMapping();
+    };
 
     if (presetMyAxisKey && presetTheirAxisKey) tryRenderMapping();
   },
@@ -2424,6 +2462,7 @@ App.Process = {
     }
 
     this._renderColorLinkMappingRows(tbody, myAxis.colors, theirAxis.colors, existingPairs);
+    card._savedPairs = [];
     if (hint) hint.style.display = 'none';
     if (wrapper) wrapper.style.display = '';
   },
@@ -2479,7 +2518,20 @@ App.Process = {
   serializeColorLinks() {
     const myProcessId = document.getElementById('processFormProcessId')?.value || '';
     const links = [];
+    const seen = new Set();
+    const add = link => {
+      const key = Object.values(link).join('|').toLowerCase();
+      if (!seen.has(key)) links.push(link);
+      seen.add(key);
+    };
     document.querySelectorAll('#processColorLinksContainer .proc-colorlink-card').forEach(card => {
+      if (card._savedPairs?.length) {
+        card._savedPairs.forEach(p => add({
+          otherProcessId: p.otherProcessId, myColor: p.myColor, theirColor: p.theirColor,
+          myAxisKey: p.myAxisKey || '', theirAxisKey: p.theirAxisKey || ''
+        }));
+        return;
+      }
       const rawValue = card.querySelector('.proc-colorlink-process-select')?.value || '';
       if (!rawValue) return;
       const isSelf = rawValue === this.COLOR_LINK_SELF_VALUE;
@@ -2491,7 +2543,7 @@ App.Process = {
       card.querySelectorAll('.proc-colorlink-mapping-body tr').forEach(row => {
         const myColor = row.querySelector('.proc-colorlink-my-color')?.dataset.color || '';
         const theirColor = row.querySelector('.proc-colorlink-their-color')?.value || '';
-        if (myColor && theirColor) links.push({ otherProcessId, myColor, theirColor, myAxisKey, theirAxisKey });
+        if (myColor && theirColor) add({ otherProcessId, myColor, theirColor, myAxisKey, theirAxisKey });
       });
     });
     return links;
@@ -2561,6 +2613,13 @@ document.addEventListener('DOMContentLoaded', function () {
       formData.active = !!document.getElementById('processFormActive')?.checked;
       formData.components = JSON.stringify(components);
       formData.colorLinks = JSON.stringify(App.Process.serializeColorLinks());
+      const heldAxes = App.Process._axisPresets;
+      if (heldAxes) {
+        // The axes never loaded, so neither picker could show what this
+        // process has saved: that is what goes back, not two blanks.
+        formData.primaryColorAxis = heldAxes.primary;
+        formData.dispatchDifferentiator = heldAxes.differentiator;
+      }
       const isEdit = !!formData.processId;
 
       if (submitBtn) submitBtn.disabled = true;
@@ -2573,9 +2632,12 @@ document.addEventListener('DOMContentLoaded', function () {
             // in place instead of a full loadData() reload -- see
             // App.Process.patchRowInPlace's doc comment for how it
             // handles the grouped/filtered table views. Falls back to a
-            // full reload if the process can't be patched.
-            const patched = response.data && response.data.process
-              ? App.Process.patchRowInPlace(response.data.process)
+            // full reload if the process can't be patched, or if its output
+            // was renamed: the processes after it name that output as well.
+            const fresh = response.data && response.data.process;
+            const held = App.State.globalProcesses.find(p => p.processId === formData.processId);
+            const patched = fresh && held && held.outputItemName === fresh.outputItemName
+              ? App.Process.patchRowInPlace(fresh)
               : false;
             if (!patched) await App.Process.loadData();
 
@@ -2598,6 +2660,8 @@ document.addEventListener('DOMContentLoaded', function () {
             await App.Process.loadData();
             await App.Process.openCreateModal();
           }
+        } else if (response.data?.recordChanged) {
+          await App.Process.loadData();
         }
         App.Utils.showToast(response.message, !response.success, response.success
           ? { type: 'process', value: response.data?.process?.processId || formData.processId }

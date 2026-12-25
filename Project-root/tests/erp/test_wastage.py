@@ -6,6 +6,8 @@ import re
 import time
 import uuid
 
+from .on_file import item_on_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -93,7 +95,7 @@ def test_save_wastage_all_blank_names_rejected(erp_client):
 def test_save_wastage_computes_base_qty_and_totals(erp_client):
     _settle()
     vendor = _unique_name("WastageVendor")
-    item = _unique_name("WastageItem")
+    item = item_on_file(erp_client, "WastageItem", "L")
 
     resp = _rpc(
         erp_client,
@@ -141,7 +143,7 @@ def test_save_wastage_computes_base_qty_and_totals(erp_client):
 
 def test_save_wastage_drops_blank_name_item_from_mixed_batch(erp_client):
     _settle()
-    valid_item = _unique_name("ValidWastageItem")
+    valid_item = item_on_file(erp_client, "ValidWastageItem")
     resp = _rpc(
         erp_client,
         "saveWastage",
@@ -168,8 +170,8 @@ def test_save_wastage_drops_blank_name_item_from_mixed_batch(erp_client):
 
 def test_delete_wastage_bulk(erp_client):
     _settle()
-    a_item = _unique_name("BulkWastageA")
-    b_item = _unique_name("BulkWastageB")
+    a_item = item_on_file(erp_client, "BulkWastageA")
+    b_item = item_on_file(erp_client, "BulkWastageB")
 
     save_a = _rpc(
         erp_client,
@@ -265,7 +267,7 @@ def test_vendor_rename_cascades_into_wastage_headers(erp_client):
     new_vendor = _unique_name("NewWastageVendor")
     _rpc(erp_client, "saveVendor", [{"vendorName": old_vendor}], mutation=True)
 
-    item = _unique_name("VendorCascadeWastageItem")
+    item = item_on_file(erp_client, "VendorCascadeWastageItem")
     save = _rpc(
         erp_client,
         "saveWastage",
@@ -304,7 +306,7 @@ def test_unit_rename_cascades_into_wastage_lines(erp_client):
         mutation=True,
     )
 
-    item = _unique_name("UnitCascadeWastageItem")
+    item = item_on_file(erp_client, "UnitCascadeWastageItem")
     save = _rpc(
         erp_client,
         "saveWastage",
@@ -345,8 +347,8 @@ def test_save_wastage_edits_existing_record_in_place(erp_client):
     wastageId must not change on edit; header fields and item lines do.
     """
     _settle()
-    original_item = _unique_name("EditWastageOriginal")
-    updated_item = _unique_name("EditWastageUpdated")
+    original_item = item_on_file(erp_client, "EditWastageOriginal")
+    updated_item = item_on_file(erp_client, "EditWastageUpdated")
     old_vendor = _unique_name("EditWastageVendorOld")
     new_vendor = _unique_name("EditWastageVendorNew")
 

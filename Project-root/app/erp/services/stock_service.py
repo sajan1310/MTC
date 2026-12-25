@@ -29,13 +29,14 @@ rename path).
 
 from __future__ import annotations
 
+import math
 import time
-from datetime import datetime, timedelta
 from typing import NamedTuple
 
 import psycopg2.extras
 
 import database
+from . import entry_time
 from . import items_service
 from . import locks
 from . import lot_receipts
@@ -121,8 +122,10 @@ _LOT_MOMENT_SQL = _doc_moment_sql("p.production_date", "p.created_at")
 #   17:01, then lots dated 02-03/11 worth 334 bags were marked Completed
 #   that evening and the next day -- more than the shelf held, so their
 #   bags were already in boxes.
-# - No click recorded (completed before migration 051), or the received
-#   share of a lot still open (migration 055): its date.
+# - No click recorded (completed before migration 051), or a lot still open:
+#   its date.
+# - A lot received in parts (migration 055) has each receipt judged as a click
+#   of its own (lot_receipts.used_up_at), and the rest as above.
 #
 # Scored on every pair of consecutive counts in the 07/11/2026 backup, by how
 # far the book lands from the next count: 8,690 against 9,007 for the date
@@ -139,8 +142,9 @@ _LOT_STOCK_MOMENT_SQL = (
 # moment that decides which movements it already holds. ADJUST is a count
 # typed on the Stock page, RESET a re-import of the whole figure. A MERGE row
 # is never an anchor -- nobody counted anything -- see items_service.
-# _merge_stock_and_delete. Ties on created_at go to the higher id, the row
-# entered last.
+# _merge_stock_and_delete. Nor is one marked deleted: it counted an item that
+# has been merged into another since (migration 063). Ties on created_at go to
+# the higher id, the row entered last.
 #
 # MATERIALIZED is load-bearing. Postgres cannot estimate how many lots
 # survive the JSONB filters in _PRODUCTION_CONSUMED_SQL (it guesses one), so
@@ -154,7 +158,7 @@ _ANCHOR_CTE = """
                lower(btrim(COALESCE(size, ''))) AS size_k,
                id, created_at AS at, new_value
           FROM erp.stock_adjustments
-         WHERE action IN ('ADJUST', 'RESET')
+         WHERE action IN ('ADJUST', 'RESET') AND deleted_at IS NULL
          ORDER BY lower(btrim(item_name)), lower(btrim(COALESCE(size, ''))),
                   created_at DESC, id DESC
     )
@@ -164,8 +168,9 @@ _ANCHOR_CTE = """
 def _iter_completed_production_components(cur):
     """Yields one normalized dict per ITEM-sourced component line on a
     Completed production lot -- the SINGLE definition of "production
-    consumption" in this codebase. A lot received in part and not Completed
-    yields the received share of each component (migration 055).
+    consumption" in this codebase. A lot received in parts (migration 055)
+    yields one per component and part of it that came at a moment of its own:
+    `remarks` says which.
 
     Both the Current Stock formula (_get_stock_terms's
     PRODUCTION term) and the Item Ledger (get_item_ledger_data) read this
@@ -196,10 +201,8 @@ def _iter_completed_production_components(cur):
 
     item_unit_map = items_service.get_item_unit_info_map(cur)
     units_map = units_service.get_units_map(cur)
-    # A lot received in part and not Completed has used up the share of each
-    # component its receipts account for (migration 055) -- the same shares
-    # _production_consumed_map scales by.
-    received_shares = lot_receipts.component_shares(cur)
+    # The same shares _production_consumed_map scales by.
+    in_parts = lot_receipts.component_shares(cur)
 
     cur.execute(
         f"""
@@ -210,14 +213,15 @@ def _iter_completed_production_components(cur):
         WHERE p.deleted_at IS NULL
           AND (lower(p.status) = 'completed' OR p.id = ANY(%s))
         """,
-        (list(received_shares),),
+        (list(in_parts),),
     )
-    for row in cur.fetchall():
-        lot_shares = (
-            None
-            if str(row["status"] or "").strip().lower() == "completed"
-            else received_shares.get(row["id"], {})
-        )
+    # Any other lot is one part: all of it, at the lot's own moment.
+    parts = (
+        (row, *part)
+        for row in cur.fetchall()
+        for part in in_parts.get(row["id"], [(None, "", None)])
+    )
+    for row, moment, remarks, shares in parts:
         for index, comp in enumerate(row["components_consumed"] or []):
             if not isinstance(comp, dict):
                 continue
@@ -228,8 +232,8 @@ def _iter_completed_production_components(cur):
                 continue
             size = str(comp.get("size") or "").strip()
             entered_qty = float(comp.get("qty") or 0)
-            if lot_shares is not None:
-                share = lot_shares.get(index)
+            if shares is not None:
+                share = shares.get(index)
                 if not share:
                     continue
                 entered_qty *= share
@@ -259,8 +263,10 @@ def _iter_completed_production_components(cur):
                 "lotNumber": str(row["lot_number"] or "").strip(),
                 "productionDate": row["production_date"],
                 # When this consumption takes effect against a count -- the
-                # same _LOT_STOCK_MOMENT_SQL the Stock formula filters on.
-                "stockAt": row["stock_at"],
+                # same moment the Stock formula filters on.
+                "stockAt": moment or row["stock_at"],
+                "ownMoment": moment is not None,
+                "remarks": remarks,
                 "processId": str(row["process_id"] or "").strip(),
                 "productName": str(row["product_name"] or "").strip(),
                 "outputItemName": str(row["output_item_name"] or "").strip(),
@@ -288,10 +294,10 @@ def _iter_completed_production_components(cur):
 #   - a blank item name is skipped (`if not key.split("|")[0]: continue`)
 #   - keys are lower(strip(...)), matching f'{name.strip().lower()}|{size...}'
 #
-# A wastage line written off the Warehouse Pool (source_type 'POOL',
-# migration 048) is excluded: it names a pool bucket, not an Items Master
-# item, and debits the pool instead -- the same split production's POOL
-# components already have.
+# A return or wastage line that takes goods off the Warehouse Pool
+# (source_type 'POOL', migrations 062 and 048) is excluded: it names a pool
+# bucket, not an Items Master item, and debits the pool instead -- the same
+# split production's POOL components already have.
 #
 # A fifth branch carries merges (migration 049): a MERGE row in
 # erp.stock_adjustments moves the kept item by new_value - old_value at the
@@ -315,7 +321,7 @@ _MOVEMENT_ROWS_SQL = f"""
                -l.base_qty, {_doc_moment_sql("h.return_date", "h.created_at")}
           FROM erp.return_lines l
           JOIN erp.return_headers h ON h.id = l.header_id
-         WHERE h.deleted_at IS NULL{{line_keys}}
+         WHERE h.deleted_at IS NULL AND l.source_type <> 'POOL'{{line_keys}}
         UNION ALL
         SELECT lower(btrim(l.item_name)), lower(btrim(COALESCE(l.size, ''))),
                -l.base_qty, {_doc_moment_sql("h.wastage_date", "h.created_at")}
@@ -332,7 +338,7 @@ _MOVEMENT_ROWS_SQL = f"""
         SELECT lower(btrim(item_name)), lower(btrim(COALESCE(size, ''))),
                new_value - old_value, created_at
           FROM erp.stock_adjustments
-         WHERE action = 'MERGE'{{adj_keys}}
+         WHERE action = 'MERGE' AND deleted_at IS NULL{{adj_keys}}
 """
 
 # A movement counts toward Current Stock when its item has never been
@@ -375,6 +381,9 @@ _MOVEMENT_SQL = _MOVEMENT_SQL_TEMPLATE.format(
 # convert(sum(q)) == sum(convert(q)) for a fixed unit. Verified by test against
 # the row-by-row implementation, which is retained for the Item Ledger.
 #
+# A lot received in parts at moments of their own is left out here (in_parts)
+# and read by _LOT_PARTS_CONSUMED_SQL below.
+#
 # A lot is judged by _LOT_STOCK_MOMENT_SQL. Dated at or before an item's
 # newest count and marked Completed on a later day, it is inside that count
 # whenever it was completed -- the defect migration 049 closes: completing a
@@ -404,6 +413,7 @@ _PRODUCTION_CONSUMED_SQL = (
         CROSS JOIN LATERAL jsonb_array_elements(p.components_consumed) AS comp
         WHERE p.deleted_at IS NULL
           AND lower(p.status) = 'completed'
+          AND p.id <> ALL(%(in_parts)s::int[])
           -- jsonb_array_elements ERRORS on a non-array. The Python it
           -- replaces iterated whatever was there and skipped non-dict
           -- entries, so a lot whose components_consumed is an object must
@@ -421,43 +431,37 @@ _PRODUCTION_CONSUMED_SQL = (
 """
 )
 
-# The same term for lots received in part and not Completed (migration 055):
-# each ITEM component scaled by the share of it the lot's receipts account
-# for. The shares come from lot_receipts.component_shares -- which colour a
-# component belongs to is a heuristic Python already owns, and it is not
-# re-implemented in SQL -- and arrive as three parallel arrays, one entry per
-# (lot, component index). A separate statement rather than a branch of the
-# one above, so the query every Stock read runs is unchanged when nothing is
-# received in part, which is most of the time.
-#
-# The moment is the lot's date (_LOT_MOMENT_SQL), as for a lot marked
-# Completed on a later day: the materials left on the lot's date, so a count
-# taken while they were with the contractor already holds their absence and
-# must not lose them a second time. A lot still open has no Completed click
-# to read.
-_RECEIVED_LOT_CONSUMED_SQL = (
+# The same term for lots received in parts (migration 055): each ITEM
+# component scaled by the share of it a part of the lot accounts for, at that
+# part's moment. The shares come from lot_receipts.component_shares -- which
+# colour a component belongs to is a heuristic Python already owns, and it is
+# not re-implemented in SQL -- and arrive as four parallel arrays, one entry
+# per (lot, part, component index). A separate statement rather than a branch
+# of the one above, so the query every Stock read runs is unchanged when
+# nothing is received in parts, which is most of the time.
+_LOT_PARTS_CONSUMED_SQL = (
     """
     WITH """
     + _ANCHOR_CTE
     + """,
     share AS MATERIALIZED (
         SELECT *
-        FROM unnest(%(lot_ids)s::int[], %(indexes)s::int[], %(shares)s::numeric[])
-             AS s(lot_id, idx, share)
+        FROM unnest(%(lot_ids)s::int[], %(indexes)s::int[], %(shares)s::numeric[],
+                    %(moments)s::timestamptz[])
+             AS s(lot_id, idx, share, at)
     ),
     comps AS MATERIALIZED (
         SELECT lower(btrim(c.comp ->> 'itemName'))                 AS name_k,
                lower(btrim(COALESCE(c.comp ->> 'size', '')))       AS size_k,
                btrim(COALESCE(c.comp ->> 'unit', ''))              AS unit,
                COALESCE(NULLIF(c.comp ->> 'qty', '')::numeric, 0) * s.share AS qty,
-               """
-    + _LOT_MOMENT_SQL
-    + """                                       AS at
+               COALESCE(s.at, """
+    + _LOT_STOCK_MOMENT_SQL
+    + """) AS at
         FROM share s
         JOIN {table} p ON p.id = s.lot_id
         CROSS JOIN LATERAL (SELECT p.components_consumed -> s.idx AS comp) c
         WHERE p.deleted_at IS NULL
-          AND lower(p.status) <> 'completed'
           AND jsonb_typeof(p.components_consumed) = 'array'
           AND jsonb_typeof(c.comp) = 'object'
           AND upper(btrim(COALESCE(c.comp ->> 'sourceType', ''))) <> 'POOL'
@@ -515,7 +519,7 @@ def _movement_map(cur, keys: list | None = None) -> dict:
 
 def _production_consumed_map(cur, keys: list | None = None) -> dict:
     """{"name|size": base-unit qty} consumed by Completed production lots,
-    and by the received share of lots received in part, that took effect
+    and by what was received of lots received in parts, that took effect
     after each item's newest count (all of them, for an item never counted).
 
     The PRODUCTION term of the Current Stock formula. Equivalent to folding
@@ -543,23 +547,27 @@ def _production_consumed_map(cur, keys: list | None = None) -> dict:
     # it wants -- which is still a large improvement on the row-by-row Python
     # fold it replaced, and `keys` is accepted only to keep the two halves'
     # signatures symmetrical.
-    cur.execute(_PRODUCTION_CONSUMED_SQL.format(table=table))
+    in_parts = lot_receipts.component_shares(cur)
+    cur.execute(
+        _PRODUCTION_CONSUMED_SQL.format(table=table), {"in_parts": list(in_parts)}
+    )
     rows = cur.fetchall()
 
-    # Lots received in part and not yet Completed (migration 055).
-    received_shares = lot_receipts.component_shares(cur)
-    if received_shares:
-        flat = [
-            (lot_id, index, share)
-            for lot_id, per_index in received_shares.items()
-            for index, share in per_index.items()
-        ]
+    flat = [
+        (lot_id, index, share, moment)
+        for lot_id, parts in in_parts.items()
+        for moment, _remarks, shares in parts
+        for index, share in shares.items()
+    ]
+    if flat:
+        lot_ids, indexes, shares, moments = (list(column) for column in zip(*flat))
         cur.execute(
-            _RECEIVED_LOT_CONSUMED_SQL.format(table=table),
+            _LOT_PARTS_CONSUMED_SQL.format(table=table),
             {
-                "lot_ids": [lot_id for lot_id, _i, _s in flat],
-                "indexes": [index for _l, index, _s in flat],
-                "shares": [share for _l, _i, share in flat],
+                "lot_ids": lot_ids,
+                "indexes": indexes,
+                "shares": shares,
+                "moments": moments,
             },
         )
         rows = list(rows) + cur.fetchall()
@@ -723,9 +731,9 @@ def _stock_key(name, size) -> str:
 #   erp.production / items / units   count, highest row_version (a trigger
 #                                    stamps every insert and update from one
 #                                    sequence), highest id
-#   erp.stock_adjustments            count, highest id, and a hash of the
-#                                    names (an item rename carries its counts
-#                                    in place)
+#   erp.stock_adjustments            live count, highest id, and a hash of
+#                                    the names (an item rename carries its
+#                                    counts in place)
 #   production_receipts / lines      live count, highest id
 #
 # Reading that signature costs ~4 ms. It is read BEFORE the map is computed,
@@ -738,7 +746,7 @@ SELECT concat_ws(';',
   (SELECT concat_ws(',', count(*), max(row_version), max(id)) FROM erp.production),
   (SELECT concat_ws(',', count(*), max(row_version), max(id)) FROM erp.items),
   (SELECT concat_ws(',', count(*), max(row_version), max(id)) FROM erp.units),
-  (SELECT concat_ws(',', count(*), max(id),
+  (SELECT concat_ws(',', count(*) FILTER (WHERE deleted_at IS NULL), max(id),
           sum(hashtext(lower(COALESCE(item_name, '')) || '|'
                        || lower(COALESCE(size, '')))::bigint))
      FROM erp.stock_adjustments),
@@ -1007,34 +1015,55 @@ def update_dead_stock(conn, cur, item_name, size, is_dead_stock):
     return build_response(True, {"deadStock": dead_stock_val}, dead_stock_message)
 
 
-# A count the phone saved with no connection waits in its outbox and reaches
-# the server when the phone is back online -- minutes, hours or days later.
-# Stamped on arrival, it swallowed everything entered in between: an issue
-# made after the shelf was counted, but saved before the phone reconnected,
-# never came off. The phone now sends when the count was made, and that is
-# when it takes effect, within these bounds -- a moment ahead of the
-# server's clock, or older than a week, is a clock to distrust, and the
-# count takes effect on arrival as before.
-_QUEUED_COUNT_MAX_AGE = timedelta(days=7)
+# A return, a wastage note and an issue: its lines, its header, its date.
+_ENTRY_TABLES = {
+    "return": ("erp.return_lines", "erp.return_headers", "h.return_date"),
+    "wastage": ("erp.wastage_lines", "erp.wastage_headers", "h.wastage_date"),
+    "issue": ("erp.issue_lines", "erp.issue_headers", "h.issue_date"),
+}
 
 
-def _queued_count_moment(cur, counted_at):
-    """When a count queued offline was made (`counted_at`, an ISO time), or
-    None for "now" -- a count saved online, or a time out of bounds."""
-    text = str(counted_at or "").strip()
-    if not text:
-        return None
-    try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if moment.tzinfo is None:
-        return None
-    cur.execute("SELECT NOW() AS now")
-    now = cur.fetchone()["now"]
-    if moment >= now or moment < now - _QUEUED_COUNT_MAX_AGE:
-        return None
-    return moment
+def recount_note(counted, place: str) -> str:
+    """What the message of a save adds about lines that move nothing, because
+    a later count already left their units out. That is correct, and without
+    a word it looked like an entry that got lost. `counted` holds
+    (label, when counted) for each such line."""
+    by_day: dict = {}
+    for label, when in counted:
+        by_day.setdefault(f"{when:%d/%m/%Y}", []).append(label)
+    return "".join(
+        f" Note: {', '.join(labels)} {'was' if len(labels) == 1 else 'were'} "
+        f"recounted on {day}. What left before then is already missing from that "
+        f"count, so {place} does not change."
+        for day, labels in by_day.items()
+    )
+
+
+def stock_recount_note(cur, entry: str, header_id) -> str:
+    """recount_note() for the Items Stock lines of a record just written: those
+    Current Stock leaves out (_MOVEMENT_SQL_TEMPLATE), by the same moments."""
+    lines, headers, day = _ENTRY_TABLES[entry]
+    cur.execute(
+        f"""
+        WITH {_ANCHOR_CTE}
+        SELECT l.item_name, l.size, a.at
+          FROM {lines} l
+          JOIN {headers} h ON h.id = l.header_id
+          JOIN anchor a ON a.name_k = lower(btrim(l.item_name))
+                       AND a.size_k = lower(btrim(COALESCE(l.size, '')))
+         WHERE h.id = %s AND {_doc_moment_sql(day, "h.created_at")} <= a.at
+           {"" if entry == "issue" else "AND l.source_type <> 'POOL'"}
+         ORDER BY l.id
+        """,
+        (header_id,),
+    )
+    counted = {
+        f'"{row["item_name"]}"' + (f" ({row['size']})" if row["size"] else ""): row[
+            "at"
+        ]
+        for row in cur.fetchall()
+    }
+    return recount_note(counted.items(), "Items Stock")
 
 
 @rpc_method("adjustStockManually", mutation=True)
@@ -1049,7 +1078,7 @@ def adjust_stock_manually(
     "nothing to adjust" (as it used to be), the shelf's confirmation was
     lost: the item's starting point stayed an older count, and anything
     dated between the two that reached the books later still moved it. A
-    queued phone count (see _queued_count_moment) also arrived as a failed
+    queued phone count (see entry_time) also arrived as a failed
     sync.
 
     `counted_at` is sent only by the phone's offline outbox: when the count
@@ -1089,7 +1118,7 @@ def adjust_stock_manually(
     # The book when the count reaches the server: what the ledger shows as
     # the count's "book" (bookAtCount).
     old_current_stock = terms.current(key, row["initial_stock"])
-    moment = _queued_count_moment(cur, counted_at)
+    moment = entry_time.made_at(cur, counted_at)
 
     # The row inserted below IS the count from here on: _get_stock_terms
     # starts this item from new_value and adds only what takes effect after
@@ -1196,9 +1225,13 @@ def import_stock_data(conn, cur, items):
         try:
             qty = float(item.get("initialStock"))
         except (TypeError, ValueError):
-            continue
-        if not name or qty < 0:
-            continue
+            qty = -1
+        # The page lists such rows and asks before it leaves them out.
+        if not name or not 0 <= qty < math.inf:
+            raise ValueError(
+                f'"{name or "A row without an item name"}" has no usable quantity. '
+                "Nothing was imported."
+            )
 
         key = _stock_key(name, size)
 
@@ -1332,7 +1365,7 @@ def check_stock_adjustment_conflicts(items, bill_date):
                   -- Counts only. A MERGE row is a movement, not a count:
                   -- nothing on a shelf was looked at, so there is no
                   -- counted figure a bill could double up on.
-                  AND action IN ('ADJUST', 'RESET')
+                  AND action IN ('ADJUST', 'RESET') AND deleted_at IS NULL
                 ORDER BY lower(item_name), lower(COALESCE(size, '')), created_at DESC
                 """,
                 (tuple(keys),),

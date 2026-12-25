@@ -35,6 +35,8 @@ const POOL_ROWS = [
   { outputItemName: 'Mudguard 20', color: 'Blue', availableQty: 500, productTag: 'PRD-1' },
 ];
 
+const pieces = unit => (String(unit).toLowerCase() === 'dozen' ? 12 : 1);
+
 function mount() {
   document.body.innerHTML = fs.readFileSync(PARTIAL, 'utf8');
 
@@ -57,8 +59,9 @@ function mount() {
       isCommonColorGroup: g => String(g ?? '').trim().toUpperCase() === 'COMMON',
       showToast: () => {},
       findItemRecord: () => null,
-      // Dozen -> 12 Pcs; everything else counts as itself.
-      baseUnitsPer: unit => (String(unit).toLowerCase() === 'dozen' ? 12 : 1),
+      // The unit's pieces over the Base Unit's: Dozen is 12, any other 1.
+      baseUnitsPer: (unit, item) => pieces(unit) / pieces(item?.baseUnit),
+      poolUnitItem: () => ({ baseUnit: 'Pcs' }),
     },
   };
 
@@ -157,6 +160,17 @@ describe('Per-Color Components: stock under each quantity', () => {
     const line = stockLine(cellOf(row, 'Red'));
     expect(line.textContent).toBe('Stock 20');
     expect(line.title).toContain('Short by 4.');
+  });
+
+  test('a Pool row is compared in pieces, whatever Base Unit its name has', () => {
+    App.Utils.findItemRecord = () => ({ name: 'Mudguard 20', baseUnit: 'Dozen' });
+    const row = plainRow(['Blue'], { itemName: 'Mudguard 20', sourceType: 'POOL', qty: { Blue: 36 } });
+    row.dataset.unit = 'Pcs';
+    App.Production.refreshColorStock();
+
+    const line = stockLine(cellOf(row, 'Blue'));
+    expect(line.textContent).toBe('Pool 30');
+    expect(line.title).toContain('Short by 6.');
   });
 
   test('a merged row shows each colour its own sticker', () => {

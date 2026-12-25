@@ -25,6 +25,8 @@ import uuid
 import database
 from app.erp.services import ledger_audit_service
 
+from .on_file import item_on_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -96,7 +98,7 @@ def test_return_bill_reference_checks(erp_app, erp_client):
     vendor = _unique_name("ReturnAuditVendor")
     bill_number = _unique_name("BILL")
     billed_item = _unique_name("BilledItem")
-    unbilled_item = _unique_name("UnbilledItem")
+    unbilled_item = item_on_file(erp_client, "UnbilledItem")
 
     _rpc(
         erp_client,

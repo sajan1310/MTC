@@ -33,6 +33,12 @@ This document describes the security architecture, policies, and best practices 
 4. User submits new password at `/auth/reset-password/:token`
 5. Token validated and immediately invalidated after use
 
+**Staying signed in, and signing a device out:**
+- A sign-in, "Remember me" included, belongs to the password it was made with (`User.get_id()` in `app/models/user.py`)
+- Changing the password in the app ends the account's sign-ins on every other device; the one it was changed on stays signed in
+- Resetting it by the emailed link ends all of them
+- For a lost phone, change the password. An account that only ever used Google sets its first password without ending anything: change it once more, or use the emailed link
+
 ### OAuth (Google Sign-In)
 
 **Configuration:**

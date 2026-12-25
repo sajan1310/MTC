@@ -27,6 +27,7 @@ from __future__ import annotations
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import items_service
 from . import rename_utils
 from .current_user import get_current_user_id
@@ -41,7 +42,8 @@ from ..registry import rpc_method
 # "PO"/"BILL"/"RETURN" entry (see config_maps.TABLE_NAMES).
 _VENDOR_RENAME_SINGLE_COLUMN_TARGETS = [
     ("PO_HEADERS", "vendor"),
-    ("BILL_HEADERS", "vendor"),
+    ("BILL_HEADERS", "issuingParty"),
+    ("BILL_HEADERS", "manufacturingVendor"),
     ("RETURN_HEADERS", "vendor"),
     ("WASTAGE_HEADERS", "vendor"),
     ("BOM_LINES", "vendor"),
@@ -63,6 +65,23 @@ def _rename_vendor_everywhere(cur, old_name: str, new_name: str) -> None:
         rename_utils.rename_in_column(
             cur, table, config_maps.to_snake_case(field), old, new
         )
+
+    # A labour bill names a contractor. Where one has this very name, the bill
+    # is theirs and follows them (contractors_service).
+    cur.execute(
+        "SELECT 1 FROM erp.contractors WHERE lower(contractor_name) = lower(%s) "
+        "AND deleted_at IS NULL",
+        (old,),
+    )
+    theirs = cur.fetchone() is not None
+    rename_utils.rename_bill_party(
+        cur,
+        old,
+        new,
+        extra_where=rename_utils.LABOR_BILLS.replace("EXISTS", "NOT EXISTS")
+        if theirs
+        else "",
+    )
 
     # Items Master's vendor list is a normal relational column here (not the
     # source's JSON-in-a-cell), and it's real today -- unlike every target
@@ -101,32 +120,40 @@ def ensure_vendor(cur, name: str, contact: str) -> None:
         )
 
 
-@rpc_method("getVendorsData")
-def get_vendors_data():
-    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
-        _conn,
-        cur,
-    ):
-        cur.execute(
-            """
-            SELECT vendor_name, contact, address, gstin, remarks
-            FROM erp.vendors
-            WHERE deleted_at IS NULL
-            ORDER BY lower(vendor_name)
-            """
-        )
-        rows = cur.fetchall()
-
-    vendors = [
+def _load_vendors(cur, only_id=None) -> list:
+    """Core of getVendorsData, or just one vendor of it for save_vendor."""
+    query = (
+        "SELECT id, vendor_name, contact, address, gstin, remarks "
+        "FROM erp.vendors WHERE deleted_at IS NULL"
+    )
+    params: list = []
+    if only_id is not None:
+        query += " AND id = %s"
+        params.append(only_id)
+    query += " ORDER BY lower(vendor_name)"
+    cur.execute(query, params)
+    rows = cur.fetchall()
+    versions = edit_guard.versions(rows, "id")
+    return [
         {
             "name": row["vendor_name"],
             "contact": row["contact"] or "",
             "address": row["address"] or "",
             "gstin": row["gstin"] or "",
             "remarks": row["remarks"] or "",
+            "version": versions[row["id"]],
         }
         for row in rows
     ]
+
+
+@rpc_method("getVendorsData")
+def get_vendors_data():
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        vendors = _load_vendors(cur)
     return build_response(True, vendors)
 
 
@@ -150,7 +177,8 @@ def save_vendor(conn, cur, form_data):
     )
 
     cur.execute(
-        "SELECT id FROM erp.vendors WHERE lower(vendor_name) = lower(%s) AND deleted_at IS NULL",
+        "SELECT id FROM erp.vendors WHERE lower(vendor_name) = lower(%s) "
+        "AND deleted_at IS NULL FOR UPDATE",
         (original_name,),
     )
     existing = cur.fetchone()
@@ -159,6 +187,15 @@ def save_vendor(conn, cur, form_data):
         raise ValueError("Original vendor not found in sheet.")
     if not is_edit and existing is not None:
         raise ValueError("A vendor with this name already exists.")
+    if is_edit:
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.vendors",
+            existing["id"],
+            form_data,
+            lambda: _load_vendors(cur, only_id=existing["id"]),
+            f'Vendor "{original_name}"',
+        )
 
     if is_edit and new_name.lower() != original_name.lower():
         cur.execute(

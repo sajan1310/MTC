@@ -35,6 +35,11 @@ const MApp = {};
 // ================================================================
 MApp.Api = { call: Api.call, mutate: Api.mutate };
 
+// One press, one save. Pressed again because no answer came back, it goes out
+// under the same id, and the server doesn't do it twice. Once answered it is
+// over: the same thing entered again is a second one.
+MApp.Api.save = (method, ...args) => Api.mutateWithId(method, Api.actionId(method, ...args), ...args);
+
 // ── OFFLINE READ CACHE (Phase 6 Round 1) ────────────────────────────
 // callCached(method) is for the small, deliberately short list of
 // read-only, zero-argument calls a field worker is likely to want a
@@ -122,6 +127,29 @@ MApp.OfflineWrites = {
 MApp.Outbox = {
   _flushing: false,
 
+  // Takes over a save that got no answer, under the id it was sent with, so
+  // that it is not done twice if the server had it all along. False when it
+  // can't: the failure wasn't the connection, or the phone could not store
+  // it. That one used to be reported as "Saved" all the same, and was gone.
+  //
+  // `args` of anything that moves stock say when Save was pressed. It may
+  // reach the server hours later, with the shelf counted in between, and
+  // takes effect when it was made, not on arrival (entry_time.py). A live
+  // save leaves that out: the server's clock knows better.
+  async keep(err, mutationId, method, args) {
+    if (!err || !err.isNetworkError) return false;
+    if (await OfflineCache.outbox.enqueue(mutationId, method, args) === false) {
+      err.message = 'No answer came back from the server, and this phone could not keep the entry for later: '
+        + 'its storage may be full. It is not saved. Leave this open and try again when you are back online.';
+      return false;
+    }
+    // The queue's from here on: the same thing entered again is a second one.
+    Api.forgetAction(mutationId);
+    this.updateBadge();
+    this.requestSync();
+    return true;
+  },
+
   async flush() {
     if (this._flushing) return;
     this._flushing = true;
@@ -130,31 +158,34 @@ MApp.Outbox = {
     let settled = 0;
 
     try {
-      const pending = await OfflineCache.outbox.listPending();
+      // Sent in the name of whoever made them, or not at all: somebody else
+      // may have signed in on this phone since.
+      const session = (await OfflineCache.outbox.listPending()).length > 0 && await Api.session();
+      const pending = session ? await OfflineCache.outbox.listPending(session.userId) : [];
       for (const entry of pending) {
         let res;
         try {
           res = await Api.mutateWithId(entry.method, entry.mutationId, ...entry.args);
         } catch (err) {
-          if (err && err.isNetworkError) {
-            // Still offline (or reconnected only briefly) -- stop here,
-            // leave this and every remaining entry pending for next time.
+          if (err && (err.isNetworkError || err.isAuthError)) {
+            // Still offline (or reconnected only briefly), or signed out
+            // since -- stop here, leave this and every remaining entry
+            // pending for next time.
             break;
           }
-          // A real HTTP-level failure (e.g. a CSRF token that expired
-          // since this was queued -- a real risk for a replay that could
-          // happen hours or days later via Background Sync, not just a
-          // quick reconnect). Not safe to retry blindly forever: mark it
-          // failed (visible in Sync Issues, retryable there with a fresh
-          // token once the page is open again) and move on to the rest
-          // of the queue, same as an ordinary {success:false} below.
-          await OfflineCache.outbox.markFailed(entry.id, err.message);
+          // A real HTTP-level failure. Not safe to retry blindly forever:
+          // mark it failed (visible in Sync Issues, retryable there) and
+          // move on to the rest of the queue, same as an ordinary
+          // {success:false} below.
+          // Marked unanswered: it may have been stored, so a Retry has to
+          // carry the same mutation id.
+          await OfflineCache.outbox.markFailed(entry.id, err.message, true);
           settled += 1;
           continue;
         }
 
         if (res && res.success) {
-          await OfflineCache.outbox.markDone(entry.id);
+          await OfflineCache.outbox.markSaved(entry.id, res.message);
         } else {
           // A real, reachable-server rejection (e.g. a stale reference) --
           // stop retrying this one, but don't let it block the rest of
@@ -167,12 +198,32 @@ MApp.Outbox = {
       this._flushing = false;
       this.updateBadge();
       if (typeof MApp.SyncIssues !== 'undefined') MApp.SyncIssues.updateSummary();
+      this.showNotices();
       // flush() runs at every start and on every reconnect, and redrew the
       // screen each time -- an empty outbox included -- so a list could
       // jump back to its top, search gone, a moment after it was opened or
       // whenever the Wi-Fi blinked.
       if (settled > 0) this._refreshCurrentTab();
     }
+  },
+
+  // Sign Out, on the More tab. Whatever is still waiting goes out first, as
+  // far as that takes no longer than anyone would wait for it: the rest stays
+  // on the phone until this person is signed in on it again.
+  async signOut(event) {
+    const href = event.currentTarget.href;
+    event.preventDefault();
+    if (await OfflineCache.outbox.countPendingAndFailed() > 0) MApp.Toast.show('Sending what is still waiting…');
+    await Promise.race([this.flush(), new Promise(resolve => { setTimeout(resolve, 8000); })]);
+    window.location.assign(href);
+  },
+
+  // What the server warned about in the entries it saved, also those the
+  // service worker replayed with the app closed. "Saved -- will sync" was
+  // all there was to say when they were made.
+  async showNotices() {
+    const notices = await OfflineCache.outbox.takeNotices();
+    if (notices.length > 0) MApp.Toast.sticky(notices.join('\n'));
   },
 
   async updateBadge() {
@@ -263,6 +314,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', event => {
     if (event.data && event.data.type === 'outbox-flushed') {
       MApp.Outbox.updateBadge();
+      MApp.Outbox.showNotices();
       if (typeof MApp.SyncIssues !== 'undefined') MApp.SyncIssues.updateSummary();
       MApp.Outbox._refreshCurrentTab();
     }
@@ -280,11 +332,21 @@ MApp.Toast = {
     el.className = 'mb-toast' + (type === 'error' ? ' mb-toast-error' : type === 'success' ? ' mb-toast-success' : '');
     el.textContent = message;
     stack.appendChild(el);
+    // Long enough to be read: one that says what else a save did, or what to
+    // do next, doesn't fit in the time of "Bill saved."
     setTimeout(() => {
       el.remove();
-    }, type === 'error' ? 4200 : 2600);
+    }, Math.max(type === 'error' ? 4200 : 2600, String(message || '').length * 70));
   },
-  success(message) { this.show(message, 'success'); },
+
+  // A save that went through with a warning ("450 over what was ordered")
+  // stays until it is closed, or until the next one: nobody reads that in
+  // the moment before they pick up the next bill.
+  success(message) {
+    if (!/\bWarning: /.test(message)) { this.show(message, 'success'); return; }
+    if (this._closeWarning) this._closeWarning();
+    this._closeWarning = this.sticky(message);
+  },
   error(message) { this.show(message, 'error'); },
 
   // A toast that waits for an answer instead of expiring. Used for the
@@ -583,6 +645,18 @@ MApp.Util = {
     }
   },
 
+  // Why a form's item lines can't be saved yet, or ''. A line left blank is
+  // skipped. One with an item and no quantity, or the other way round, is
+  // named: skipped too, it would be missing from the record with nothing
+  // said.
+  linesProblem(lines, nameOf = l => l.name) {
+    const used = lines.filter(l => nameOf(l) || l.qty > 0);
+    if (!used.length) return 'Add at least one item with a quantity greater than zero.';
+    if (!used.every(nameOf)) return 'One line has a quantity but no item. Choose its item, or remove the line.';
+    const noQty = used.find(l => !(l.qty > 0));
+    return noQty ? `Enter a quantity for "${nameOf(noQty)}".` : '';
+  },
+
   // Mirrors App.Production.formatQty() on desktop -- round to 4dp then
   // strip trailing zeros via the Number()->toString() round-trip, so
   // quantities never show binary-float noise like "3.0000000000000004".
@@ -595,6 +669,14 @@ MApp.Util = {
   formatCurrency(value) {
     if (!MApp.Access.seesMoney()) return '—';
     return `₹${this.toNumber(value).toFixed(2)}`;
+  },
+
+  // Mirrors formatRate() on desktop: what one unit costs, to four decimals.
+  formatRate(value) {
+    if (!MApp.Access.seesMoney()) return '—';
+    const rate = Number(this.toNumber(value).toFixed(4));
+    const inPaise = rate.toFixed(2);
+    return `₹${Number(inPaise) === rate ? inPaise : rate}`;
   },
 
   // Phase 6 Round 1 -- the "you're looking at cached data" banner shown
@@ -647,22 +729,50 @@ MApp.Util = {
   // Return, PO, Stock Adjust), these are ordinarily done with a normal
   // connection, so a network failure here is just a retryable error, not
   // something to queue for a later background sync. `args` is the
-  // positional argument list Api.mutateWithId forwards as-is (most of
+  // positional argument list MApp.Api.save forwards as-is (most of
   // these RPCs take a single form_data object; a few, like deleteItem,
   // take multiple plain args).
   async mutateSimple(method, args, successMsg) {
     try {
-      const res = await Api.mutateWithId(method, Api.newMutationId(), ...args);
+      const res = await MApp.Api.save(method, ...args);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save. Please try again.');
+        this.saveRefused(res, 'Could not save. Please try again.');
         return res || { success: false };
       }
-      if (successMsg) MApp.Toast.success(successMsg);
+      if (successMsg) MApp.Toast.success(this.savedText(res, successMsg));
       return res;
     } catch (err) {
       MApp.Toast.error(err.message || 'Could not reach the server. Please try again.');
       return { success: false, _networkError: true };
     }
+  },
+
+  // What a save reports: the server's own message, as on the desktop. It says
+  // what the save did besides (goods put in the Warehouse Pool, a bill over
+  // its order, a product the order doesn't have, an earlier press that had
+  // already been saved), which the screen's own "Bill saved." left out.
+  // `text` is for a reply that has none.
+  savedText(res, text) {
+    return res.message || text;
+  },
+
+  // Every edit form sends back the version of the record it was opened on
+  // (expectedVersion), and the server refuses the save if somebody has
+  // changed the record since: the form would put the old values back over
+  // theirs. That message says what to do next, so it stays until it is
+  // closed. True for that refusal: the list under the form is then read
+  // again, so that opening the record again shows the change.
+  saveRefused(res, fallback) {
+    const message = (res && res.message) || fallback;
+    const changed = this.recordChanged(res);
+    if (this._closeRefusal) this._closeRefusal(); // the one before it, if still up
+    this._closeRefusal = changed ? MApp.Toast.sticky(message, { type: 'error' }) : null;
+    if (!changed) MApp.Toast.error(message);
+    return changed;
+  },
+
+  recordChanged(res) {
+    return !!(res && res.data && res.data.recordChanged);
   },
 
   // A native confirm() is a deliberately small choice here -- every other
@@ -1770,14 +1880,21 @@ MApp.Shell = {
   // Written through the history API rather than by assigning location.hash
   // so it fires no hashchange and never re-enters showTab. `replace` keeps
   // the boot-time write from leaving an entry behind the user's first Back.
+  //
+  // A screen reached from a sheet (the global search picking "Stock") comes
+  // right behind that sheet's own Back step, so this waits for it as
+  // MApp.Sheet.open does. Written at once, the step was undone with it: the
+  // hash fell back to the old tab and the operator with it.
   syncHash(tab, replace) {
     const target = `#${tab}`;
-    if (location.hash === target) return;
-    try {
-      history[replace ? 'replaceState' : 'pushState'](null, '', target);
-    } catch (e) {
-      location.hash = tab; // history API unavailable
-    }
+    MApp.Sheet.afterBack(() => {
+      if (location.hash === target) return;
+      try {
+        history[replace ? 'replaceState' : 'pushState'](null, '', target);
+      } catch (e) {
+        location.hash = tab; // history API unavailable
+      }
+    });
   },
 
   handleHashChange() {
@@ -1893,10 +2010,11 @@ document.addEventListener('DOMContentLoaded', () => {
 // SHEET — full-screen form overlays (Log Lot, New Dispatch, ...)
 // ================================================================
 MApp.Sheet = {
-  // Entries are { id, onDismiss } -- onDismiss lets a sheet that owns
-  // more state than its DOM (the Picker, which has a pending promise to
+  // Entries are { id, onDismiss, hasStep } -- onDismiss lets a sheet that
+  // owns more state than its DOM (the Picker, which has a pending promise to
   // settle) be torn down correctly when something other than its own
-  // close button dismisses it.
+  // close button dismisses it. hasStep says its history entry exists, so
+  // that close() never takes back one that was never added.
   _stack: [],
   _drag: null,
   // True only while a popstate is being handled. close() reads it to know
@@ -1904,14 +2022,55 @@ MApp.Sheet = {
   // time -- which matters through indirection like popstate -> onDismiss
   // -> Picker.cancel() -> Sheet.close().
   _inPopstate: false,
-  // How many history entries close() has asked the browser to unwind that
-  // have not come back as popstate yet. history.back() is asynchronous, so
+  // How many history entries the browser is taking back for close() that
+  // have not come back as popstate yet. history.go() is asynchronous, so
   // without this the popstate it causes arrives AFTER the sheet is already
   // off the stack and gets read as a Back press against the sheet
   // underneath. Picking a vendor in New Bill closed the whole bill form
   // that way -- and so did every other picker opened over a form.
   _pendingBack: 0,
+  // Entries to take back that the browser has not been asked for yet.
+  _moreBack: 0,
+  // New history entries held back until all of those have landed, in order.
+  _afterBack: [],
   DRAG_DISMISS_PX: 110,
+
+  // One request at a time, and one for everything closed in the same tick (a
+  // picker resolving a form that then saves and closes itself): Chrome moves
+  // twice for two back() calls made together, Safari only once, and a count
+  // of two would then swallow the operator's next Back press.
+  _takeBack() {
+    this._moreBack += 1;
+    if (this._pendingBack > 0 || this._moreBack > 1) return; // under way, or asked for in this tick
+    queueMicrotask(() => this._goBack());
+  },
+
+  _goBack() {
+    this._pendingBack = this._moreBack;
+    this._moreBack = 0;
+    try {
+      history.go(-this._pendingBack);
+    } catch (e) { // history API unavailable
+      this._pendingBack = 0;
+      this._backLanded();
+    }
+  },
+
+  _backLanded() {
+    if (this._moreBack > 0) { this._goBack(); return; }
+    while (this._pendingBack === 0 && this._moreBack === 0 && this._afterBack.length > 0) this._afterBack.shift()();
+  },
+
+  // Runs `step` (which adds a history entry) once the browser has finished
+  // taking back what close() asked for: now, when nothing is on its way. An
+  // entry added in between is lost, because the browser settled where Back
+  // leads before it was there. A form opened from Home saved, closed itself
+  // and opened its list that way, and the list's own Back step was gone: X or
+  // Back on it left the app.
+  afterBack(step) {
+    if (this._pendingBack > 0 || this._moreBack > 0) this._afterBack.push(step);
+    else step();
+  },
 
   open(sheetId, opts) {
     const backdrop = document.getElementById('mapp-sheet-backdrop');
@@ -1929,7 +2088,8 @@ MApp.Sheet = {
     // edge while one is open, or it floats with a strip of sheet showing
     // underneath it.
     document.body.classList.add('mb-sheet-open');
-    this._stack.push({ id: sheetId, onDismiss: opts && opts.onDismiss });
+    const entry = { id: sheetId, onDismiss: opts && opts.onDismiss, hasStep: false };
+    this._stack.push(entry);
 
     // Sheets are this app's entire secondary navigation (Log Lot, New
     // Dispatch, Log Return, ~20 of them) and none of them used to
@@ -1941,15 +2101,20 @@ MApp.Sheet = {
     // hash is untouched: Back over it fires popstate (which we handle)
     // and NOT hashchange (which Shell handles), so the two routers never
     // fight over the same gesture.
-    try {
-      history.pushState({ mappSheet: sheetId }, '');
-    } catch (e) { /* history API unavailable -- Back reverts to old behaviour */ }
+    this.afterBack(() => {
+      if (this._stack.indexOf(entry) === -1) return; // closed again before its turn came
+      try {
+        history.pushState({ mappSheet: sheetId }, '');
+        entry.hasStep = true;
+      } catch (e) { /* history API unavailable -- Back reverts to old behaviour */ }
+    });
   },
 
   // `fromHistory` is set only by the popstate handler below.
   close(sheetId, fromHistory) {
     const sheet = document.getElementById(sheetId);
-    const wasTop = this._stack.length > 0 && this._stack[this._stack.length - 1].id === sheetId;
+    const top = this._stack[this._stack.length - 1];
+    const ownsTopStep = !!top && top.id === sheetId && top.hasStep;
     if (sheet) sheet.classList.remove('open');
     this._stack = this._stack.filter(entry => entry.id !== sheetId);
     if (this._stack.length === 0) {
@@ -1965,16 +2130,7 @@ MApp.Sheet = {
     // a stale entry and appears to do nothing. Only for the top sheet:
     // closing something mid-stack out of order would pop the wrong entry,
     // and leaving that one behind is the safer of the two failures.
-    if (!fromHistory && !this._inPopstate && wasTop) {
-      // Counted, not flagged: two sheets can close in the same tick (a
-      // picker resolving a form that then saves and closes itself), and a
-      // boolean would let the second popstate through to dismiss a third
-      // sheet that nobody asked to close.
-      try {
-        history.back();
-        this._pendingBack += 1;
-      } catch (e) { /* history API unavailable */ }
-    }
+    if (!fromHistory && !this._inPopstate && ownsTopStep) this._takeBack();
   },
 
   isOpen(sheetId) {
@@ -1994,11 +2150,12 @@ MApp.Sheet = {
 
   initHistory() {
     window.addEventListener('popstate', () => {
-      // Our own history.back() coming back to us. The sheet it belonged to
-      // is already closed; dismissing anything now would take a sheet the
-      // user is still using.
+      // Our own history.go() coming back to us, once for however many steps
+      // it took. The sheets they belonged to are already closed; dismissing
+      // anything now would take a sheet the user is still using.
       if (this._pendingBack > 0) {
-        this._pendingBack -= 1;
+        this._pendingBack = 0;
+        this._backLanded(); // what was opened meanwhile gets its own step now
         return;
       }
       if (this._stack.length === 0) return; // not ours -- let Shell's hashchange handle it
@@ -2364,9 +2521,21 @@ MApp.Print = {
       escapeHtml: MApp.Util.escapeHtml.bind(MApp.Util),
       toNumber: MApp.Util.toNumber.bind(MApp.Util),
       formatCurrency: MApp.Util.formatCurrency.bind(MApp.Util),
+      formatRate: MApp.Util.formatRate.bind(MApp.Util),
       formatNameCase: MApp.Util.formatNameCase.bind(MApp.Util),
       brandColor: MApp.Print.BRAND_COLOR
     };
+  },
+
+  // Every list a statement is made of, `parts` naming each one's call. All
+  // or nothing: a statement printed with one list missing looks complete.
+  async sources(parts) {
+    const read = await Promise.all(Object.entries(parts).map(async ([part, call]) => {
+      const res = await MApp.Api.call(...call);
+      if (!res || !res.success) throw new Error((res && res.message) || '');
+      return [part, res.data || []];
+    }));
+    return Object.fromEntries(read);
   },
 
   // Desktop's App.BRAND_COLOR. The printed PO's table header is this red
@@ -4755,23 +4924,15 @@ MApp.Stock = {
     MApp.Toast.show('Building the ledger…');
     let src;
     try {
-      const [items, stock, vendors, pos, bills, ledger] = await Promise.all([
-        MApp.Api.call('getItemsData'),
-        MApp.Api.call('getStockData'),
-        MApp.Api.call('getVendorsData'),
-        MApp.Api.call('getPOData'),
-        MApp.Api.call('getBillData'),
-        MApp.Api.call('getItemLedgerData', name)
-      ]);
-      const ok = r => (r && r.success && r.data) || [];
-      src = {
-        items: ok(items),
-        stock: ok(stock),
-        vendors: ok(vendors),
-        pos: ok(pos),
-        bills: ok(bills),
-        itemLedgers: { [String(name).toLowerCase()]: (ledger && ledger.success && ledger.data) || {} }
-      };
+      const { ledger, ...lists } = await MApp.Print.sources({
+        items: ['getItemsData'],
+        stock: ['getStockData'],
+        vendors: ['getVendorsData'],
+        pos: ['getPOData'],
+        bills: ['getBillData'],
+        ledger: ['getItemLedgerData', name]
+      });
+      src = { ...lists, itemLedgers: { [String(name).toLowerCase()]: ledger } };
     } catch (err) {
       MApp.Toast.error('Could not load the item ledger: ' + (err.message || ''));
       return;
@@ -4970,10 +5131,10 @@ MApp.Stock = {
   // verb (no CSRF/mutation-id needed under google.script.run) -- this
   // Flask backend's adjustStockManually is mutation=True (registry.py).
   //
-  // Phase 6 Round 3: the mutation-id is generated ONCE, up front, and
+  // Phase 6 Round 3: the mutation-id is settled ONCE, up front, and
   // reused for both this live attempt and any later outbox replay (via
-  // Api.mutateWithId, not Api.mutate, which would generate a fresh one
-  // per call) -- so if this request actually reaches the server but its
+  // Api.mutateWithId, not Api.mutate, which keeps its id to itself)
+  // -- so if this request actually reaches the server but its
   // response is lost (a connection drop mid-response, not mid-request),
   // a later replay under the SAME id is recognized as a duplicate and
   // returns the cached result instead of adjusting stock twice.
@@ -4993,13 +5154,9 @@ MApp.Stock = {
       return;
     }
 
-    const mutationId = Api.newMutationId();
     const args = [item.name, item.size, newValue, reason];
-    // When the shelf was counted. Sent only with a count that has to wait in
-    // the outbox: it may reach the server hours later, and anything entered
-    // in between happened after the count, so the count takes effect when it
-    // was made, not on arrival (stock_service._queued_count_moment). A live
-    // save leaves it to the server's clock.
+    const mutationId = Api.actionId('adjustStockManually', ...args);
+    // When the shelf was counted (see MApp.Outbox.keep).
     const countedAt = new Date().toISOString();
 
     MApp.Util.setSheetBusy('stock-adjust-body', 'stock-adjust-save-btn', true, 'Saving…');
@@ -5018,12 +5175,7 @@ MApp.Stock = {
       this._forgetMovements(item);
       this.load({ keep: true });
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue it under the
-        // same mutationId instead of failing outright.
-        await OfflineCache.outbox.enqueue(mutationId, 'adjustStockManually', [...args, countedAt]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      if (await MApp.Outbox.keep(err, mutationId, 'adjustStockManually', [...args, countedAt])) {
         MApp.Toast.success('Saved — will sync when back online.');
         this.closeAdjustSheet();
         MApp.Util.setSheetBusy('stock-adjust-body', 'stock-adjust-save-btn', false, null, 'Save Correction');
@@ -6933,9 +7085,7 @@ MApp.Production = {
     if (note && !window.confirm(note)) return false;
 
     try {
-      const res = await Api.mutateWithId(
-        'updateProductionStatus', Api.newMutationId(), lot.rowIdx, lot.qty, newStatus
-      );
+      const res = await MApp.Api.save('updateProductionStatus', lot.rowIdx, lot.qty, newStatus);
       if (!res || !res.success) {
         MApp.Toast.error((res && res.message) || 'Could not update the status.');
         return false;
@@ -7154,7 +7304,7 @@ MApp.Production = {
     const btn = document.getElementById('receive-lot-save-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     try {
-      const res = await Api.mutateWithId('saveProductionReceipt', Api.newMutationId(), {
+      const res = await MApp.Api.save('saveProductionReceipt', {
         rowIdx: lot.rowIdx,
         date: (document.getElementById('receive-lot-date') || {}).value || '',
         remarks: ((document.getElementById('receive-lot-remarks') || {}).value || '').trim(),
@@ -7452,7 +7602,7 @@ MApp.Production = {
   _extraChargeLabel() {
     if (!this.selectedExtraChargeType) return 'None';
     return this.selectedExtraChargeAmount
-      ? `${this.selectedExtraChargeType} (+${MApp.Util.formatCurrency(this.selectedExtraChargeAmount)})`
+      ? `${this.selectedExtraChargeType} (+${MApp.Util.formatRate(this.selectedExtraChargeAmount)})`
       : this.selectedExtraChargeType;
   },
 
@@ -7711,6 +7861,11 @@ MApp.Production = {
       ]);
       if (mySeq !== this._procSelectSeq) return;
       const ok = r => !!(r && r.success);
+      // Without the process's own colours, colour groups and recipe the form
+      // would show less than the lot has: a saved lot's colours come back as
+      // ones added by hand, in no group, and Save would store them so.
+      const refused = [groupsRes, axesRes, compRes].find(r => !ok(r));
+      if (refused) throw new Error(refused.message || 'please try again.');
 
       if (process.isFinalStage && this.bomProducts === null) {
         const bomRes = await MApp.Api.call('getBOMProductionData');
@@ -7721,18 +7876,16 @@ MApp.Production = {
       const ctx = {
         process,
         outputItemName: this.outputItemName || process.outputItemName || '',
-        colors: ok(groupsRes) ? (groupsRes.data || []) : [],
-        axesData: ok(axesRes) ? (axesRes.data || {}) : {},
-        recipe: ok(compRes) ? (compRes.data || []) : [],
+        colors: groupsRes.data || [],
+        axesData: axesRes.data || {},
+        recipe: compRes.data || [],
         poolRows: ok(poolRes) ? (poolRes.data || []) : [],
         stock: ok(stockRes) ? (stockRes.data || []) : [],
         items: this.items,
         colorMaster: this.colorMaster
       };
-      // Only a process whose own three reads all came back is kept for the
-      // offline rebuild below: rebuilt from a half load, it would come back
-      // missing its colours or its recipe.
-      if (ok(groupsRes) && ok(axesRes) && ok(compRes)) this._rememberProcessCtx(processId, ctx);
+      // Kept for the offline rebuild below.
+      this._rememberProcessCtx(processId, ctx);
       this.model = MApp.LotModel.using(ctx);
       if (opts.lot) this.model.restore(opts.lot);
       this._applyProcessVisibility();
@@ -7754,8 +7907,12 @@ MApp.Production = {
         MApp.Toast.show(`You're offline — ${process.processName} as loaded ${MApp.Util.relativeTime(kept.loadedAt)}. Stock and pool figures are from then.`);
         return;
       }
+      if (opts.lot) throw err; // openEditSheet says so, and closes the sheet
       MApp.Toast.error('Could not load this process: ' + (err.message || ''));
-      if (qtySection) qtySection.innerHTML = '';
+      // What was entered for the process picked before this one goes too:
+      // Save would store its colours and materials under this one.
+      this.model = null;
+      this._renderLotSections();
     } finally {
       if (mySeq === this._procSelectSeq) this._setCascadeBusy(false);
     }
@@ -7878,11 +8035,11 @@ MApp.Production = {
       hint.style.color = 'var(--mb-enamel-amber-ink)';
       return;
     }
-    let text = `${kept ? 'Saved rate' : 'Rate on file'}: ${MApp.Util.formatCurrency(rate)} per unit.`;
-    if (kept && kept !== this._rate) text += ` The rate card says ${MApp.Util.formatCurrency(this._rate)}.`;
+    let text = `${kept ? 'Saved rate' : 'Rate on file'}: ${MApp.Util.formatRate(rate)} per unit.`;
+    if (kept && kept !== this._rate) text += ` The rate card says ${MApp.Util.formatRate(this._rate)}.`;
     if (qty) {
-      text += ` Payable ${MApp.Util.formatCurrency(qty * (rate + extra))} (${MApp.LotModel.formatQty(qty)} × ${MApp.Util.formatCurrency(rate)}`;
-      if (extra) text += ` + ${this.selectedExtraChargeType} ${MApp.Util.formatCurrency(extra)}`;
+      text += ` Payable ${MApp.Util.formatCurrency(qty * (rate + extra))} (${MApp.LotModel.formatQty(qty)} × ${MApp.Util.formatRate(rate)}`;
+      if (extra) text += ` + ${this.selectedExtraChargeType} ${MApp.Util.formatRate(extra)}`;
       text += ').';
     }
     hint.textContent = text;
@@ -7906,7 +8063,7 @@ MApp.Production = {
     }
     const items = [
       { value: '', label: 'None' },
-      ...charges.map(c => ({ value: c.serviceType, label: `${c.serviceType} (+${MApp.Util.formatCurrency(c.chargeAmount)})`, amount: MApp.Util.toNumber(c.chargeAmount) }))
+      ...charges.map(c => ({ value: c.serviceType, label: `${c.serviceType} (+${MApp.Util.formatRate(c.chargeAmount)})`, amount: MApp.Util.toNumber(c.chargeAmount) }))
     ];
     const picked = await MApp.Picker.open({ title: 'Extra charge', items, selectedValue: this.selectedExtraChargeType });
     if (!picked) return;
@@ -8563,28 +8720,32 @@ MApp.Production = {
       formData.productName = this.selection.productName || '';
     }
 
-    if (this.editingLot) formData.rowIdx = this.editingLot.rowIdx;
+    if (this.editingLot) {
+      formData.rowIdx = this.editingLot.rowIdx;
+      formData.expectedVersion = this.editingLot.version;
+    }
 
     // Left out unless references loaded: the server then keeps what the lot
     // is connected to, so an edit made offline can't wipe it.
     const lotRefs = MApp.LotRef.payload();
     if (lotRefs !== null) formData.lotRefs = lotRefs;
 
-    // Phase 6: mutation-id generated once, reused for both this live
-    // attempt and any later outbox replay (see MApp.Stock.submitAdjust's
-    // own comment for why -- same reasoning applies to every mutation).
-    const mutationId = Api.newMutationId();
+    // Phase 6: one mutation-id, reused for both this live attempt and any
+    // later outbox replay (see MApp.Stock.submitAdjust's own comment for
+    // why -- same reasoning applies to every mutation).
+    const mutationId = Api.actionId('saveProduction', formData);
 
     const isEdit = !!this.editingLot;
     const busyLabel = isEdit ? 'Saving…' : 'Logging…';
     const idleLabel = isEdit ? 'Save Changes' : 'Log Lot';
 
+    const enteredAt = new Date().toISOString();
     MApp.Util.setSheetBusy('log-lot-body', 'log-lot-save-btn', true, busyLabel);
     let saved = null;
     try {
       const res = await Api.mutateWithId('saveProduction', mutationId, formData);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save this lot.');
+        if (MApp.Util.saveRefused(res, 'Could not save this lot.')) this.load({ keep: true });
         MApp.Util.setSheetBusy('log-lot-body', 'log-lot-save-btn', false, null, idleLabel);
         this._applyCascadeEnabledStates();
         return;
@@ -8593,17 +8754,12 @@ MApp.Production = {
       // component was dropped or a pool bucket will go negative.
       saved = { message: res.message || (isEdit ? 'Lot updated.' : `Lot logged${res.data && res.data.lotNumber ? ' — ' + res.data.lotNumber : ''}.`) };
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue under the
-        // same mutationId. A stale processId/productId reference (the
-        // process was deleted/deactivated by replay time) isn't a gap
-        // here: it just surfaces as an ordinary {success:false} on
-        // replay, which MApp.Outbox.flush() already handles (marks this
-        // one entry failed with the real server message, doesn't block
-        // the rest of the queue).
-        await OfflineCache.outbox.enqueue(mutationId, 'saveProduction', [formData]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      // A stale processId/productId reference (the process was
+      // deleted/deactivated by replay time) isn't a gap here: it just
+      // surfaces as an ordinary {success:false} on replay, which
+      // MApp.Outbox.flush() already handles (marks this one entry failed
+      // with the real server message, doesn't block the rest of the queue).
+      if (await MApp.Outbox.keep(err, mutationId, 'saveProduction', [{ ...formData, enteredAt }])) {
         saved = { message: 'Saved — will sync when back online.', offline: true };
       } else {
         // Reached the server but got a real HTTP-level failure -- not safe
@@ -8630,8 +8786,7 @@ MApp.Production = {
   // its list, and offline it comes back from what its load brought
   // (onProcessSelected).
   async _onLotSaved(message) {
-    const toast = String(message || '').includes('Warning') ? MApp.Toast.error : MApp.Toast.success;
-    toast.call(MApp.Toast, message);
+    MApp.Toast.success(message);
     const saveBtn = document.getElementById('log-lot-save-btn');
     if (this.editingLot) {
       this.editingLot = null;
@@ -8976,6 +9131,7 @@ MApp.LotRef = {
 MApp.Dispatch = {
   dispatches: [],
   clients: [],
+  orders: [],
   readyToDispatch: [],
   contractors: [],
   _todayOnly: false,
@@ -8983,7 +9139,7 @@ MApp.Dispatch = {
   // qty, one-or-more) move to `lines` -- saveDispatch already accepts
   // form_data.lines as an array server-side, mobile was just choosing to
   // always send a length-1 one.
-  selection: { clientName: '', logisticsContractor: '' },
+  selection: { clientName: '', orderNumber: '', logisticsContractor: '' },
   lines: [],
   editingDispatchNumber: null,
 
@@ -9210,7 +9366,7 @@ MApp.Dispatch = {
   async openNewDispatchSheet() {
     const stale = MApp.Util.openGuard(this);
     this.editingDispatchNumber = null;
-    this.selection = { clientName: '', logisticsContractor: '' };
+    this.selection = { clientName: '', orderNumber: '', logisticsContractor: '' };
     this.lines = [{ productId: '', productName: '', qty: '', readyQty: null }];
 
     const titleEl = document.querySelector('#sheet-new-dispatch h2');
@@ -9249,13 +9405,25 @@ MApp.Dispatch = {
   // duplicated per line in the flattened list).
   async openEditSheet(dispatchNumber) {
     const stale = MApp.Util.openGuard(this);
-    const groupLines = this.dispatches.filter(d => d.dispatchNumber === dispatchNumber);
+    // The list has the newest line first; the bill keeps the order it was
+    // entered in. Saved back as listed, every edit turned it round.
+    const groupLines = this.dispatches.filter(d => d.dispatchNumber === dispatchNumber)
+      .sort((a, b) => a.lineId - b.lineId);
     if (groupLines.length === 0) return;
     const header = groupLines[0];
 
     this.editingDispatchNumber = dispatchNumber;
-    this.selection = { clientName: header.clientName || '', logisticsContractor: header.logisticsContractor || '' };
-    this.lines = groupLines.map(l => ({ productId: l.productId, productName: l.productName, qty: l.qty, readyQty: null }));
+    this.editingVersion = header.version;
+    this.selection = {
+      clientName: header.clientName || '',
+      orderNumber: header.orderNumber || '',
+      logisticsContractor: header.logisticsContractor || ''
+    };
+    // There is no rate box here, so a line's rate rides along with it. Left
+    // out, it was saved as 0: a corrected GR number took 51,861 to nothing.
+    this.lines = groupLines.map(l => ({
+      productId: l.productId, productName: l.productName, qty: l.qty, rate: l.rate, readyQty: null
+    }));
 
     const titleEl = document.querySelector('#sheet-new-dispatch h2');
     if (titleEl) titleEl.textContent = 'Edit Dispatch';
@@ -9277,16 +9445,12 @@ MApp.Dispatch = {
       const setValue = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
       setValue('dispatch-date', dateToInputValue(header.dateRaw, header.dispatchDate));
       setValue('dispatch-transport', header.transport);
-      setValue('dispatch-order-number', header.orderNumber);
       setValue('dispatch-invoice-number', header.invoiceNumber);
       setValue('dispatch-private-mark', header.privateMark);
       setValue('dispatch-gr-number', header.grNumber);
       setValue('dispatch-remarks', header.remarks);
 
-      if (header.clientName) {
-        const clientField = document.getElementById('dispatch-client-field');
-        if (clientField) { clientField.textContent = MApp.Util.formatNameCase(header.clientName); clientField.classList.remove('mb-placeholder'); }
-      }
+      this._paintClientAndOrder();
       if (header.logisticsContractor) {
         const logisticsField = document.getElementById('dispatch-logistics-field');
         if (logisticsField) { logisticsField.textContent = MApp.Util.formatNameCase(header.logisticsContractor); logisticsField.classList.remove('mb-placeholder'); }
@@ -9310,10 +9474,12 @@ MApp.Dispatch = {
     // In place: this is for the form, and must not reset the list behind it.
     if (this.clients.length === 0) await this.load({ keep: true });
 
-    const [readyRes, contractorsRes] = await Promise.all([
+    const [readyRes, contractorsRes, ordersRes] = await Promise.all([
       MApp.Api.call('getReadyToDispatchData'),
-      MApp.Api.call('getContractorsData')
+      MApp.Api.call('getContractorsData'),
+      MApp.Api.call('getClientOrdersData')
     ]);
+    this.orders = (ordersRes && ordersRes.success) ? (ordersRes.data || []) : [];
     this.readyToDispatch = (readyRes && readyRes.success) ? (readyRes.data || []) : [];
     this.contractors = (contractorsRes && contractorsRes.success) ? (contractorsRes.data || []) : [];
   },
@@ -9330,6 +9496,11 @@ MApp.Dispatch = {
         <button type="button" class="mb-picker-field mb-placeholder" id="dispatch-client-field" onclick="MApp.Dispatch.pickClient()">Choose a client (optional)...</button>
       </div>
 
+      <div class="mb-field">
+        <label>PI / Estimate</label>
+        <button type="button" class="mb-picker-field mb-placeholder" id="dispatch-order-field" onclick="MApp.Dispatch.pickOrder()">Direct supply (no order)</button>
+      </div>
+
       <div class="mapp-section-label">Items</div>
       <div id="dispatch-lines">${this._linesHtml()}</div>
       <button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Dispatch.addLine()">+ Add Item</button>
@@ -9342,11 +9513,6 @@ MApp.Dispatch = {
       <div class="mb-field">
         <label>Logistics contractor (optional)</label>
         <button type="button" class="mb-picker-field mb-placeholder" id="dispatch-logistics-field" onclick="MApp.Dispatch.pickLogistics()">Choose or add...</button>
-      </div>
-
-      <div class="mb-field">
-        <label for="dispatch-order-number">PI / Estimate reference (optional)</label>
-        <input type="text" id="dispatch-order-number" placeholder="e.g. ORD-1042">
       </div>
 
       <div class="mb-field">
@@ -9374,10 +9540,66 @@ MApp.Dispatch = {
   async pickClient() {
     const items = (this.clients || []).map(c => ({ value: c.name, label: MApp.Util.formatNameCase(c.name) }));
     const picked = await MApp.Picker.open({ title: 'Choose a client', items, selectedValue: this.selection.clientName, allowCustom: true });
-    if (!picked) return;
+    if (!picked || picked.value === this.selection.clientName) return;
     this.selection.clientName = picked.value;
-    const el = document.getElementById('dispatch-client-field');
-    if (el) { el.textContent = picked.label; el.classList.remove('mb-placeholder'); }
+    // Another client's order doesn't go with this one.
+    const same = MApp.LotModel.sameText;
+    const order = this.orders.find(o => same(o.orderNumber, this.selection.orderNumber));
+    if (!order || !same(order.clientName, picked.value)) this.selection.orderNumber = '';
+    this._paintClientAndOrder();
+  },
+
+  // The orders this dispatch can be for: confirmed, of the chosen client
+  // (of anyone while none is chosen), with something still to send. The one
+  // it already names stays on the list whatever has become of it. Typed by
+  // hand, a number could be wrong, or be another client's, whose own goods
+  // were then refused as more than their order had left.
+  async pickOrder() {
+    const { clientName, orderNumber } = this.selection;
+    const same = MApp.LotModel.sameText;
+    const sent = this.dispatches.filter(d => d.dispatchNumber !== this.editingDispatchNumber);
+    const items = [];
+    this.orders.forEach(o => {
+      const pending = o.status === 'Order Confirmed' && (!clientName || same(o.clientName, clientName))
+        ? PrintTemplates.orderProgress(o, sent).filter(p => p.pendingQty > 0.0001)
+        : [];
+      if (pending.length === 0 && !same(o.orderNumber, orderNumber)) return;
+      items.push({
+        value: o.orderNumber,
+        label: o.orderNumber,
+        clientName: o.clientName,
+        sublabel: [
+          clientName ? '' : MApp.Util.formatNameCase(o.clientName),
+          ...pending.map(p => `${p.line.productName}: ${MApp.Util.formatQty(p.pendingQty)} pending`)
+        ].filter(Boolean).join(' · ')
+      });
+    });
+    let current = items.find(i => same(i.value, orderNumber));
+    if (orderNumber && !current) items.push(current = { value: orderNumber, label: orderNumber });
+    const hint = items.length > 0 ? ''
+      : `${clientName ? MApp.Util.formatNameCase(clientName) + ' has no' : 'There is no'} confirmed PI / Estimate with anything left to send.`;
+
+    const picked = await MApp.Picker.open({
+      title: 'PI / Estimate',
+      items: [{ value: '', label: 'Direct supply (no order)' }, ...items],
+      selectedValue: current ? current.value : '',
+      hint
+    });
+    if (!picked) return;
+    this.selection.orderNumber = picked.value;
+    if (picked.clientName) this.selection.clientName = picked.clientName;
+    this._paintClientAndOrder();
+  },
+
+  _paintClientAndOrder() {
+    const paint = (id, text, placeholder) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = text || placeholder;
+      el.classList.toggle('mb-placeholder', !text);
+    };
+    paint('dispatch-client-field', MApp.Util.formatNameCase(this.selection.clientName), 'Choose a client (optional)...');
+    paint('dispatch-order-field', this.selection.orderNumber, 'Direct supply (no order)');
   },
 
   // ── Line items (Phase 2) ─────────────────────────────────────────────
@@ -9426,6 +9648,8 @@ MApp.Dispatch = {
     if (!picked) return;
 
     const match = (this.readyToDispatch || []).find(p => p.productId === picked.value);
+    // The rate was the other product's.
+    if (this.lines[i].productId !== picked.value) delete this.lines[i].rate;
     this.lines[i].productId = picked.value;
     this.lines[i].productName = picked.label;
     this.lines[i].readyQty = match ? match.readyQty : null;
@@ -9449,48 +9673,53 @@ MApp.Dispatch = {
   // writes -- saveDispatch is mutation=True server-side (registry.py),
   // so this call uses Api.mutateWithId, not .call, unlike source.
   async save() {
-    const validLines = this.lines.filter(l => l.productId && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a product and quantity greater than zero.');
+    const problem = MApp.Util.linesProblem(this.lines, l => l.productName || l.productId);
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
 
     const formData = {
       dispatchDate: document.getElementById('dispatch-date')?.value || MApp.Util.todayInputValue(),
       clientName: this.selection.clientName || '',
-      lines: JSON.stringify(validLines.map(l => ({ productId: l.productId, productName: l.productName, qty: l.qty }))),
+      // A line with no rate says so by leaving it out: the server then keeps
+      // the one its product has on the bill (_keep_saved_rates).
+      lines: JSON.stringify(this.lines.filter(l => l.productId).map(l => ({
+        productId: l.productId, productName: l.productName, qty: l.qty, ...(l.rate != null && { rate: l.rate })
+      }))),
       transport: (document.getElementById('dispatch-transport')?.value || '').trim(),
       logisticsContractor: this.selection.logisticsContractor || '',
-      orderNumber: (document.getElementById('dispatch-order-number')?.value || '').trim(),
+      orderNumber: this.selection.orderNumber || '',
       invoiceNumber: (document.getElementById('dispatch-invoice-number')?.value || '').trim(),
       privateMark: (document.getElementById('dispatch-private-mark')?.value || '').trim(),
       grNumber: (document.getElementById('dispatch-gr-number')?.value || '').trim(),
       remarks: (document.getElementById('dispatch-remarks')?.value || '').trim()
     };
-    if (this.editingDispatchNumber) formData.existingDispatchNumber = this.editingDispatchNumber;
+    if (this.editingDispatchNumber) {
+      formData.existingDispatchNumber = this.editingDispatchNumber;
+      formData.expectedVersion = this.editingVersion;
+    }
 
     const isEdit = !!this.editingDispatchNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Save Dispatch';
-    const mutationId = Api.newMutationId();
+    const mutationId = Api.actionId('saveDispatch', formData);
 
+    const enteredAt = new Date().toISOString();
     MApp.Util.setSheetBusy('new-dispatch-body', 'new-dispatch-save-btn', true, 'Saving…');
     try {
       const res = await Api.mutateWithId('saveDispatch', mutationId, formData);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save this dispatch.');
+        if (MApp.Util.saveRefused(res, 'Could not save this dispatch.')) this.load({ keep: true });
         MApp.Util.setSheetBusy('new-dispatch-body', 'new-dispatch-save-btn', false, null, idleLabel);
         return;
       }
-      this._onDispatchSaved(isEdit ? 'Dispatch updated.' : `Dispatch saved${res.data && res.data.dispatchNumber ? ' — ' + res.data.dispatchNumber : ''}.`);
+      this._onDispatchSaved(MApp.Util.savedText(res,
+        isEdit ? 'Dispatch updated.' : `Dispatch saved${res.data && res.data.dispatchNumber ? ' — ' + res.data.dispatchNumber : ''}.`));
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue under the
-        // same mutationId. A stale Ready-to-Dispatch reference by replay
-        // time isn't a gap: it surfaces as an ordinary {success:false},
-        // already handled by MApp.Outbox.flush()'s markFailed branch.
-        await OfflineCache.outbox.enqueue(mutationId, 'saveDispatch', [formData]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      // A stale Ready-to-Dispatch reference by replay time isn't a gap: it
+      // surfaces as an ordinary {success:false}, already handled by
+      // MApp.Outbox.flush()'s markFailed branch.
+      if (await MApp.Outbox.keep(err, mutationId, 'saveDispatch', [{ ...formData, enteredAt }])) {
         this._onDispatchSaved('Saved — will sync when back online.');
         return;
       }
@@ -9511,13 +9740,191 @@ MApp.Dispatch = {
       const saveBtn = document.getElementById('new-dispatch-save-btn');
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Dispatch'; }
     } else {
-      this.selection = { clientName: '', logisticsContractor: '' };
+      this.selection = { clientName: '', orderNumber: '', logisticsContractor: '' };
       this.lines = [{ productId: '', productName: '', qty: '', readyQty: null }];
       document.getElementById('new-dispatch-body').innerHTML = this._formHtml();
       const saveBtn = document.getElementById('new-dispatch-save-btn');
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Dispatch'; }
     }
     this.load({ keep: true });
+  }
+};
+// ================================================================
+// WAREHOUSE POOL LINES — a processed item off the Warehouse Pool, as the
+// Log Return and Log Wastage forms take it: the item, then the colour (and
+// product, if tagged) it was made in, which together name one bucket.
+// Desktop's App.PoolRows asks for the same.
+//
+// `form` is the screen's own object: its `lines`, and its _renderLines().
+// ================================================================
+MApp.PoolLines = {
+  // Sub-group buckets excluded: they hold no stock of their own, and the
+  // server refuses them.
+  buckets: [],
+  processNames: {},
+  loadFailed: false,
+
+  // Asked for each time a form opens, so the colours and Available figures
+  // are today's. A pool that won't load leaves the other lines working; the
+  // process names are only labels.
+  async load() {
+    const [poolRes, procRes] = await Promise.all([
+      MApp.Api.call('getWarehousePoolData').catch(() => null),
+      MApp.Api.callCached('getProcessData').catch(() => null)
+    ]);
+    this.loadFailed = !(poolRes && poolRes.success);
+    this.buckets = (this.loadFailed ? [] : (poolRes.data || []))
+      .filter(b => String(b.outputItemName || '').trim() && b.countsTowardTotal !== false);
+    this.processNames = {};
+    (procRes && procRes.success ? (procRes.data || []) : []).forEach(p => {
+      this.processNames[p.processId] = p.processName;
+    });
+  },
+
+  blank() {
+    return { sourceType: 'POOL', name: '', color: '', productTag: '', unit: 'Pcs', qty: '', reason: '', picked: false };
+  },
+
+  // A saved line, as the form holds it.
+  fromSaved(it) {
+    return {
+      sourceType: 'POOL', name: it.name || '', color: it.color || '', productTag: it.productTag || '',
+      unit: 'Pcs', qty: it.qty, reason: it.reason || '', picked: true
+    };
+  },
+
+  forSave(line) {
+    return {
+      sourceType: 'POOL', name: line.name, color: line.color || '', productTag: line.productTag || '',
+      unit: 'Pcs', qty: line.qty, reason: line.reason || ''
+    };
+  },
+
+  // A pool line is told apart by its colour (and product, if tagged), an
+  // Items Stock line by its size.
+  lineName(it) {
+    if (!it) return '';
+    const detail = it.sourceType === 'POOL'
+      ? [it.color, it.productTag].filter(Boolean).join(' · ')
+      : it.size;
+    return `${it.name || ''}${detail ? ` (${detail})` : ''}`;
+  },
+
+  // As MApp.Util.linesProblem, for a form that takes both kinds of line.
+  // `gone` is what happened to the goods.
+  problem(lines, gone) {
+    const unpicked = lines.find(l => l.sourceType === 'POOL' && l.name && !l.picked);
+    return unpicked
+      ? `Choose which colour of "${unpicked.name}" was ${gone}.`
+      : MApp.Util.linesProblem(lines);
+  },
+
+  // `ns` is what the page calls the form: 'MApp.Returns'.
+  fieldsHtml(ns, line, i) {
+    const esc = MApp.Util.escapeHtml;
+    return `
+        <div class="mb-card-sub mb-mb-2">From Warehouse Pool</div>
+        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
+          <label>Processed item</label>
+          <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.PoolLines.pickItem(${ns}, ${i})">${line.name ? esc(line.name) : 'Choose a processed item...'}</button>
+        </div>
+        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
+          <label>Colour</label>
+          <button type="button" class="mb-picker-field${line.picked ? '' : ' mb-placeholder'}" onclick="MApp.PoolLines.pickBucket(${ns}, ${i})"${line.name ? '' : ' disabled'}>${line.picked ? esc(this._bucketLabel(line.productTag, line.color)) : 'Choose a colour...'}</button>
+        </div>
+        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
+          <label>Quantity (pcs)</label>
+          <input type="number" inputmode="numeric" min="0" step="1" value="${line.qty || ''}" oninput="${ns}.updateLine(${i}, 'qty', this.value)">
+        </div>`;
+  },
+
+  // A bucket is (Output Item Name, Product Tag, Colour) -- desktop's form
+  // keys it the same way, with the same U+241F separator.
+  _bucketKey(productTag, color) {
+    return `${productTag || ''}␟${color || ''}`;
+  },
+
+  _bucketLabel(productTag, color) {
+    return [color || 'No colour', productTag ? `Product ${productTag}` : ''].filter(Boolean).join(' · ');
+  },
+
+  _bucketsFor(name) {
+    const key = String(name || '').trim().toLowerCase();
+    return this.buckets
+      .filter(b => String(b.outputItemName).trim().toLowerCase() === key)
+      .sort((a, b) => String(a.color || '').localeCompare(String(b.color || ''))
+        || String(a.productTag || '').localeCompare(String(b.productTag || '')));
+  },
+
+  async pickItem(form, i) {
+    const line = form.lines[i];
+    if (!line) return;
+    const byName = new Map();
+    this.buckets.forEach(b => {
+      const name = String(b.outputItemName).trim();
+      const entry = byName.get(name.toLowerCase()) || { name, processes: new Set(), available: 0 };
+      if (this.processNames[b.processId]) entry.processes.add(this.processNames[b.processId]);
+      entry.available += Number(b.availableQty) || 0;
+      byName.set(name.toLowerCase(), entry);
+    });
+    if (!byName.size) {
+      MApp.Toast.error(this.loadFailed
+        ? 'The Warehouse Pool could not be loaded. Close this form and open it again.'
+        : 'There is nothing in the Warehouse Pool.');
+      return;
+    }
+    const items = [...byName.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(e => ({
+        value: e.name, label: e.name, sublabel: [...e.processes].join(', '),
+        detail: `${MApp.Util.formatQty(e.available)} available`
+      }));
+    const picked = await MApp.Picker.open({ title: 'Choose a processed item', items, selectedValue: line.name });
+    if (!picked || form.lines[i] !== line) return;
+    if (picked.value !== line.name) {
+      // Another item, other buckets: a colour chosen for the last one would
+      // be the wrong shelf.
+      line.color = '';
+      line.productTag = '';
+      line.picked = false;
+    }
+    line.name = picked.value;
+    const buckets = this._bucketsFor(line.name);
+    if (buckets.length === 1) {
+      line.color = buckets[0].color || '';
+      line.productTag = buckets[0].productTag || '';
+      line.picked = true;
+    }
+    form._renderLines();
+  },
+
+  async pickBucket(form, i) {
+    const line = form.lines[i];
+    if (!line || !line.name) return;
+    const buckets = this._bucketsFor(line.name);
+    if (!buckets.length) {
+      MApp.Toast.error(`"${line.name}" is not in the Warehouse Pool any more.`);
+      return;
+    }
+    const items = buckets.map(b => ({
+      value: this._bucketKey(b.productTag, b.color),
+      label: b.color || 'No colour',
+      sublabel: b.productTag ? `Product ${b.productTag}` : '',
+      detail: `${MApp.Util.formatQty(b.availableQty)} available`
+    }));
+    const picked = await MApp.Picker.open({
+      title: 'Choose the colour',
+      items,
+      selectedValue: line.picked ? this._bucketKey(line.productTag, line.color) : null,
+      searchable: items.length > 6
+    });
+    if (!picked || form.lines[i] !== line) return;
+    const bucket = buckets.find(b => this._bucketKey(b.productTag, b.color) === picked.value);
+    if (!bucket) return;
+    line.color = bucket.color || '';
+    line.productTag = bucket.productTag || '';
+    line.picked = true;
+    form._renderLines();
   }
 };
 // ================================================================
@@ -9546,7 +9953,7 @@ MApp.Returns = {
   // getReturnData already returns one row per return HEADER with a
   // nested `items` array, not flattened per-line like Dispatch/
   // Production), mobile was just choosing to always send a length-1 one.
-  selection: { vendor: '' },
+  selection: { vendor: '', contact: '' },
   lines: [],
   editingReturnNumber: null,
 
@@ -9634,8 +10041,8 @@ MApp.Returns = {
   async openNewReturnSheet() {
     const stale = MApp.Util.openGuard(this);
     this.editingReturnNumber = null;
-    this.selection = { vendor: '' };
-    this.lines = [{ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' }];
+    this.selection = { vendor: '', contact: '' };
+    this.lines = [this._blankLine()];
 
     const titleEl = document.querySelector('#sheet-log-return h2');
     if (titleEl) titleEl.textContent = 'Log Return';
@@ -9685,12 +10092,17 @@ MApp.Returns = {
   async openEditSheet(record) {
     const stale = MApp.Util.openGuard(this);
     this.editingReturnNumber = record.returnNumber;
-    this.selection = { vendor: record.vendor || '' };
-    this.lines = (record.items || []).map(it => ({
-      name: it.name, size: it.size || '', unit: it.unit || 'Pcs',
-      qty: it.qty, price: it.price, reason: it.reason || ''
-    }));
-    if (this.lines.length === 0) this.lines.push({ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' });
+    this.editingVersion = record.version;
+    // The contact and the narrations have no box here; they are carried so
+    // that the save sends them back. Sent as blank, they were wiped.
+    this.selection = { vendor: record.vendor || '', contact: record.contact || '' };
+    this.lines = (record.items || []).map(it => (it.sourceType === 'POOL'
+      ? { ...MApp.PoolLines.fromSaved(it), price: it.price }
+      : {
+        sourceType: 'ITEM', name: it.name, size: it.size || '', narration: it.narration || '',
+        unit: it.unit || 'Pcs', qty: it.qty, price: it.price, reason: it.reason || ''
+      }));
+    if (this.lines.length === 0) this.lines.push(this._blankLine());
 
     const titleEl = document.querySelector('#sheet-log-return h2');
     if (titleEl) titleEl.textContent = 'Edit Return';
@@ -9735,7 +10147,8 @@ MApp.Returns = {
   async _ensureRefData() {
     const [vendorsRes, itemsRes] = await Promise.all([
       MApp.Api.call('getVendorsData'),
-      MApp.Api.call('getItemsData')
+      MApp.Api.call('getItemsData'),
+      MApp.PoolLines.load()
     ]);
     this.vendors = (vendorsRes && vendorsRes.success) ? (vendorsRes.data || []) : [];
     this.items = (itemsRes && itemsRes.success) ? (itemsRes.data || []) : [];
@@ -9755,7 +10168,8 @@ MApp.Returns = {
 
       <div class="mapp-section-label">Items</div>
       <div id="return-lines">${this._linesHtml()}</div>
-      <button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Returns.addLine()">+ Add Item</button>
+      <button type="button" class="mb-btn mb-btn-secondary mb-mt-2" onclick="MApp.Returns.addLine()">+ Add Item</button>
+      <button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Returns.addLine('POOL')">+ Add from Warehouse Pool</button>
 
       <div class="mb-field">
         <label for="return-remarks">Remarks (optional)</label>
@@ -9769,15 +10183,25 @@ MApp.Returns = {
     const picked = await MApp.Picker.open({ title: 'Choose a vendor', items, selectedValue: this.selection.vendor, allowCustom: true });
     if (!picked) return;
     this.selection.vendor = picked.value;
+    // As desktop's updateReturnContactForVendor: the contact is the vendor's.
+    const match = (this.vendors || []).find(v => v.name === picked.value);
+    this.selection.contact = (match && match.contact) || '';
     const el = document.getElementById('return-vendor-field');
     if (el) { el.textContent = picked.label; el.classList.remove('mb-placeholder'); }
   },
 
   // ── Line items (Phase 2) ─────────────────────────────────────────────
+  _blankLine(sourceType = 'ITEM') {
+    return sourceType === 'POOL'
+      ? { ...MApp.PoolLines.blank(), price: '' }
+      : { sourceType: 'ITEM', name: '', size: '', narration: '', unit: 'Pcs', qty: '', price: '', reason: '' };
+  },
+
   _linesHtml() {
     if (this.lines.length === 0) return '<div class="mb-text-sm mb-text-steel mb-mb-2">No items added yet.</div>';
     return this.lines.map((line, i) => `
       <div class="mb-card" style="padding:var(--mb-sp-3);">
+        ${line.sourceType === 'POOL' ? MApp.PoolLines.fieldsHtml('MApp.Returns', line, i) : `
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Item</label>
           <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.Returns.pickLineItem(${i})">${line.name ? MApp.Util.escapeHtml(line.name) + (line.size ? ` (${MApp.Util.escapeHtml(line.size)})` : '') : 'Choose an item...'}</button>
@@ -9785,7 +10209,7 @@ MApp.Returns = {
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Quantity</label>
           <input type="number" inputmode="decimal" min="0" step="1" value="${line.qty || ''}" oninput="MApp.Returns.updateLine(${i}, 'qty', this.value)">
-        </div>
+        </div>`}
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Rate (per unit)</label>
           <input type="number" inputmode="decimal" min="0" step="0.01" value="${line.price || ''}" oninput="MApp.Returns.updateLine(${i}, 'price', this.value)">
@@ -9799,17 +10223,20 @@ MApp.Returns = {
     `).join('');
   },
 
-  addLine() {
-    this.lines.push({ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' });
+  _renderLines() {
     const el = document.getElementById('return-lines');
     if (el) el.innerHTML = this._linesHtml();
   },
 
+  addLine(sourceType = 'ITEM') {
+    this.lines.push(this._blankLine(sourceType));
+    this._renderLines();
+  },
+
   removeLine(i) {
     this.lines.splice(i, 1);
-    if (this.lines.length === 0) this.lines.push({ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' });
-    const el = document.getElementById('return-lines');
-    if (el) el.innerHTML = this._linesHtml();
+    if (this.lines.length === 0) this.lines.push(this._blankLine());
+    this._renderLines();
   },
 
   updateLine(i, key, value) {
@@ -9827,13 +10254,13 @@ MApp.Returns = {
     });
     if (!picked || !this.lines[i]) return;
 
+    // The narration described the item that was there.
+    if (picked.value !== this.lines[i].name + '||' + this.lines[i].size) this.lines[i].narration = '';
     const match = (this.items || []).find(it => (it.name + '||' + it.size) === picked.value);
     this.lines[i].name = match ? match.name : picked.label;
     this.lines[i].size = match ? match.size : '';
     this.lines[i].unit = match ? match.baseUnit : 'Pcs';
-
-    const el = document.getElementById('return-lines');
-    if (el) el.innerHTML = this._linesHtml();
+    this._renderLines();
   },
 
   // Note: source's own single-verb _apiCall handled both reads and
@@ -9844,12 +10271,13 @@ MApp.Returns = {
       MApp.Toast.error('Choose a vendor first.');
       return;
     }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.PoolLines.problem(this.lines, 'returned');
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
-    if (validLines.some(l => !l.reason)) {
+    const lines = this.lines.filter(l => l.name);
+    if (lines.some(l => !l.reason)) {
       MApp.Toast.error('Enter a reason for every item.');
       return;
     }
@@ -9857,36 +10285,42 @@ MApp.Returns = {
     const formData = {
       returnDate: document.getElementById('return-date')?.value || MApp.Util.todayInputValue(),
       vendor: this.selection.vendor,
-      contact: '',
+      contact: this.selection.contact || '',
       remarks: (document.getElementById('return-remarks')?.value || '').trim(),
-      items: JSON.stringify(validLines.map(l => ({
-        name: l.name, size: l.size || '', narration: '', unit: l.unit || 'Pcs',
-        qty: l.qty, price: l.price || 0, reason: l.reason
-      })))
+      items: JSON.stringify(lines.map(l => (l.sourceType === 'POOL'
+        ? { ...MApp.PoolLines.forSave(l), price: l.price || 0 }
+        : {
+          sourceType: 'ITEM', name: l.name, size: l.size || '', narration: l.narration || '',
+          unit: l.unit || 'Pcs', qty: l.qty, price: l.price || 0, reason: l.reason
+        })))
     };
-    if (this.editingReturnNumber) formData.existingReturnNumber = this.editingReturnNumber;
+    // The original bill number is not shown here, so it is left out: the
+    // server keeps what a save doesn't mention.
+    if (this.editingReturnNumber) {
+      formData.existingReturnNumber = this.editingReturnNumber;
+      formData.returnNumber = this.editingReturnNumber;
+      formData.expectedVersion = this.editingVersion;
+    }
 
     const isEdit = !!this.editingReturnNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Log Return';
-    const mutationId = Api.newMutationId();
+    const mutationId = Api.actionId('saveReturn', formData);
 
+    const enteredAt = new Date().toISOString();
     MApp.Util.setSheetBusy('log-return-body', 'log-return-save-btn', true, 'Saving…');
     try {
       const res = await Api.mutateWithId('saveReturn', mutationId, formData);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save this return.');
+        if (MApp.Util.saveRefused(res, 'Could not save this return.')) this.load({ keep: true });
         MApp.Util.setSheetBusy('log-return-body', 'log-return-save-btn', false, null, idleLabel);
         return;
       }
-      this._onReturnSaved(isEdit ? 'Return updated.' : `Return logged${res.data && res.data.returnNumber ? ' — ' + res.data.returnNumber : ''}.`);
+      this._onReturnSaved(MApp.Util.savedText(res,
+        isEdit ? 'Return updated.' : `Return logged${res.data && res.data.returnNumber ? ' — ' + res.data.returnNumber : ''}.`));
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue under the
-        // same mutationId. Vendor/item are matched by name (not an
-        // opaque row ID), same low staleness risk as adjustStockManually.
-        await OfflineCache.outbox.enqueue(mutationId, 'saveReturn', [formData]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      // Vendor/item are matched by name (not an opaque row ID), same low
+      // staleness risk as adjustStockManually.
+      if (await MApp.Outbox.keep(err, mutationId, 'saveReturn', [{ ...formData, enteredAt }])) {
         this._onReturnSaved('Saved — will sync when back online.');
         return;
       }
@@ -9907,8 +10341,8 @@ MApp.Returns = {
       const saveBtn = document.getElementById('log-return-save-btn');
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Log Return'; }
     } else {
-      this.selection = { vendor: '' };
-      this.lines = [{ name: '', size: '', unit: 'Pcs', qty: '', price: '', reason: '' }];
+      this.selection = { vendor: '', contact: '' };
+      this.lines = [this._blankLine()];
       document.getElementById('log-return-body').innerHTML = this._formHtml();
       const saveBtn = document.getElementById('log-return-save-btn');
       if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Log Return'; }
@@ -10083,7 +10517,7 @@ MApp.PurchaseHints = {
   rateNote(line) {
     const hint = line.rateHint;
     if (!hint) return '';
-    const rate = MApp.Util.formatCurrency(hint.rate);
+    const rate = MApp.Util.formatRate(hint.rate);
     if (line.priceAuto) return `Filled from ${hint.source}. Type a rate to change it.`;
     if (MApp.Util.toNumber(line.price) !== MApp.Util.toNumber(hint.rate)) return `Last rate ${rate}, from ${hint.source}.`;
     return '';
@@ -10524,6 +10958,7 @@ MApp.PO = {
   async openEditSheet(po) {
     const stale = MApp.Util.openGuard(this);
     this.editingPoNumber = po.poNumber;
+    this.editingVersion = po.version;
     this.selection = { vendor: po.vendor || '', contact: po.contact || '' };
     // Narration carried across: without it, saving an edit from the phone
     // sent every line's narration as blank and wiped them on the server.
@@ -10806,45 +11241,48 @@ MApp.PO = {
       MApp.Toast.error('Choose a vendor first.');
       return;
     }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.Util.linesProblem(this.lines);
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
+    const lines = this.lines.filter(l => l.name);
 
     const formData = {
       poDate: document.getElementById('new-po-date')?.value || MApp.Util.todayInputValue(),
       vendor: this.selection.vendor,
       contact: (document.getElementById('new-po-contact')?.value || '').trim(),
       poRemarks: (document.getElementById('new-po-remarks')?.value || '').trim(),
-      items: JSON.stringify(validLines.map(l => ({
+      items: JSON.stringify(lines.map(l => ({
         name: l.name, size: l.size || '', narration: String(l.narration || '').trim(), unit: l.unit || 'Pcs',
         qty: l.qty, price: l.price || 0
       })))
     };
-    if (this.editingPoNumber) formData.existingPoNumber = this.editingPoNumber;
+    // Its Description and Supplier PO Remarks are not shown here, so they are
+    // left out: the server keeps what a save doesn't mention.
+    if (this.editingPoNumber) {
+      formData.existingPoNumber = this.editingPoNumber;
+      formData.expectedVersion = this.editingVersion;
+    }
 
     const isEdit = !!this.editingPoNumber;
     const idleLabel = isEdit ? 'Save Changes' : 'Save PO';
-    const mutationId = Api.newMutationId();
+    const mutationId = Api.actionId('savePO', formData);
 
     MApp.Util.setSheetBusy('new-po-body', 'new-po-save-btn', true, 'Saving…');
     try {
       const res = await Api.mutateWithId('savePO', mutationId, formData);
       if (!res || !res.success) {
-        MApp.Toast.error((res && res.message) || 'Could not save this PO.');
+        if (MApp.Util.saveRefused(res, 'Could not save this PO.')) this._refreshLedger();
         MApp.Util.setSheetBusy('new-po-body', 'new-po-save-btn', false, null, idleLabel);
         return;
       }
-      this._onPoSaved(isEdit ? 'PO updated.' : `PO saved${res.data && res.data.poNumber ? ' — ' + res.data.poNumber : ''}.`, idleLabel);
+      this._onPoSaved(MApp.Util.savedText(res,
+        isEdit ? 'PO updated.' : `PO saved${res.data && res.data.poNumber ? ' — ' + res.data.poNumber : ''}.`), idleLabel);
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // The fetch itself never reached the server -- queue under the
-        // same mutationId. Vendor/item are matched by name (not an
-        // opaque row ID), same low staleness risk as adjustStockManually.
-        await OfflineCache.outbox.enqueue(mutationId, 'savePO', [formData]);
-        MApp.Outbox.updateBadge();
-        MApp.Outbox.requestSync();
+      // Vendor/item are matched by name (not an opaque row ID), same low
+      // staleness risk as adjustStockManually.
+      if (await MApp.Outbox.keep(err, mutationId, 'savePO', [formData])) {
         this._onPoSaved('Saved — will sync when back online.', idleLabel);
         return;
       }
@@ -10904,19 +11342,27 @@ MApp.Bill = {
   bills: [],
   filtered: [],
   searchTerm: '',
-  // Phase 3: New/Edit form state. GOODS bills only for v1 -- see
-  // sheet-bill-form's own comment in mobile_views.html for why Labor Job
-  // bills stay a desktop task. `editingBillVendor` is the ORIGINAL vendor
-  // (kept separate from the editable `selection.vendor`) since saveBill's
-  // identity lookup is (existingVendor, existingBillNumber), not just the
-  // bill number -- same "old identity preserved separately" pattern as
-  // Items' originalName/originalSize.
+  // Phase 3: New/Edit form state. `editingBillVendor` is the ORIGINAL
+  // vendor (kept separate from the editable `selection.vendor`) since
+  // saveBill's identity lookup is (existingVendor, existingBillNumber), not
+  // just the bill number -- same "old identity preserved separately"
+  // pattern as Items' originalName/originalSize.
   vendors: [],
   items: [],
   selection: { vendor: '', contact: '' },
   lines: [],
   editingBillNumber: null,
   editingBillVendor: null,
+  // The Labor Job bill being edited, or null for a Goods bill. A new one,
+  // or another process or colour on a line, stays a desktop task; here its
+  // date, contractor, remarks, quantities and rates can be corrected.
+  //
+  // The form used to open one as if it were a Goods bill and send it back
+  // as one: a changed remark took its frames out of the Warehouse Pool, put
+  // them into Items Stock, and lost the process on every line. What it
+  // can't change it now shows, and sends back with the line it belongs to;
+  // what it doesn't show it leaves out, and the server keeps (saveBill).
+  labor: null,
   _formSeq: 0,
 
   // Opened again while it is open -- a bill saved, deleted or bulk-deleted
@@ -11049,6 +11495,8 @@ MApp.Bill = {
     const mySeq = ++this._formSeq;
     this.editingBillNumber = bill ? bill.billNumber : null;
     this.editingBillVendor = bill ? bill.vendor : null;
+    this.editingVersion = bill ? bill.version : null;
+    this.labor = bill && bill.billType === 'LABOR' ? { addToPool: !!bill.addToPool } : null;
     this.selection = { vendor: bill ? bill.vendor : '', contact: bill ? bill.contact : '' };
     clearTimeout(this._matchTimer);
     this._matchSeq++;
@@ -11065,6 +11513,7 @@ MApp.Bill = {
             ...this._blankLine(),
             name: it.name, size: it.size || '', unit: it.unit || 'Pcs', qty: it.qty, price: it.price,
             gst: it.gstRatePct, narration: it.narration || '',
+            processName: it.processName || '', color: it.color || '',
             allocs: linked ? [{ poNumber: po, qty: it.qty }] : [],
             savedLink: true
           };
@@ -11085,15 +11534,17 @@ MApp.Bill = {
     if (saveBtn) saveBtn.disabled = true;
 
     try {
+      // A Labor Job bill's vendor is a contractor, as on the desktop's form.
       const [vendorsRes, itemsRes, history] = await Promise.all([
-        MApp.Api.call('getVendorsData'),
+        MApp.Api.call(this.labor ? 'getContractorsData' : 'getVendorsData'),
         MApp.Api.call('getItemsData'),
         MApp.PurchaseHints.load()
       ]);
       // A newer openForm() call superseded this one while we were awaiting --
       // don't let this stale response repaint the (now different) form.
       if (mySeq !== this._formSeq) return;
-      this.vendors = (vendorsRes && vendorsRes.success) ? (vendorsRes.data || []) : [];
+      this.vendors = ((vendorsRes && vendorsRes.success && vendorsRes.data) || [])
+        .map(v => (this.labor ? { name: v.contractorName, contact: v.contact } : v));
       this.items = (itemsRes && itemsRes.success) ? (itemsRes.data || []) : [];
       this.history = history;
       // A saved bill's narrations and rates stay as saved: choices and
@@ -11122,6 +11573,7 @@ MApp.Bill = {
 
   _billFormHtml(bill) {
     return `
+      ${this.labor ? `<div class="mb-text-sm mb-text-steel mb-mb-4">Labor Job bill. ${this.labor.addToPool ? 'Its goods are in the Warehouse Pool.' : 'Ledger only: its goods are not added to the Warehouse Pool.'}</div>` : ''}
       <div class="mb-field">
         <label for="bill-form-number">Bill Number</label>
         <input type="text" id="bill-form-number" value="${MApp.Util.escapeHtml(bill ? bill.billNumber : '')}" ${bill ? 'readonly' : ''}>
@@ -11133,8 +11585,8 @@ MApp.Bill = {
       </div>
 
       <div class="mb-field">
-        <label>Vendor</label>
-        <button type="button" class="mb-picker-field mb-placeholder" id="bill-form-vendor-field" onclick="MApp.Bill.pickVendor()">Choose a vendor...</button>
+        <label>${this.labor ? 'Contractor' : 'Vendor'}</label>
+        <button type="button" class="mb-picker-field mb-placeholder" id="bill-form-vendor-field" onclick="MApp.Bill.pickVendor()">Choose a ${this.labor ? 'contractor' : 'vendor'}...</button>
       </div>
 
       <div class="mb-field">
@@ -11142,9 +11594,11 @@ MApp.Bill = {
         <input type="text" id="bill-form-contact" value="${MApp.Util.escapeHtml(bill ? bill.contact : '')}">
       </div>
 
-      <div class="mapp-section-label">Items</div>
+      <div class="mapp-section-label">${this.labor ? 'Labor Job lines' : 'Items'}</div>
       <div id="bill-form-lines">${this._linesHtml()}</div>
-      <button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Bill.addLine()">+ Add Item</button>
+      ${this.labor
+        ? '<div class="mb-text-sm mb-text-steel mb-mt-2 mb-mb-4">To add a line, or change a process or a colour, edit this bill on a computer.</div>'
+        : '<button type="button" class="mb-btn mb-btn-secondary mb-mt-2 mb-mb-4" onclick="MApp.Bill.addLine()">+ Add Item</button>'}
 
       <div class="mb-field">
         <label for="bill-form-remarks">Remarks (optional)</label>
@@ -11155,7 +11609,8 @@ MApp.Bill = {
 
   async pickVendor() {
     const items = (this.vendors || []).map(v => ({ value: v.name, label: MApp.Util.formatNameCase(v.name) }));
-    const picked = await MApp.Picker.open({ title: 'Choose a vendor', items, selectedValue: this.selection.vendor, allowCustom: true });
+    const title = this.labor ? 'Choose a contractor' : 'Choose a vendor';
+    const picked = await MApp.Picker.open({ title, items, selectedValue: this.selection.vendor, allowCustom: true });
     if (!picked) return;
     this.selection.vendor = picked.value;
     const el = document.getElementById('bill-form-vendor-field');
@@ -11188,6 +11643,7 @@ MApp.Bill = {
   _blankLine() {
     return {
       name: '', size: '', unit: 'Pcs', qty: '', price: '', gst: 18, narration: '',
+      processName: '', color: '',
       narrationOptions: [], narrationAuto: false, priceAuto: false, rateHint: null,
       allocs: [], poManual: false, savedLink: false, keptRate: ''
     };
@@ -11256,15 +11712,15 @@ MApp.Bill = {
       return `<div class="mb-text-sm mb-text-steel" style="margin-top:var(--mb-sp-1);">${MApp.Util.escapeHtml(MApp.PurchaseHints.rateNote(line))}</div>`;
     }
     const esc = v => MApp.Util.escapeHtml(v);
-    const money = v => MApp.Util.formatCurrency(v);
+    const rate = v => MApp.Util.formatRate(v);
     const unit = line.unit || 'unit';
     const poUnit = conflict.poUnit || unit;
     const poSide = MApp.PurchaseHints._k(poUnit) === MApp.PurchaseHints._k(unit)
-      ? `${money(conflict.poRate)}/${esc(poUnit)}`
-      : `${money(conflict.poRate)}/${esc(poUnit)} (${money(conflict.rate)}/${esc(unit)})`;
+      ? `${rate(conflict.poRate)}/${esc(poUnit)}`
+      : `${rate(conflict.poRate)}/${esc(poUnit)} (${rate(conflict.rate)}/${esc(unit)})`;
     return `
       <div class="mb-mt-2" style="display:flex; flex-direction:column; gap:var(--mb-sp-1);">
-        <div class="mb-text-sm" style="color:var(--mb-enamel-amber-ink);">PO ${esc(conflict.poNumber)} rate is ${poSide}; this bill says ${money(conflict.billRate)}/${esc(unit)}.</div>
+        <div class="mb-text-sm" style="color:var(--mb-enamel-amber-ink);">PO ${esc(conflict.poNumber)} rate is ${poSide}; this bill says ${rate(conflict.billRate)}/${esc(unit)}.</div>
         <div style="display:flex; gap:var(--mb-sp-4); flex-wrap:wrap;">
           <button type="button" class="mb-btn-text" style="padding:0;min-height:auto;" onclick="MApp.Bill.usePoRate(${i})">Use PO rate</button>
           <button type="button" class="mb-btn-text" style="padding:0;min-height:auto;" onclick="MApp.Bill.keepBillRate(${i})">Keep bill rate</button>
@@ -11295,10 +11751,11 @@ MApp.Bill = {
     if (this.lines.length === 0) return '<div class="mb-text-sm mb-text-steel mb-mb-2">No items added yet.</div>';
     return this.lines.map((line, i) => `
       <div class="mb-card" style="padding:var(--mb-sp-3);">
+        ${this.labor ? this._laborLineHtml(line) : `
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Item</label>
           <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.Bill.pickLineItem(${i})">${line.name ? MApp.Util.escapeHtml(line.name) + (line.size ? ` (${MApp.Util.escapeHtml(line.size)})` : '') : 'Choose an item...'}</button>
-        </div>
+        </div>`}
         ${MApp.PurchaseHints.fieldHtml('MApp.Bill', 'bill-form-line', i, line)}
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Quantity</label>
@@ -11313,10 +11770,21 @@ MApp.Bill = {
           <label>GST %</label>
           <input type="number" inputmode="decimal" min="0" step="0.01" value="${line.gst != null ? line.gst : 18}" oninput="MApp.Bill.updateLine(${i}, 'gst', this.value)">
         </div>
-        <div id="bill-form-line-po-${i}">${this._poBadgeHtml(line, i)}</div>
+        ${this.labor ? '' : `<div id="bill-form-line-po-${i}">${this._poBadgeHtml(line, i)}</div>`}
         ${this.lines.length > 1 ? `<button type="button" class="mb-btn-text mb-mt-2" style="padding:0;min-height:auto;color:var(--mb-enamel-red-ink);" onclick="MApp.Bill.removeLine(${i})">Remove</button>` : ''}
       </div>
     `).join('');
+  },
+
+  // What the contractor made and in which colour: the bucket the line's
+  // goods sit in, so it is shown and not offered for change.
+  _laborLineHtml(line) {
+    const esc = v => MApp.Util.escapeHtml(v || '');
+    return `
+        <div style="margin-bottom:var(--mb-sp-3);">
+          <div class="mb-card-title">${esc(line.name)}</div>
+          <div class="mb-card-sub">${[line.processName, line.color].filter(Boolean).map(esc).join(' · ')}</div>
+        </div>`;
   },
 
   // Which PO this line draws down, and a tap to unlink it. Desktop shows
@@ -11398,6 +11866,7 @@ MApp.Bill = {
     clearTimeout(this._matchTimer);
     this._matchTimer = null;
     const seq = ++this._matchSeq;
+    if (this.labor) return; // no PO orders job work
     const vendor = this.selection.vendor;
     const lines = this.lines.filter(l => l.name && l.qty > 0 && !l.poManual && !l.savedLink);
     if (!vendor || !lines.length) return;
@@ -11533,7 +12002,7 @@ MApp.Bill = {
 
   async saveBill() {
     if (!this.selection.vendor) {
-      MApp.Toast.error('Choose a vendor first.');
+      MApp.Toast.error(`Choose a ${this.labor ? 'contractor' : 'vendor'} first.`);
       return;
     }
     const billNumber = (document.getElementById('bill-form-number')?.value || '').trim();
@@ -11541,11 +12010,12 @@ MApp.Bill = {
       MApp.Toast.error('Enter a bill number.');
       return;
     }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.Util.linesProblem(this.lines);
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
+    const lines = this.lines.filter(l => l.name);
 
     // Settle the PO match before serialising -- desktop's flush at submit.
     // The links may still move here; the rates do not; a rate the operator
@@ -11558,16 +12028,18 @@ MApp.Bill = {
       vendor: this.selection.vendor,
       contact: (document.getElementById('bill-form-contact')?.value || '').trim(),
       remarks: (document.getElementById('bill-form-remarks')?.value || '').trim(),
+      billType: this.labor ? 'LABOR' : 'GOODS',
       // A line allocated across several POs stays ONE line on screen but
       // saveBill links one PO per item, so it is expanded into one item
       // per allocation here, at save time -- the same place desktop
       // expands it. A line with no allocation sends DIRECT explicitly
       // rather than relying on the server's default, so the payload says
       // what it means.
-      items: JSON.stringify(validLines.flatMap(l => {
+      items: JSON.stringify(lines.flatMap(l => {
         const base = {
           name: l.name, size: l.size || '', narration: String(l.narration || '').trim(), unit: l.unit || 'Pcs',
-          price: l.price || 0, gst: l.gst != null ? l.gst : 18
+          price: l.price || 0, gst: l.gst != null ? l.gst : 18,
+          ...(this.labor && { processName: l.processName, color: l.color })
         };
         const allocs = l.poManual ? [] : (l.allocs || []);
         if (allocs.length > 1) return allocs.map(a => ({ ...base, qty: a.qty, po: a.poNumber }));
@@ -11577,6 +12049,7 @@ MApp.Bill = {
     if (this.editingBillNumber) {
       formData.existingBillNumber = this.editingBillNumber;
       formData.existingVendor = this.editingBillVendor;
+      formData.expectedVersion = this.editingVersion;
     }
 
     // Stock-correction conflict check, mirroring desktop's pre-save flow in
@@ -11590,7 +12063,7 @@ MApp.Bill = {
     formData.excludeFromStockKeys = '[]';
     try {
       // The RPC wants the item array itself, not formData.items' JSON string.
-      const conflictItems = validLines.map(l => ({ name: l.name, size: l.size || '' }));
+      const conflictItems = lines.map(l => ({ name: l.name, size: l.size || '' }));
       const conflictRes = await MApp.Api.call('checkStockAdjustmentConflicts', conflictItems, formData.billDate);
       if (conflictRes && conflictRes.success && conflictRes.data && conflictRes.data.length) {
         const choice = await this.showStockConflictChoice(conflictRes.data);
@@ -11616,6 +12089,7 @@ MApp.Bill = {
       this.openLedgerSheet();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.openLedgerSheet();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = isEdit ? 'Save Changes' : 'Save Bill'; }
   },
 
@@ -12039,22 +12513,26 @@ MApp.Issue = {
       MApp.Toast.error('Enter who this stock was issued to.');
       return;
     }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.Util.linesProblem(this.lines);
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
+    const lines = this.lines.filter(l => l.name);
 
     const formData = {
       date: document.getElementById('issue-form-date')?.value || MApp.Util.todayInputValue(),
       issuedTo,
       reference: (document.getElementById('issue-form-reference')?.value || '').trim(),
       remarks: (document.getElementById('issue-form-remarks')?.value || '').trim(),
-      items: JSON.stringify(validLines.map(l => ({ name: l.name, size: l.size || '', unit: l.unit || 'Pcs', qty: l.qty, rate: l.rate || 0 })))
+      items: JSON.stringify(lines.map(l => ({ name: l.name, size: l.size || '', unit: l.unit || 'Pcs', qty: l.qty, rate: l.rate || 0 })))
     };
     // The issueId itself never changes on edit -- it has no override
     // field, same as on create (see issue_service.py).
-    if (this.editingIssueId) formData.existingIssueId = this.editingIssueId;
+    if (this.editingIssueId) {
+      formData.existingIssueId = this.editingIssueId;
+      formData.expectedVersion = this._editingRecord.version;
+    }
 
     const isEdit = !!this.editingIssueId;
     const saveBtn = document.getElementById('issue-form-save-btn');
@@ -12068,6 +12546,7 @@ MApp.Issue = {
       this.open();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.open();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = isEdit ? 'Save Changes' : 'Log Issue'; }
   },
 
@@ -12113,27 +12592,12 @@ MApp.Wastage = {
   filtered: [],
   searchTerm: '',
   items: [],
-  // Warehouse Pool buckets a line can be written off (sub-group buckets
-  // excluded -- they hold no stock of their own), and process names for
-  // the picker, both fetched as the form opens.
-  poolBuckets: [],
-  processNames: {},
   lines: [],
 
   _blankLine(sourceType = 'ITEM') {
     return sourceType === 'POOL'
-      ? { sourceType: 'POOL', name: '', color: '', productTag: '', unit: 'Pcs', qty: '', reason: '', picked: false }
+      ? MApp.PoolLines.blank()
       : { sourceType: 'ITEM', name: '', size: '', unit: 'Pcs', qty: '', reason: '' };
-  },
-
-  // A pool line is told apart by its colour (and product, if tagged), an
-  // item line by its size.
-  _lineName(it) {
-    if (!it) return '';
-    const detail = it.sourceType === 'POOL'
-      ? [it.color, it.productTag].filter(Boolean).join(' · ')
-      : it.size;
-    return `${it.name || ''}${detail ? ` (${detail})` : ''}`;
   },
 
   // Opened again while it is open -- a write-off saved or deleted from it
@@ -12186,7 +12650,7 @@ MApp.Wastage = {
         { label: 'Date', get: r => MApp.Util.formatDateDisplay(r.rec.dateRaw) },
         { label: 'Vendor', get: r => MApp.Util.formatNameCase(r.rec.vendor || '') },
         // A pool line's colour goes with its name; it has no size.
-        { label: 'Item', get: r => (r.it && r.it.sourceType === 'POOL' ? this._lineName(r.it) : (r.it && r.it.name)) || '' },
+        { label: 'Item', get: r => (r.it && r.it.sourceType === 'POOL' ? MApp.PoolLines.lineName(r.it) : (r.it && r.it.name)) || '' },
         { label: 'Size', get: r => (r.it && r.it.size) || '' },
         { label: 'Qty', align: 'right', get: r => MApp.Util.formatQty(r.it && r.it.qty) },
         { label: 'Remarks', get: r => r.rec.remarks || '' }
@@ -12335,10 +12799,7 @@ MApp.Wastage = {
     this._editingRecord = record || null;
     this.lines = record && (record.items || []).length
       ? record.items.map(it => (it.sourceType === 'POOL'
-        ? {
-          sourceType: 'POOL', name: it.name || '', color: it.color || '', productTag: it.productTag || '',
-          unit: 'Pcs', qty: it.qty, reason: it.reason || '', picked: true
-        }
+        ? MApp.PoolLines.fromSaved(it)
         : {
           sourceType: 'ITEM', name: it.name || '', size: it.size || '', unit: it.unit || 'Pcs',
           qty: it.qty, reason: it.reason || ''
@@ -12360,24 +12821,10 @@ MApp.Wastage = {
 
     try {
       // Always refetch (not just "if empty") so an item added earlier in
-      // this same session shows up in the picker without a page reload --
-      // and the pool's colours and Available figures are today's. A pool
-      // that will not load leaves Items Stock lines working; the process
-      // names are only labels.
-      const [itemsRes, poolRes, procRes] = await Promise.all([
-        MApp.Api.call('getItemsData'),
-        MApp.Api.call('getWarehousePoolData').catch(() => null),
-        MApp.Api.callCached('getProcessData').catch(() => null)
-      ]);
+      // this same session shows up in the picker without a page reload.
+      const [itemsRes] = await Promise.all([MApp.Api.call('getItemsData'), MApp.PoolLines.load()]);
       if (stale()) return;
       this.items = (itemsRes && itemsRes.success) ? (itemsRes.data || []) : [];
-      this.poolLoadFailed = !(poolRes && poolRes.success);
-      this.poolBuckets = (poolRes && poolRes.success ? (poolRes.data || []) : [])
-        .filter(b => String(b.outputItemName || '').trim() && b.countsTowardTotal !== false);
-      this.processNames = {};
-      (procRes && procRes.success ? (procRes.data || []) : []).forEach(p => {
-        this.processNames[p.processId] = p.processName;
-      });
       document.getElementById('wastage-form-body').innerHTML = this._formHtml();
     } catch (err) {
       MApp.Toast.error('Could not load reference data: ' + (err.message || ''));
@@ -12424,20 +12871,7 @@ MApp.Wastage = {
     const esc = MApp.Util.escapeHtml;
     return this.lines.map((line, i) => `
       <div class="mb-card" style="padding:var(--mb-sp-3);">
-        ${line.sourceType === 'POOL' ? `
-        <div class="mb-card-sub mb-mb-2">From Warehouse Pool</div>
-        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
-          <label>Processed item</label>
-          <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.Wastage.pickPoolItem(${i})">${line.name ? esc(line.name) : 'Choose a processed item...'}</button>
-        </div>
-        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
-          <label>Colour</label>
-          <button type="button" class="mb-picker-field${line.picked ? '' : ' mb-placeholder'}" onclick="MApp.Wastage.pickPoolBucket(${i})"${line.name ? '' : ' disabled'}>${line.picked ? esc(this._bucketLabel(line.productTag, line.color)) : 'Choose a colour...'}</button>
-        </div>
-        <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
-          <label>Quantity (pcs)</label>
-          <input type="number" inputmode="numeric" min="0" step="1" value="${line.qty === '' ? '' : line.qty}" oninput="MApp.Wastage.updateLine(${i}, 'qty', this.value)">
-        </div>` : `
+        ${line.sourceType === 'POOL' ? MApp.PoolLines.fieldsHtml('MApp.Wastage', line, i) : `
         <div class="mb-field" style="margin-bottom:var(--mb-sp-2);">
           <label>Item</label>
           <button type="button" class="mb-picker-field${line.name ? '' : ' mb-placeholder'}" onclick="MApp.Wastage.pickLineItem(${i})">${line.name ? esc(line.name) + (line.size ? ` (${esc(line.size)})` : '') : 'Choose an item...'}</button>
@@ -12471,96 +12905,6 @@ MApp.Wastage = {
     this._renderLines();
   },
 
-  // ── Warehouse Pool lines ─────────────────────────────────────────────
-  // A bucket is (Output Item Name, Product Tag, Colour) -- desktop's form
-  // keys it the same way, with the same U+241F separator.
-  _bucketKey(productTag, color) {
-    return `${productTag || ''}␟${color || ''}`;
-  },
-
-  _bucketLabel(productTag, color) {
-    return [color || 'No colour', productTag ? `Product ${productTag}` : ''].filter(Boolean).join(' · ');
-  },
-
-  _bucketsFor(name) {
-    const key = String(name || '').trim().toLowerCase();
-    return (this.poolBuckets || [])
-      .filter(b => String(b.outputItemName).trim().toLowerCase() === key)
-      .sort((a, b) => String(a.color || '').localeCompare(String(b.color || ''))
-        || String(a.productTag || '').localeCompare(String(b.productTag || '')));
-  },
-
-  async pickPoolItem(i) {
-    const line = this.lines[i];
-    if (!line) return;
-    const byName = new Map();
-    (this.poolBuckets || []).forEach(b => {
-      const name = String(b.outputItemName).trim();
-      const entry = byName.get(name.toLowerCase()) || { name, processes: new Set(), available: 0 };
-      if (this.processNames[b.processId]) entry.processes.add(this.processNames[b.processId]);
-      entry.available += Number(b.availableQty) || 0;
-      byName.set(name.toLowerCase(), entry);
-    });
-    if (!byName.size) {
-      MApp.Toast.error(this.poolLoadFailed
-        ? 'The Warehouse Pool could not be loaded. Close this form and open it again.'
-        : 'There is nothing in the Warehouse Pool to write off.');
-      return;
-    }
-    const items = [...byName.values()]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(e => ({
-        value: e.name, label: e.name, sublabel: [...e.processes].join(', '),
-        detail: `${MApp.Util.formatQty(e.available)} available`
-      }));
-    const picked = await MApp.Picker.open({ title: 'Choose a processed item', items, selectedValue: line.name });
-    if (!picked || this.lines[i] !== line) return;
-    if (picked.value !== line.name) {
-      // Another item, other buckets: a colour chosen for the last one would
-      // be the wrong shelf.
-      line.color = '';
-      line.productTag = '';
-      line.picked = false;
-    }
-    line.name = picked.value;
-    const buckets = this._bucketsFor(line.name);
-    if (buckets.length === 1) {
-      line.color = buckets[0].color || '';
-      line.productTag = buckets[0].productTag || '';
-      line.picked = true;
-    }
-    this._renderLines();
-  },
-
-  async pickPoolBucket(i) {
-    const line = this.lines[i];
-    if (!line || !line.name) return;
-    const buckets = this._bucketsFor(line.name);
-    if (!buckets.length) {
-      MApp.Toast.error(`"${line.name}" is not in the Warehouse Pool any more.`);
-      return;
-    }
-    const items = buckets.map(b => ({
-      value: this._bucketKey(b.productTag, b.color),
-      label: b.color || 'No colour',
-      sublabel: b.productTag ? `Product ${b.productTag}` : '',
-      detail: `${MApp.Util.formatQty(b.availableQty)} available`
-    }));
-    const picked = await MApp.Picker.open({
-      title: 'Choose the colour',
-      items,
-      selectedValue: line.picked ? this._bucketKey(line.productTag, line.color) : null,
-      searchable: items.length > 6
-    });
-    if (!picked || this.lines[i] !== line) return;
-    const bucket = buckets.find(b => this._bucketKey(b.productTag, b.color) === picked.value);
-    if (!bucket) return;
-    line.color = bucket.color || '';
-    line.productTag = bucket.productTag || '';
-    line.picked = true;
-    this._renderLines();
-  },
-
   updateLine(i, key, value) {
     if (!this.lines[i]) return;
     this.lines[i][key] = MApp.Util.toNumber(value);
@@ -12589,14 +12933,9 @@ MApp.Wastage = {
   },
 
   async save() {
-    const unpicked = this.lines.find(l => l.sourceType === 'POOL' && l.name && !l.picked);
-    if (unpicked) {
-      MApp.Toast.error(`Choose which colour of "${unpicked.name}" was wasted.`);
-      return;
-    }
-    const validLines = this.lines.filter(l => l.name && l.qty > 0);
-    if (validLines.length === 0) {
-      MApp.Toast.error('Add at least one item with a name and quantity greater than zero.');
+    const problem = MApp.PoolLines.problem(this.lines, 'wasted');
+    if (problem) {
+      MApp.Toast.error(problem);
       return;
     }
 
@@ -12604,17 +12943,17 @@ MApp.Wastage = {
       date: document.getElementById('wastage-form-date')?.value || MApp.Util.todayInputValue(),
       vendor: (document.getElementById('wastage-form-vendor')?.value || '').trim(),
       remarks: (document.getElementById('wastage-form-remarks')?.value || '').trim(),
-      items: JSON.stringify(validLines.map(l => (l.sourceType === 'POOL'
-        ? {
-          sourceType: 'POOL', name: l.name, color: l.color || '', productTag: l.productTag || '',
-          unit: 'Pcs', qty: l.qty, reason: l.reason || ''
-        }
+      items: JSON.stringify(this.lines.filter(l => l.name).map(l => (l.sourceType === 'POOL'
+        ? MApp.PoolLines.forSave(l)
         : {
           sourceType: 'ITEM', name: l.name, size: l.size || '', unit: l.unit || 'Pcs',
           qty: l.qty, reason: l.reason || ''
         })))
     };
-    if (this.editingWastageId) formData.existingWastageId = this.editingWastageId;
+    if (this.editingWastageId) {
+      formData.existingWastageId = this.editingWastageId;
+      formData.expectedVersion = this._editingRecord.version;
+    }
 
     const isEdit = !!this.editingWastageId;
     const saveBtn = document.getElementById('wastage-form-save-btn');
@@ -12626,12 +12965,12 @@ MApp.Wastage = {
     // its pool warning the same way).
     const res = await MApp.Util.mutateSimple('saveWastage', [formData], null);
     if (res.success) {
-      const message = res.message || (isEdit ? 'Wastage updated.' : 'Wastage logged.');
-      (String(message).includes('Warning') ? MApp.Toast.error : MApp.Toast.success).call(MApp.Toast, message);
+      MApp.Toast.success(res.message || (isEdit ? 'Wastage updated.' : 'Wastage logged.'));
       this.closeForm();
       this.open();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.open();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = isEdit ? 'Save Changes' : 'Log Wastage'; }
   },
 
@@ -13027,6 +13366,7 @@ MApp.Items = {
     if (this.editingItem) {
       formData.originalName = this.editingItem.name;
       formData.originalSize = this.editingItem.size || '';
+      formData.expectedVersion = this.editingItem.version;
     } else {
       const initialStockEl = document.getElementById('item-form-initial-stock');
       if (initialStockEl && initialStockEl.value !== '') formData.itemInitialStock = MApp.Util.toNumber(initialStockEl.value);
@@ -13044,6 +13384,7 @@ MApp.Items = {
       this.openLookupSheet();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.openLookupSheet();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
   },
 
@@ -13455,7 +13796,7 @@ MApp.Rates = {
             ${ident ? `<span class="mb-card-sub">${ident}</span>` : ''}
           </span>
           <span class="mb-rate-figure">
-            <span class="mb-card-number">${MApp.Util.formatCurrency(bought ? it.lowestRate : it.lowestQuoteRate)}</span>
+            <span class="mb-card-number">${MApp.Util.formatRate(bought ? it.lowestRate : it.lowestQuoteRate)}</span>
             <span class="mb-card-sub">per ${e(it.unit)}${bought ? '' : ', quoted'}</span>
           </span>
         </span>
@@ -13530,7 +13871,7 @@ MApp.Rates = {
   },
 
   _vendorHtml(it, v, lowest, e) {
-    const money = value => MApp.Util.formatCurrency(value);
+    const rate = value => MApp.Util.formatRate(value);
     const latest = v.latest !== null ? it.purchases[v.latest] : null;
     const master = v.masterRate !== null && v.masterRate !== undefined;
     if (!latest) {
@@ -13539,7 +13880,7 @@ MApp.Rates = {
         <div class="mb-rate-vendor" role="listitem">
           <div class="mb-card-row">
             <span class="mb-rate-vendor-name">${e(v.vendor)}</span>
-            <span class="mb-rate-amount">${money(v.masterRate)}</span>
+            <span class="mb-rate-amount">${rate(v.masterRate)}</span>
           </div>
           <div class="mb-card-sub">Items Master rate${saved}</div>
           <div class="mb-card-sub">No bill or PO from this vendor yet</div>
@@ -13553,27 +13894,27 @@ MApp.Rates = {
     const previous = v.previous !== null ? it.purchases[v.previous] : null;
     const now = v.changePct === 0 ? ' · the same now' : v.changePct ? ` · now ${this._changeHtml(v.changePct)}` : '';
     const change = previous
-      ? `<div class="mb-card-sub">Previous ${money(previous.rate)} on ${e(previous.date)}${now}</div>`
+      ? `<div class="mb-card-sub">Previous ${rate(previous.rate)} on ${e(previous.date)}${now}</div>`
       : '';
     return `
       <div class="mb-rate-vendor${isLowest ? ' is-lowest' : ''}" role="listitem">
         <div class="mb-card-row">
           <span class="mb-rate-vendor-name">${e(v.vendor)}</span>
           <span class="mb-rate-figure">
-            <span class="mb-rate-amount">${money(latest.rate)}</span>
+            <span class="mb-rate-amount">${rate(latest.rate)}</span>
             ${badge}
           </span>
         </div>
         <div class="mb-card-sub">Latest: ${this._docLabel(latest, e)} · ${this._datesHtml(latest, e)} · ${this._plural(v.purchaseCount, 'purchase')}</div>
         ${change}
-        ${master ? `<div class="mb-card-sub">Items Master rate ${money(v.masterRate)}</div>` : ''}
+        ${master ? `<div class="mb-card-sub">Items Master rate ${rate(v.masterRate)}</div>` : ''}
       </div>`;
   },
 
   // One bill or PO line: what was entered on it (quantity, unit, price as
   // typed) and the rate that makes, per the unit the item is shown in.
   _purchaseHtml(it, p, e) {
-    const asEntered = `${MApp.Util.formatQty(p.qty)} ${e(p.unit)} at ${MApp.Util.formatCurrency(p.price)}`;
+    const asEntered = `${MApp.Util.formatQty(p.qty)} ${e(p.unit)} at ${MApp.Util.formatRate(p.price)}`;
     const narration = p.narration ? ` · ${e(p.narration)}` : '';
     return `
       <div class="mb-rate-row">
@@ -13582,7 +13923,7 @@ MApp.Rates = {
           <div class="mb-card-sub">${this._datesHtml(p, e)}</div>
           <div class="mb-card-sub">${asEntered}${narration}</div>
         </div>
-        <span class="mb-rate-amount">${MApp.Util.formatCurrency(p.rate)}</span>
+        <span class="mb-rate-amount">${MApp.Util.formatRate(p.rate)}</span>
       </div>`;
   }
 };
@@ -13829,22 +14170,17 @@ MApp.Directory = {
   async printLedger(record) {
     const isClient = this.type === 'client';
     MApp.Toast.show('Building the ledger…');
-    const ok = r => (r && r.success && r.data) || [];
     let src;
-    if (isClient) {
-      const [dispatches, orders] = await Promise.all([
-        MApp.Api.call('getDispatchData').catch(() => null),
-        MApp.Api.call('getClientOrdersData').catch(() => null)
-      ]);
-      src = { dispatches: ok(dispatches), orders: ok(orders) };
-    } else {
-      const [pos, bills, returns, issues] = await Promise.all([
-        MApp.Api.call('getPOData').catch(() => null),
-        MApp.Api.call('getBillData').catch(() => null),
-        MApp.Api.call('getReturnData').catch(() => null),
-        MApp.Api.call('getIssueData').catch(() => null)
-      ]);
-      src = { pos: ok(pos), bills: ok(bills), returns: ok(returns), issues: ok(issues) };
+    try {
+      src = await MApp.Print.sources(isClient
+        ? { dispatches: ['getDispatchData'], orders: ['getClientOrdersData'] }
+        : {
+          pos: ['getPOData'], bills: ['getBillData'], returns: ['getReturnData'],
+          issues: ['getIssueData'], wastage: ['getWastageData']
+        });
+    } catch (err) {
+      MApp.Toast.error('Could not load the whole ledger: ' + (err.message || ''));
+      return undefined;
     }
 
     return MApp.Print.chooseAction({
@@ -13909,7 +14245,7 @@ MApp.Directory = {
           <td class="text-center text-success fw-bold">${entry.incomingQty || '-'}</td>
           <td class="text-center text-danger fw-bold">${entry.outgoingQty || '-'}</td>
           <td class="text-center fw-bold">${balanceCell(entry)}</td>
-          <td class="fw-bold text-end">${MApp.Util.formatCurrency(entry.value)}</td>
+          <td class="fw-bold text-end">${entry.value === null ? '-' : MApp.Util.formatCurrency(entry.value)}</td>
         </tr>`;
     });
     return lHtml || '<tr><td colspan="9" class="text-center text-muted p-4">No transaction history found.</td></tr>';
@@ -13942,8 +14278,7 @@ MApp.Directory = {
   _populateClientLedger(record, src) {
     const s = PrintTemplates.clientLedgerSections(record.name, src, {
       ...MApp.Print.templateDeps(),
-      formatQty: v => MApp.Util.formatQty(v),
-      piDisplayStatus: o => this._piDisplayStatus(o, src.dispatches)
+      formatQty: v => MApp.Util.formatQty(v)
     });
     this._printText('print-client-name', MApp.Util.formatNameCase(record.name));
     this._printText('print-client-gstin', record.gstin || '-');
@@ -13953,31 +14288,6 @@ MApp.Directory = {
     this._printHtml('print-client-orders-body', s.ordersHtml);
     this._printHtml('print-client-pending-body', s.pendingHtml);
     this._printHtml('print-client-dispatch-body', s.dispatchHtml);
-  },
-
-  // Desktop's client.js#calculatePIDisplayStatus -- the badge each order
-  // carries on the ledger. `dispatches` is every dispatch, not just this
-  // client's: an order's progress is counted against its own number.
-  _piDisplayStatus(order, dispatches) {
-    if (order.status === 'Cancelled') return { label: 'Cancelled', badgeClass: 'bg-danger' };
-    if (order.status === 'Estimate') return { label: 'Estimate', badgeClass: 'bg-secondary' };
-
-    const lines = order.lines || [];
-    const totalOrdered = lines.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
-    const totalDispatched = (dispatches || [])
-      .filter(d => d.orderNumber === order.orderNumber)
-      .reduce((sum, d) => sum + (Number(d.qty) || 0), 0);
-
-    if (totalOrdered > 0 && totalDispatched >= totalOrdered - 0.0001) {
-      return { label: 'Dispatched', badgeClass: 'bg-success' };
-    }
-    if (totalDispatched > 0) {
-      return { label: 'Partially Dispatched', badgeClass: 'bg-info' };
-    }
-    if (lines.some(l => l.productionPushed)) {
-      return { label: 'In Production', badgeClass: 'bg-primary' };
-    }
-    return { label: 'Order Confirmed', badgeClass: 'bg-warning text-dark' };
   },
 
   // The MApp.Form spec for whichever directory type is showing. `type`
@@ -14036,7 +14346,10 @@ MApp.Directory = {
 
     const formData = { [cfg.nameFormKey]: values.name };
     cfg.fields.forEach(f => { formData[f.key] = values[f.key] || ''; });
-    if (this.editingRecord) formData[cfg.identityKey] = this.editingRecord.name;
+    if (this.editingRecord) {
+      formData[cfg.identityKey] = this.editingRecord.name;
+      formData.expectedVersion = this.editingRecord.version;
+    }
 
     const saveBtn = document.getElementById('entity-form-save-btn');
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
@@ -14045,10 +14358,10 @@ MApp.Directory = {
     if (res.success) {
       this.closeForm();
       this.open(this.type);
-    } else if (saveBtn) {
-      saveBtn.disabled = false;
-      saveBtn.textContent = 'Save';
+      return;
     }
+    if (MApp.Util.recordChanged(res)) this.open(this.type);
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
   },
 
   async deleteEntity() {
@@ -14529,6 +14842,21 @@ MApp.Admin = {
     return '';
   },
 
+  // An Admin's or a Super Admin's account, looked at by an ordinary Admin:
+  // only a Super Admin can change its role, deactivate it or let it back in,
+  // and users_service.py refuses anyone else. The one exception is the
+  // server's too: with no Super Admin left active, an Admin can bring one
+  // back.
+  isAboveViewer(user) {
+    return (user.role === 'admin' || user.role === 'super_admin')
+      && (window.MOBILE_CURRENT_USER || {}).role !== 'super_admin';
+  },
+
+  canChangeAccess(user) {
+    if (!this.isAboveViewer(user)) return true;
+    return !user.active && !this.users.some(u => u.role === 'super_admin' && u.active);
+  },
+
   render() {
     const listEl = document.getElementById('admin-users-list');
     if (!listEl) return;
@@ -14551,9 +14879,10 @@ MApp.Admin = {
     MApp.SearchBox.setCount('admin-users-search', page.shown, page.total, page.meta);
     listEl.innerHTML = page.rows.map((u, i) => {
       const isSelf = u.email.toLowerCase() === myEmail;
-      const actions = isSelf ? '<div class="mb-mt-2 mb-text-sm mb-text-steel">This is you</div>' : `
+      const note = isSelf ? 'This is you' : !this.canChangeAccess(u) ? 'Super Admin only' : '';
+      const actions = note ? `<div class="mb-mt-2 mb-text-sm mb-text-steel">${note}</div>` : `
         <div class="mb-mt-2" style="display:flex; gap:var(--mb-sp-4); flex-wrap:wrap;">
-          <button type="button" class="mb-btn-text" style="padding:0;min-height:auto;" data-admin-action="role" data-admin-index="${i}">Change Role</button>
+          ${this.isAboveViewer(u) ? '' : `<button type="button" class="mb-btn-text" style="padding:0;min-height:auto;" data-admin-action="role" data-admin-index="${i}">Change Role</button>`}
           <button type="button" class="mb-btn-text" style="padding:0;min-height:auto;${u.active ? 'color:var(--mb-enamel-red-ink);' : ''}" data-admin-action="${u.active ? 'deactivate' : 'reactivate'}" data-admin-index="${i}">${u.active ? 'Deactivate' : 'Reactivate'}</button>
         </div>`;
       return `
@@ -14981,13 +15310,19 @@ MApp.Process = {
         // A newer openForm() call superseded this one while we were
         // awaiting -- don't let this stale response repaint the form.
         if (mySeq !== this._formSeq) return;
-        const allComponents = (compRes && compRes.success) ? (compRes.data || []) : [];
+        // Not opened without them: Save would store the process as having
+        // no components and no Linked Processes.
+        for (const res of [compRes, linksRes]) {
+          if (!res || !res.success) throw new Error((res && res.message) || 'please try again.');
+        }
+        this.editingRecipeVersion = compRes.version;
+        const allComponents = compRes.data || [];
         const editable = allComponents.filter(c => this._isEditableRow(c));
         this.preservedComponents = allComponents.filter(c => !this._isEditableRow(c));
         this.lines = editable.length > 0
           ? editable.map(c => ({ ...c }))
           : [{ itemName: '', size: '', unit: '', qtyPerUnit: '', remarks: '' }];
-        this.preservedColorLinks = (linksRes && linksRes.success) ? (linksRes.data || []) : [];
+        this.preservedColorLinks = linksRes.data || [];
       }
 
       document.getElementById('process-form-body').innerHTML = this._formHtml(process);
@@ -15156,6 +15491,8 @@ MApp.Process = {
     const isEdit = !!this.editingProcess;
     if (isEdit) {
       formData.processId = this.editingProcess.processId;
+      formData.expectedVersion = this.editingProcess.version;
+      formData.expectedRecipeVersion = this.editingRecipeVersion;
       // Resent as saved: the Color Axes these name come only from the pool
       // rows and colour sub-groups this screen preserves untouched, so the
       // desktop's choices still hold. Left out, saveProcess read them as
@@ -15196,6 +15533,7 @@ MApp.Process = {
       this.open();
       return;
     }
+    if (MApp.Util.recordChanged(res)) this.open();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Process'; }
   },
 
@@ -15654,20 +15992,23 @@ document.getElementById('bom-form-body').innerHTML = this._formHtml(product);
       })))
     };
     const isEdit = !!this.editingProduct;
-    if (isEdit) formData.productId = this.editingProduct.productId;
+    if (isEdit) {
+      formData.productId = this.editingProduct.productId;
+      formData.expectedVersion = this.editingProduct.version;
+    }
 
     const saveBtn = document.getElementById('bom-form-save-btn');
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
 
     try {
-      const res = await Api.mutateWithId('saveBOM', Api.newMutationId(), formData, this.token);
+      const res = await MApp.Api.save('saveBOM', formData, this.token);
       if (!res || !res.success) {
         if (this._isAccessError(res)) { this.closeForm(); this._resetToken(); return; }
-        MApp.Toast.error((res && res.message) || 'Could not save this recipe.');
+        if (MApp.Util.saveRefused(res, 'Could not save this recipe.')) this._loadList();
         if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Recipe'; }
         return;
       }
-      MApp.Toast.success(isEdit ? 'Recipe updated.' : 'Recipe saved.');
+      MApp.Toast.success(MApp.Util.savedText(res, isEdit ? 'Recipe updated.' : 'Recipe saved.'));
       this.closeForm();
       this._loadList();
     } catch (err) {
@@ -15681,7 +16022,7 @@ document.getElementById('bom-form-body').innerHTML = this._formHtml(product);
     if (!MApp.Util.confirmDelete(this.editingProduct.productName)) return;
 
     try {
-      const res = await Api.mutateWithId('deleteBOM', Api.newMutationId(), this.editingProduct.productId, this.token);
+      const res = await MApp.Api.save('deleteBOM', this.editingProduct.productId, this.token);
       if (!res || !res.success) {
         if (this._isAccessError(res)) { this.closeForm(); this._resetToken(); return; }
         MApp.Toast.error((res && res.message) || 'Could not delete this recipe.');
@@ -15728,8 +16069,17 @@ MApp.SyncIssues = {
   },
 
   async load() {
-    this.entries = await OfflineCache.outbox.listAll();
+    this.entries = (await OfflineCache.outbox.listAll()).filter(e => e.status !== 'saved');
+    this.others = await this._othersText();
     this.render();
+  },
+
+  // Somebody else's entries are not for this one to see, send or discard. That
+  // they are here has to be said, though: their owner may not know.
+  async _othersText() {
+    const others = await OfflineCache.outbox.listOthers();
+    return others.map(([name, count]) => `${count} ${count === 1 ? 'entry' : 'entries'} by ${name} `
+      + `${count === 1 ? 'is' : 'are'} on this phone, and will be sent when ${name} signs in on it.`).join(' ');
   },
 
   render() {
@@ -15737,11 +16087,12 @@ MApp.SyncIssues = {
     if (!listEl) return;
 
     if (this.entries.length === 0) {
-      MApp.Util.renderEmpty(listEl, { title: 'All synced', body: 'Nothing is waiting to sync.' });
+      MApp.Util.renderEmpty(listEl, { title: 'All synced', body: this.others || 'Nothing is waiting to sync.' });
       return;
     }
 
-    listEl.innerHTML = this.entries.map(entry => {
+    const others = this.others ? `<div class="mb-card-sub">${MApp.Util.escapeHtml(this.others)}</div>` : '';
+    listEl.innerHTML = others + this.entries.map(entry => {
       const label = this.METHOD_LABELS[entry.method] || entry.method;
       const isFailed = entry.status === 'failed';
       return `
@@ -15770,11 +16121,10 @@ MApp.SyncIssues = {
   },
 
   async retry(id) {
-    // A fresh mutation_id, not the original one -- see offline-cache.js's
-    // outboxRetry() comment: the entry already got a definitive server
-    // response once (that's why it's `failed`, not still `pending`), and
-    // the server caches that response under its mutation_id forever, so
-    // reusing it here would just replay the same stale rejection.
+    // A fresh mutation_id for one the server refused -- see
+    // offline-cache.js's outboxRetry() comment: the server keeps that
+    // answer under the old id, so reusing it would just replay the same
+    // stale rejection. One that got no answer keeps its own.
     await OfflineCache.outbox.retry(id, Api.newMutationId());
     await this.load();
     MApp.Outbox.updateBadge();
@@ -15799,7 +16149,8 @@ MApp.SyncIssues = {
     const el = document.getElementById('sync-issues-summary');
     if (!el) return;
     const count = await OfflineCache.outbox.countPendingAndFailed();
-    el.textContent = count > 0 ? `${count} item(s) need attention` : 'All synced';
+    const mine = count > 0 ? `${count} item(s) need attention.` : '';
+    el.textContent = `${mine} ${await this._othersText()}`.trim() || 'All synced';
   }
 };
 
@@ -17161,13 +17512,15 @@ MApp.DispatchPlan = {
       sortOrder,
       rate: MApp.Util.toNumber(document.getElementById('plan-line-rate')?.value),
       remarks: document.getElementById('plan-line-remarks')?.value || '',
-      transport: document.getElementById('plan-line-transport')?.value || ''
+      transport: document.getElementById('plan-line-transport')?.value || '',
+      expectedVersion: this.editing?.version || ''
     };
 
     const btn = document.getElementById('dispatch-plan-save-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     const res = await MApp.Util.mutateSimple('saveDispatchPlanLine', [payload], null);
     if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+    if (MApp.Util.recordChanged(res)) this.load({ keep: true });
     if (!res.success) return;
 
     MApp.Toast.success(res.message || 'Plan updated.');
@@ -17413,8 +17766,8 @@ MApp.ClientOrders = {
       MApp.Api.call('getClientsData').catch(() => null),
       MApp.Api.call('getBOMProductionData').catch(() => null)
     ]);
-        if (stale()) return;
-this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
+    if (stale()) return;
+    this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
     this.products = productsRes && productsRes.success ? (productsRes.data || []) : [];
   },
 
@@ -17529,8 +17882,13 @@ this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
     const client = this.selection.clientName;
     if (!client) { MApp.Toast.error('Choose a client.'); return; }
 
+    const problem = MApp.Util.linesProblem(this.lines, l => l.productName || l.productId);
+    if (problem) {
+      MApp.Toast.error(problem);
+      return;
+    }
     const lines = this.lines
-      .filter(l => l.productId && MApp.Util.toNumber(l.qty) > 0)
+      .filter(l => l.productId)
       .map(l => ({
         productId: l.productId,
         productName: l.productName,
@@ -17543,13 +17901,9 @@ this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
         // would be ignored, and sending one would read as if it mattered.
       }));
 
-    if (lines.length === 0) {
-      MApp.Toast.error('Add at least one product line with a quantity.');
-      return;
-    }
-
     const payload = {
       orderNumber: this.editing ? this.editing.orderNumber : '',
+      expectedVersion: this.editing ? this.editing.version : undefined,
       clientName: client,
       status: this.selection.status,
       orderDate: document.getElementById('client-order-date')?.value || '',
@@ -17561,6 +17915,7 @@ this.clients = clientsRes && clientsRes.success ? (clientsRes.data || []) : [];
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     const res = await MApp.Util.mutateSimple('saveClientOrder', [payload], null);
     if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+    if (MApp.Util.recordChanged(res)) this.open();
     if (!res.success) return;
 
     // The server's message is the only place that says how many lines
@@ -20262,9 +20617,8 @@ MApp.ProductionSheet = {
     // possibility. Sent exactly as desktop sends them.
     let res;
     try {
-      res = await Api.mutateWithId(
-        'saveProductionSheet', Api.newMutationId(),
-        lot.rowIdx, lot.productId, lot.qty, JSON.stringify(components), remarks
+      res = await MApp.Api.save(
+        'saveProductionSheet', lot.rowIdx, lot.productId, lot.qty, JSON.stringify(components), remarks
       );
     } catch (err) {
       MApp.Toast.error(err.message || 'Could not reach the server. Please try again.');
@@ -20514,17 +20868,33 @@ MApp.ItemProcesses = {
     });
   },
 
+  _isChanged(p) {
+    if (!!p.inRecipe !== !!p._inRecipe) return true;
+    return !!p._inRecipe && MApp.Util.toNumber(p._qty) !== MApp.Util.toNumber(p.qtyPerUnit);
+  },
+
   async save() {
     this._readQtys();
-    const mappings = this.rows.map(p => ({
-      processId: p.processId,
-      inRecipe: !!p._inRecipe,
-      qtyPerUnit: p._inRecipe ? MApp.Util.toNumber(p._qty) : 0
-    }));
-
     const bad = this.rows.find(p => p._inRecipe && MApp.Util.toNumber(p._qty) <= 0);
     if (bad) {
       MApp.Toast.error(`Enter a quantity greater than zero for ${bad.processName}.`);
+      return;
+    }
+
+    // Only the processes changed here, so the others keep what somebody else
+    // may have made of them since. The unit and the remarks go back as they
+    // came: the form shows the one and not the other, and the quantity
+    // means nothing without its unit.
+    const mappings = this.rows.filter(p => this._isChanged(p)).map(p => ({
+      processId: p.processId,
+      inRecipe: !!p._inRecipe,
+      qtyPerUnit: p._inRecipe ? MApp.Util.toNumber(p._qty) : 0,
+      unit: p.unit || '',
+      remarks: p.remarks || ''
+    }));
+    if (!mappings.length) {
+      MApp.Toast.show('No changes to save.');
+      this.close();
       return;
     }
 
@@ -21265,8 +21635,10 @@ MApp.Pool = {
       MApp.Toast.error('A reason is required — the server records it against this correction.');
       return;
     }
-    if (newQty === row.availableQty) {
-      MApp.Toast.error('That is the value it already has.');
+    // The same figure is a count too: it confirms the shelf, and the pool
+    // starts from it. Not below zero, where there is nothing to confirm.
+    if (newQty === row.availableQty && newQty < 0) {
+      MApp.Toast.error('The pool shows this shortfall already. Enter what is on the shelf.');
       return;
     }
 
@@ -21285,8 +21657,10 @@ MApp.Pool = {
     const delta = newQty - row.availableQty;
     const label = row.outputItemName + (row.color ? ' · ' + row.color : '');
     if (!window.confirm(
-      `Correct ${label} from ${MApp.Util.formatQty(row.availableQty)} to ${MApp.Util.formatQty(newQty)}`
-      + ` (${delta > 0 ? '+' : ''}${MApp.Util.formatQty(delta)})?`
+      (delta === 0
+        ? `Record a count of ${MApp.Util.formatQty(newQty)} for ${label}? It agrees with the pool, which starts from this count.`
+        : `Correct ${label} from ${MApp.Util.formatQty(row.availableQty)} to ${MApp.Util.formatQty(newQty)}`
+          + ` (${delta > 0 ? '+' : ''}${MApp.Util.formatQty(delta)})?`)
       + ' This is logged against your name in the adjustment history.')) return;
 
     const btn = document.getElementById('pool-adjust-save-btn');
@@ -21294,8 +21668,8 @@ MApp.Pool = {
 
     let res;
     try {
-      res = await Api.mutateWithId(
-        'adjustWarehousePoolManually', Api.newMutationId(),
+      res = await MApp.Api.save(
+        'adjustWarehousePoolManually',
         row.outputItemName, row.processId, row.productTag || '', row.color || '',
         newQty, reason
       );
@@ -21558,8 +21932,8 @@ MApp.PoolOpenings = {
       MApp.Api.call('getProcessData').catch(() => null),
       MApp.Api.call('getBOMProductionData').catch(() => null)
     ]);
-        if (stale()) return;
-this.processes = procRes && procRes.success ? (procRes.data || []).filter(p => p.active) : [];
+    if (stale()) return;
+    this.processes = procRes && procRes.success ? (procRes.data || []).filter(p => p.active) : [];
     this.products = bomRes && bomRes.success ? (bomRes.data || []) : [];
   },
 
@@ -22176,7 +22550,7 @@ MApp.ContractorDetail = {
               <div class="mb-card-title">${MApp.Util.escapeHtml(r.processType)}</div>
               <div class="mb-card-sub">${MApp.Util.escapeHtml(r.size || 'All sizes')}${r.remarks ? ' · ' + MApp.Util.escapeHtml(r.remarks) : ''}</div>
             </div>
-            <div class="mb-card-number">${money(r.ratePerUnit)}</div>
+            <div class="mb-card-number">${MApp.Util.formatRate(r.ratePerUnit)}</div>
           </div>
           <div class="mb-mt-2"><button type="button" class="mb-btn-text" style="padding:0;min-height:auto;color:var(--mb-enamel-red-ink);" data-del-rate="${MApp.Util.escapeHtml(r.processType)}" data-size="${MApp.Util.escapeHtml(r.size || '')}">Delete rate</button></div>
         </div>`).join(''));
@@ -22190,7 +22564,7 @@ MApp.ContractorDetail = {
               <div class="mb-card-title">${MApp.Util.escapeHtml(c.serviceType)}</div>
               ${c.remarks ? `<div class="mb-card-sub">${MApp.Util.escapeHtml(c.remarks)}</div>` : ''}
             </div>
-            <div class="mb-card-number">${money(c.chargeAmount)}</div>
+            <div class="mb-card-number">${MApp.Util.formatRate(c.chargeAmount)}</div>
           </div>
           <div class="mb-mt-2"><button type="button" class="mb-btn-text" style="padding:0;min-height:auto;color:var(--mb-enamel-red-ink);" data-del-charge="${MApp.Util.escapeHtml(c.serviceType)}">Delete charge</button></div>
         </div>`).join(''));
@@ -22411,10 +22785,13 @@ MApp.Account = {
     const btn = document.getElementById('account-password-save-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Changing…'; }
     const res = await MApp.Util.mutateSimple(
-      'changeMyPassword', [values.current, values.next, values.confirm], 'Password changed.'
+      'changeMyPassword', [values.current, values.next, values.confirm]
     );
     if (btn) { btn.disabled = false; btn.textContent = 'Change Password'; }
     if (!res.success) return;
+    // The server's own words: they say whether the person's other devices
+    // have to sign in again.
+    MApp.Toast.success(res.message || 'Password changed.');
 
     // Never leave a typed password sitting in the DOM after it has been
     // accepted -- the sheet stays open for the profile form above it.
@@ -23215,15 +23592,15 @@ MApp.Handoff = {
       where: 'Items Master → Sync Review',
       tab: 'itemMaster',
       why: 'Irreversible, and it rewrites history on every document the item appears in.',
-      methods: ['mergeItemEdit', 'mergeSelectedItems']
+      methods: ['mergeItemEdit', 'mergeSelectedItems', 'getDuplicateItems', 'runScheduledItemCleanup']
     },
     {
       title: 'Orphaned items cleanup',
-      body: 'Items nothing references any more: keep them deliberately, or let the scheduled cleanup remove them.',
+      body: 'Items with no row on the Stock page: keep them, which adds the row, or discard them.',
       where: 'Items Master → Sync Review',
       tab: 'itemMaster',
       why: 'A bulk decision over rows that need comparing side by side.',
-      methods: ['keepOrphanItem', 'keepOrphanItemsBulk', 'runScheduledItemCleanup']
+      methods: ['keepOrphanItem', 'keepOrphanItemsBulk']
     },
     {
       title: 'Import items from Stock',
@@ -23422,6 +23799,9 @@ MApp.More = {
 // BOOT
 // ================================================================
 document.addEventListener('DOMContentLoaded', () => {
+  // Before anything reads what the phone keeps: it may be somebody else's.
+  if (window.MOBILE_CURRENT_USER?.id) OfflineCache.signedIn(window.MOBILE_CURRENT_USER);
+
   // Idempotent with the inline snippet in mobile.html's <head>, which is
   // what actually prevents the flash. This one also fixes up the
   // theme-color meta, which needs a <head> that exists.

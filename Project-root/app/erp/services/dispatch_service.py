@@ -74,8 +74,11 @@ import psycopg2.extras
 
 import database
 from . import contractors_service
+from . import edit_guard
+from . import entry_time
 from . import locks
 from . import process_service
+from . import units_service
 from . import warehouse_service
 from .current_user import get_current_user_id
 from .. import config_maps
@@ -196,7 +199,7 @@ def _compute_ready_to_dispatch_map(cur) -> dict:
 
     cur.execute(
         "SELECT output_item_name, process_id, product_tag, color, produced_qty, consumed_qty, "
-        "wasted_qty FROM erp.warehouse_pool WHERE counts_toward_total"
+        "wasted_qty, returned_qty FROM erp.warehouse_pool WHERE counts_toward_total"
     )
     pool_rows = cur.fetchall()
     if not pool_rows:
@@ -271,6 +274,7 @@ def _compute_ready_to_dispatch_map(cur) -> dict:
                 "producedQty": 0.0,
                 "dispatchedQty": 0.0,
                 "wastedQty": 0.0,
+                "returnedQty": 0.0,
                 # One Product Tag can accumulate credits from several
                 # Completed lots logged with different Colors to Produce
                 # combinations. The aggregate above is color-blind by design,
@@ -280,25 +284,39 @@ def _compute_ready_to_dispatch_map(cur) -> dict:
             },
         )
         produced = float(r["produced_qty"] or 0)
-        # A finished-goods bucket's consumption is its dispatches -- plus,
-        # since migration 048, anything written off as wastage. That part is
-        # carried on its own so it is not reported as shipped; Ready is still
-        # produced - consumed, exactly as before.
+        # A finished-goods bucket's consumption is its dispatches -- plus
+        # anything written off as wastage (migration 048) or sent back to a
+        # vendor (062). Those are carried on their own so they are not
+        # reported as shipped; Ready is still produced - consumed (_ready_of).
         wasted = float(r["wasted_qty"] or 0)
-        dispatched = float(r["consumed_qty"] or 0) - wasted
-        entry["producedQty"] += produced
-        entry["dispatchedQty"] += dispatched
-        entry["wastedQty"] += wasted
-
-        color_label = str(r["color"] or "").strip()
+        returned = float(r["returned_qty"] or 0)
         color_entry = entry["colors"].setdefault(
-            color_label, {"producedQty": 0.0, "dispatchedQty": 0.0, "wastedQty": 0.0}
+            str(r["color"] or "").strip(),
+            {
+                "producedQty": 0.0,
+                "dispatchedQty": 0.0,
+                "wastedQty": 0.0,
+                "returnedQty": 0.0,
+            },
         )
-        color_entry["producedQty"] += produced
-        color_entry["dispatchedQty"] += dispatched
-        color_entry["wastedQty"] += wasted
+        for totals in (entry, color_entry):
+            totals["producedQty"] += produced
+            totals["dispatchedQty"] += float(r["consumed_qty"] or 0) - wasted - returned
+            totals["wastedQty"] += wasted
+            totals["returnedQty"] += returned
 
     return result
+
+
+def _ready_of(entry: dict) -> float:
+    """What is left to dispatch of a Ready to Dispatch row, or of one of its
+    colours."""
+    return (
+        entry["producedQty"]
+        - entry["dispatchedQty"]
+        - entry["wastedQty"]
+        - entry["returnedQty"]
+    )
 
 
 def _ready_available_qty_for(ready_map: dict, product_id: str) -> float:
@@ -331,8 +349,23 @@ def _ready_available_qty_for(ready_map: dict, product_id: str) -> float:
     for k, entry in ready_map.items():
         base = k.split("||", 1)[0]
         if base in wanted:
-            total += entry["producedQty"] - entry["dispatchedQty"] - entry["wastedQty"]
+            total += _ready_of(entry)
     return total
+
+
+def _not_enough_ready(
+    product_name: str, ready_qty: float, held_qty: float, asked_qty: float
+) -> str:
+    fmt = units_service.format_qty
+    if held_qty > 0:
+        return (
+            f'Only {fmt(ready_qty)} more unit(s) of "{product_name}" are Ready to Dispatch: '
+            f"this bill already has {fmt(held_qty)}, and now asks for {fmt(asked_qty)}."
+        )
+    return (
+        f'Only {fmt(ready_qty)} unit(s) of "{product_name}" are Ready to Dispatch '
+        f"(requested {fmt(asked_qty)} across this bill)."
+    )
 
 
 def _open_planned_qty_map(cur) -> dict:
@@ -400,6 +433,38 @@ def _get_client_order_line_qty(cur, order_number: str, product_id: str):
     return sum(float(row["qty"] or 0) for row in rows)
 
 
+def _order_and_client(cur, order_number: str, client_name: str, saved: tuple) -> tuple:
+    """The PI / Estimate a dispatch names, as it is spelled there, and the
+    client: the order's own when none was given.
+
+    Goods sent on another client's order leave that client short: their own
+    dispatch is then refused as more than is left on it. So a number that
+    isn't there, a cancelled order and another client's are refused. A bill
+    that already holds what is sent (`saved`: its order and client) is left as
+    it is -- adding its GR number is not the time to sort that out.
+    """
+    cur.execute(
+        "SELECT order_number, client_name, status FROM erp.client_orders_headers "
+        "WHERE lower(order_number) = lower(%s) AND deleted_at IS NULL",
+        (order_number,),
+    )
+    order = cur.fetchone()
+    if [order_number.lower(), client_name.lower()] == [v.lower() for v in saved]:
+        return (order["order_number"] if order else order_number), client_name
+    instead = "Choose another from the list, or save this as a direct supply."
+    if order is None:
+        raise ValueError(f'There is no PI / Estimate "{order_number}". {instead}')
+    order_number = order["order_number"]
+    if order["status"] == "Cancelled":
+        raise ValueError(f'PI / Estimate "{order_number}" is cancelled. {instead}')
+    order_client = str(order["client_name"] or "").strip()
+    if client_name and client_name.lower() != order_client.lower():
+        raise ValueError(
+            f'PI / Estimate "{order_number}" is for {order_client}, not for {client_name}. {instead}'
+        )
+    return order_number, client_name or order_client
+
+
 def _get_dispatched_qty_for_order(
     cur, order_number: str, product_id: str, exclude_header_id=None
 ) -> float:
@@ -450,6 +515,9 @@ def _normalize_lines(raw_lines) -> list:
     missing a product or with qty <= 0 is silently dropped (matches the
     reference's own line-cleaning in saveDispatch), not errored -- only a
     save with ZERO valid lines left after cleaning is rejected.
+
+    A product sent without its name is a real line: see
+    _keep_what_was_not_sent.
     """
     if isinstance(raw_lines, str):
         try:
@@ -467,19 +535,21 @@ def _normalize_lines(raw_lines) -> list:
         line = line or {}
         product_id = str(line.get("productId") or "").strip()
         product_name = str(line.get("productName") or "").strip()
-        if not product_id or not product_name:
+        if not product_id:
             continue
         qty = _validate_number(line.get("qty"), 0.001, 10000000)
         if qty <= 0:
             continue
-        rate = _validate_number(line.get("rate"), 0, 10000000)
         normalized.append(
             {
                 "productId": product_id,
                 "productName": product_name,
                 "qty": qty,
-                "rate": rate,
-                "amount": qty * rate,
+                # None when none was sent: the phone's form has no rate box.
+                # See _keep_what_was_not_sent.
+                "rate": _validate_number(line["rate"], 0, 10000000)
+                if "rate" in line
+                else None,
             }
         )
 
@@ -488,6 +558,46 @@ def _normalize_lines(raw_lines) -> list:
             "Please specify at least one valid item with a Product and Quantity greater than zero."
         )
     return normalized
+
+
+def _keep_what_was_not_sent(cur, lines: list, saved_rows: list) -> None:
+    """Gives each line sent without a rate, or without its product's name, the
+    one it was saved with.
+
+    The phone's form has no rate box, and a rate that wasn't sent used to be
+    read as 0: a GR number corrected on the phone turned 12 x 4,321.75 into
+    12 x 0. A product that isn't on the saved bill has no rate to keep, so 0,
+    as on a new bill.
+
+    The desktop form takes the name from the Ready to Dispatch list, which
+    leaves out a product whose stage is no longer a last one. A line without
+    a name used to be dropped: a remark corrected on a dispatch of two
+    products saved it with one, and said it was updated.
+    """
+
+    def product(row) -> str:
+        return str(row.get("productId") or row.get("product_id") or "").strip().lower()
+
+    was = edit_guard.saved_lines_of(
+        lines,
+        saved_rows,
+        same_item=lambda line, row: product(line) == product(row),
+        unchanged=lambda line, row: abs(line["qty"] - float(row["qty"])) < 0.0001,
+    )
+    any_row = {product(row): row for row in saved_rows}
+    names = (
+        {}
+        if all(line["productName"] for line in lines)
+        else _get_bom_product_name_map(cur)
+    )
+    for line, row in zip(lines, was):
+        row = row or any_row.get(product(line)) or {}
+        if line["rate"] is None:
+            line["rate"] = float(row.get("rate") or 0)
+        if not line["productName"]:
+            line["productName"] = (
+                row.get("product_name") or names.get(product(line)) or line["productId"]
+            )
 
 
 @rpc_method("getReadyToDispatchData")
@@ -513,10 +623,11 @@ def get_ready_to_dispatch_data():
             "differentiator": r["differentiator"],
             "producedQty": r["producedQty"],
             "dispatchedQty": r["dispatchedQty"],
-            # Finished goods written off as wastage (migration 048) -- gone,
-            # but not dispatched.
+            # Finished goods written off as wastage (migration 048) or sent
+            # back to a vendor (062) -- gone, but not dispatched.
             "wastedQty": r["wastedQty"],
-            "readyQty": r["producedQty"] - r["dispatchedQty"] - r["wastedQty"],
+            "returnedQty": r["returnedQty"],
+            "readyQty": _ready_of(r),
             # Committed to other still-open Dispatch Plan cards. Pooled per
             # productId the same way the plan's own availability GUARD pools
             # it (see _ready_available_qty_for) -- not scoped to this row's
@@ -535,9 +646,8 @@ def get_ready_to_dispatch_data():
                         "producedQty": c["producedQty"],
                         "dispatchedQty": c["dispatchedQty"],
                         "wastedQty": c["wastedQty"],
-                        "readyQty": c["producedQty"]
-                        - c["dispatchedQty"]
-                        - c["wastedQty"],
+                        "returnedQty": c["returnedQty"],
+                        "readyQty": _ready_of(c),
                     }
                     for color, c in r["colors"].items()
                 ),
@@ -550,12 +660,12 @@ def get_ready_to_dispatch_data():
     return build_response(True, records)
 
 
-def _load_dispatch_plan_lines(cur, plan_date=None) -> list:
-    """Flat read of erp.dispatch_plan_lines, optionally filtered to one
-    date. Mirrors _load_dispatch_rows' flatten-then-let-the-frontend-group
-    convention -- static/erp/dispatch-plan.js groups these into per-client
-    cards client-side, the same way dispatch.js's buildDispatchBills groups
-    flat globalDispatch into bills.
+def _load_dispatch_plan_lines(cur, line_id=None) -> list:
+    """Flat read of erp.dispatch_plan_lines, or of one line. Mirrors
+    _load_dispatch_rows' flatten-then-let-the-frontend-group convention --
+    static/erp/dispatch-plan.js groups these into per-client cards
+    client-side, the same way dispatch.js's buildDispatchBills groups flat
+    globalDispatch into bills.
     """
     table = config_maps.TABLE_NAMES.get("DISPATCH_PLAN_LINES")
     query = (
@@ -563,11 +673,16 @@ def _load_dispatch_plan_lines(cur, plan_date=None) -> list:
         f"sort_order, fulfilled_dispatch_number, rate, remarks, transport FROM {table}"
     )
     params: list = []
-    if plan_date is not None:
-        query += " WHERE plan_date = %s"
-        params.append(plan_date)
+    if line_id is not None:
+        query += " WHERE id = %s"
+        params.append(line_id)
     query += " ORDER BY plan_date, lower(client_name), sort_order, id"
     cur.execute(query, params)
+    rows = cur.fetchall()
+    # Without what a save works out itself, and refuses by itself.
+    versions = edit_guard.versions(
+        rows, "id", without=("product_name", "fulfilled_dispatch_number")
+    )
     return [
         {
             "lineId": row["id"],
@@ -586,9 +701,23 @@ def _load_dispatch_plan_lines(cur, plan_date=None) -> list:
             "rate": float(row["rate"] or 0),
             "remarks": row["remarks"] or "",
             "transport": row["transport"] or "",
+            "version": versions[row["id"]],
         }
-        for row in cur.fetchall()
+        for row in rows
     ]
+
+
+def _open_plan_line(cur, line_id: int) -> dict:
+    line = next(iter(_load_dispatch_plan_lines(cur, line_id)), None)
+    if line is None:
+        raise ValueError(
+            "This plan line no longer exists -- it may have already been removed."
+        )
+    if line["fulfilled"]:
+        raise ValueError(
+            "This line has already been dispatched and can no longer be edited."
+        )
+    return line
 
 
 @rpc_method("getDispatchPlans")
@@ -608,12 +737,31 @@ def save_dispatch_plan_line(conn, cur, form_data):
     a whole-plan resubmit (see migration 027's own comment for why plan
     lines have independent CRUD instead of the delete-and-reinsert
     convention every other header+lines module here uses).
+
+    A line already on the plan keeps every field the save does not send. The
+    board sends the one box that was changed: it used to send the whole line
+    as it had last read it, and with two boxes changed one after the other
+    the second save put the first one back.
     """
     form_data = form_data or {}
     table = config_maps.TABLE_NAMES.get("DISPATCH_PLAN_LINES")
 
     raw_line_id = form_data.get("lineId")
     line_id = int(raw_line_id) if raw_line_id not in (None, "") else None
+    saved = None
+    if line_id is not None:
+        # The products' locks (DATA-002, below) before the row's, as
+        # save_dispatch takes them: hence read twice, once for the product.
+        saved = _open_plan_line(cur, line_id)
+        products = [saved["productId"], form_data.get("productId") or ""]
+        locks.lock_keys(cur, locks.DISPATCH, products)
+        cur.execute(f"SELECT 1 FROM {table} WHERE id = %s FOR UPDATE", (line_id,))
+        saved = _open_plan_line(cur, line_id)
+        edit_guard.refuse_if_changed(
+            cur, table, line_id, form_data, lambda: [saved], "This plan line"
+        )
+        form_data = {**saved, **form_data}
+
     plan_date = date_utils.to_safe_date(form_data.get("planDate"))
     if not plan_date:
         raise ValueError("A Plan Date is required.")
@@ -644,35 +792,21 @@ def save_dispatch_plan_line(conn, cur, form_data):
     # contend with each other, not just within their own kind.
     locks.lock_keys(cur, locks.DISPATCH, [product_id])
 
-    # Credit back this line's own currently-saved qty (only when the
-    # product wasn't also changed by this same save) -- same convention as
-    # save_dispatch's original_qty_by_product, so re-saving/re-qty-ing a
-    # line never rejects against its own prior contribution to the pool.
-    credit_back_qty = 0.0
-    if line_id is not None:
-        cur.execute(
-            f"SELECT product_id, qty, fulfilled_dispatch_number FROM {table} WHERE id = %s",
-            (line_id,),
-        )
-        existing = cur.fetchone()
-        if existing is None:
-            raise ValueError(
-                "This plan line no longer exists -- it may have already been removed."
-            )
-        if existing["fulfilled_dispatch_number"] is not None:
-            raise ValueError(
-                "This line has already been dispatched and can no longer be edited."
-            )
-        if str(existing["product_id"] or "").strip().lower() == product_id.lower():
-            credit_back_qty = float(existing["qty"] or 0)
+    # What this line already holds (when the save leaves its product alone)
+    # stays its own, as in save_dispatch: only what it adds has to be free. A
+    # lot corrected down after the cards were planned leaves less ready than
+    # they claim, and even a remark was refused then.
+    held_qty = 0.0
+    if saved and saved["productId"].strip().lower() == product_id.lower():
+        held_qty = saved["qty"]
 
     ready_map = _compute_ready_to_dispatch_map(cur)
     current_ready_qty = _ready_available_qty_for(ready_map, product_id)
     planned_qty = _open_planned_qty_map(cur).get(product_id.lower(), 0.0)
-    available_qty = current_ready_qty - planned_qty + credit_back_qty
+    available_qty = held_qty + max(current_ready_qty - planned_qty, 0.0)
     if qty > available_qty + 0.0001:
         raise ValueError(
-            f'Only {available_qty} unit(s) of "{product_id}" are available to plan '
+            f'Only {units_service.format_qty(available_qty)} unit(s) of "{product_id}" are available to plan '
             "(Ready to Dispatch minus what other open plan cards already claim)."
         )
 
@@ -785,10 +919,14 @@ def _load_dispatch_rows(cur, only_dispatch_number: str | None = None) -> list:
     query += " ORDER BY h.id, l.id"
 
     cur.execute(query, params)
+    rows = cur.fetchall()
+    # A bill's, on each of its lines. Every save gives the lines new ids.
+    versions = edit_guard.versions(rows, "dispatch_number", without=("line_id",))
 
     records = [
         {
             "lineId": row["line_id"],
+            "version": versions[row["dispatch_number"]],
             "dispatchNumber": row["dispatch_number"] or "",
             "dispatchDate": date_utils.to_display_string(row["dispatch_date"]) or "",
             "dateRaw": date_utils.to_iso_string(row["dispatch_date"]) or "",
@@ -808,7 +946,7 @@ def _load_dispatch_rows(cur, only_dispatch_number: str | None = None) -> list:
             "logisticsRate": float(row["logistics_rate"]),
             "logisticsCost": float(row["logistics_cost"]),
         }
-        for row in cur.fetchall()
+        for row in rows
     ]
     records.sort(
         key=lambda r: (r["dateRaw"] or "", r["dispatchNumber"], r["lineId"]),
@@ -882,27 +1020,41 @@ def save_dispatch(conn, cur, form_data):
     locks.lock_keys(cur, locks.DISPATCH, (line["productId"] for line in lines))
 
     header_id = None
-    # This bill's own currently-saved qty per product -- credited back onto
-    # that product's availability below, so re-saving a bill (unchanged, or
-    # with only some lines changed) never rejects against its own prior
-    # consumption before the pool has a chance to reflect the edit.
+    # This bill's own currently-saved qty per product. Those goods have left
+    # already, so both guards below only look at what an edit adds to it.
     original_qty_by_product: dict = {}
+    saved_order_number = saved_client_name = ""
+    saved_rows: list = []
     if is_edit:
         cur.execute(
-            f"SELECT id, logistics_contractor, logistics_rate FROM {headers_table} "
-            "WHERE lower(dispatch_number) = lower(%s) AND deleted_at IS NULL",
+            f"SELECT id, order_number, client_name, logistics_contractor, logistics_rate FROM {headers_table} "
+            "WHERE lower(dispatch_number) = lower(%s) AND deleted_at IS NULL "
+            "FOR UPDATE",
             (old_dispatch_number,),
         )
         header_row = cur.fetchone()
         if header_row is None:
             raise ValueError(f'Dispatch "{old_dispatch_number}" not found.')
         header_id = header_row["id"]
+        saved_order_number = str(header_row["order_number"] or "").strip()
+        saved_client_name = str(header_row["client_name"] or "").strip()
+        edit_guard.refuse_if_changed(
+            cur,
+            headers_table,
+            header_id,
+            form_data,
+            lambda: _load_dispatch_rows(cur, only_dispatch_number=old_dispatch_number),
+            f"Dispatch {old_dispatch_number}",
+        )
 
+        # Newest line first, the order getDispatchData gives them in.
         cur.execute(
-            f"SELECT product_id, qty FROM {lines_table} WHERE header_id = %s",
+            f"SELECT product_id, product_name, qty, rate FROM {lines_table} "
+            "WHERE header_id = %s ORDER BY id DESC",
             (header_id,),
         )
-        for r in cur.fetchall():
+        saved_rows = cur.fetchall()
+        for r in saved_rows:
             key = str(r["product_id"] or "").strip().lower()
             original_qty_by_product[key] = original_qty_by_product.get(
                 key, 0.0
@@ -912,31 +1064,39 @@ def save_dispatch(conn, cur, form_data):
     else:
         cur.execute("SELECT nextval('erp.dispatch_number_seq') AS n")
         dispatch_number = f"DSP-{cur.fetchone()['n']}"
+    _keep_what_was_not_sent(cur, lines, saved_rows)
+    if order_number:
+        order_number, client_name = _order_and_client(
+            cur, order_number, client_name, (saved_order_number, saved_client_name)
+        )
 
     # Guard #1: Ready-to-Dispatch availability, cumulative across this
     # bill's own lines -- two lines of the same product both draw down the
-    # same pool. Mirrors module_dispatch.js's saveDispatch Validation #1.
+    # same pool. Ready goes below zero when a lot is corrected down after its
+    # goods left. That shortage used to be charged to whichever bill was
+    # opened next: its GR number could not be added, nor its quantity lowered.
     ready_map = _compute_ready_to_dispatch_map(cur)
-    reserved_by_product: dict = {}
+    asked_by_product: dict = {}
     for line in lines:
         key = line["productId"].strip().lower()
-        current_ready_qty = _ready_available_qty_for(ready_map, line["productId"])
-        available_qty = current_ready_qty + original_qty_by_product.get(key, 0.0)
-        reserved_so_far = reserved_by_product.get(key, 0.0)
-        if reserved_so_far + line["qty"] > available_qty + 0.0001:
+        held_qty = original_qty_by_product.get(key, 0.0)
+        ready_qty = max(_ready_available_qty_for(ready_map, line["productId"]), 0.0)
+        asked_qty = asked_by_product.get(key, 0.0) + line["qty"]
+        if asked_qty > held_qty + ready_qty + 0.0001:
             raise ValueError(
-                f'Only {available_qty} unit(s) of "{line["productName"]}" are Ready to Dispatch '
-                f"(requested {reserved_so_far + line['qty']} across this bill)."
+                _not_enough_ready(line["productName"], ready_qty, held_qty, asked_qty)
             )
-        reserved_by_product[key] = reserved_so_far + line["qty"]
+        asked_by_product[key] = asked_qty
 
     # Guard #2: per-order-line remaining qty, only when an order/PI is
     # referenced. A line whose product has no matching order line at all is
     # a soft "Note:" on the response (not blocking); a line that would
     # over-fulfill what actually remains open on the order is a hard block.
-    # Mirrors Validation #2, run per line and reserved cumulatively the same
-    # way as Guard #1.
+    # Run per line and reserved cumulatively the same way as Guard #1, and
+    # like it never against what this bill already sent on this order: an
+    # order can be lowered after its goods left.
     order_line_notes: list = []
+    same_order = order_number.lower() == saved_order_number.lower()
     if order_number:
         order_reserved_by_product: dict = {}
         for line in lines:
@@ -951,12 +1111,19 @@ def save_dispatch(conn, cur, form_data):
             already_dispatched_for_order = _get_dispatched_qty_for_order(
                 cur, order_number, line["productId"], header_id if is_edit else None
             )
-            available_for_order = order_line_qty - already_dispatched_for_order
+            available_for_order = max(
+                order_line_qty - already_dispatched_for_order, 0.0
+            )
+            held_qty = original_qty_by_product.get(key, 0.0) if same_order else 0.0
             reserved_so_far = order_reserved_by_product.get(key, 0.0)
-            if reserved_so_far + line["qty"] > available_for_order + 0.0001:
+            if (
+                reserved_so_far + line["qty"]
+                > max(available_for_order, held_qty) + 0.0001
+            ):
+                fmt = units_service.format_qty
                 raise ValueError(
-                    f'Only {available_for_order} unit(s) of "{line["productName"]}" remain pending on PI/Estimate '
-                    f'"{order_number}" (ordered {order_line_qty}, already dispatched {already_dispatched_for_order} '
+                    f'Only {fmt(available_for_order)} unit(s) of "{line["productName"]}" remain pending on PI/Estimate '
+                    f'"{order_number}" (ordered {fmt(order_line_qty)}, already dispatched {fmt(already_dispatched_for_order)} '
                     "against it). Use a different order reference, or Direct, if this dispatch is really for other stock."
                 )
             order_reserved_by_product[key] = reserved_so_far + line["qty"]
@@ -1015,8 +1182,8 @@ def save_dispatch(conn, cur, form_data):
             INSERT INTO {headers_table}
                 (dispatch_number, dispatch_date, order_number, client_name, transport, remarks,
                  invoice_number, private_mark, gr_number, logistics_contractor, contractor_id,
-                 logistics_rate, updated_by)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                 logistics_rate, updated_by, created_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
             RETURNING id
             """,
             (
@@ -1033,6 +1200,9 @@ def save_dispatch(conn, cur, form_data):
                 resolved_contractor_id,
                 logistics_rate,
                 user_id,
+                # When it left, for one logged offline: the pool may have
+                # been recounted since (warehouse_service._effective_at).
+                entry_time.made_at(cur, form_data.get("enteredAt")),
             ),
         )
         header_id = cur.fetchone()["id"]
@@ -1053,7 +1223,7 @@ def save_dispatch(conn, cur, form_data):
                 line["productName"],
                 line["qty"],
                 line["rate"],
-                line["amount"],
+                line["qty"] * line["rate"],
                 line_logistics_cost,
             ),
         )

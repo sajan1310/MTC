@@ -3,9 +3,9 @@
  * reaches the server later -- sometimes hours later. It has to take effect
  * when the shelf was counted, not when it arrived, or everything entered in
  * between is swallowed by it. So a queued count carries the moment it was
- * made (adjustStockManually's fifth argument, stock_service.
- * _queued_count_moment), and a live save leaves the moment to the server's
- * clock, sending the four arguments it always has.
+ * made (adjustStockManually's fifth argument, entry_time.py), and a live save
+ * leaves the moment to the server's clock, sending the four arguments it
+ * always has. Returns, lots and dispatches: mobile_record_versions.test.js.
  *
  * Run against the real api.js, offline-cache.js and mobile.js, as
  * outbox_chaos.test.js is.
@@ -37,7 +37,14 @@ beforeEach(() => {
   global.indexedDB = require('fake-indexeddb').indexedDB;
   calls = [];
   network = 'up';
+  document.head.innerHTML = '<meta name="csrf-token" content="tok">';
   global.fetch = jest.fn(async (url, opts) => {
+    if (url === '/api/erp/csrf-token' && network === 'up') {
+      return {
+        ok: true, status: 200, headers: { get: () => 'application/json' },
+        json: async () => ({ success: true, data: { csrfToken: 'tok', userId: '1' } })
+      };
+    }
     calls.push({ method: url.split('/').pop(), args: JSON.parse(opts.body).args });
     if (network === 'down') throw new TypeError('Failed to fetch');
     return {

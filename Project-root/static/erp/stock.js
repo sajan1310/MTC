@@ -117,7 +117,7 @@ App.Unit = {
     let html = '';
     rows.forEach(u => {
       const checkedAttr = App.Selection.isSelected(App.State.selectedUnits, u.unitName) ? 'checked' : '';
-      html += `<tr>
+      html += `<tr data-unit-name="${escapeHtml(u.unitName)}">
         <td class="text-center">
           <input type="checkbox" class="form-check-input unit-select-chk" data-key="${escapeHtml(u.unitName)}" ${checkedAttr} onchange="App.Unit.onRowSelectChange()">
         </td>
@@ -126,8 +126,8 @@ App.Unit = {
         <td>${escapeHtml(String(u.factorToBase))}</td>
         <td>${escapeHtml(u.remarks || '')}</td>
         <td>
-          <button type="button" class="btn btn-sm btn-outline-dark" onclick="App.Unit.edit('${escapeHtml(u.unitName)}')"><i class="bi bi-pencil"></i></button>
-          <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Unit.delete('${escapeHtml(u.unitName)}')"><i class="bi bi-trash"></i></button>
+          <button type="button" class="btn btn-sm btn-outline-dark" onclick="App.Unit.edit(this.closest('tr').dataset.unitName)"><i class="bi bi-pencil"></i></button>
+          <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Unit.delete(this.closest('tr').dataset.unitName)"><i class="bi bi-trash"></i></button>
         </td>
       </tr>`;
     });
@@ -289,7 +289,7 @@ App.Color = {
     let html = '';
     rows.forEach((c, i) => {
       const checkedAttr = App.Selection.isSelected(App.State.selectedColors, c.name) ? 'checked' : '';
-      html += `<tr>
+      html += `<tr data-color-name="${escapeHtml(c.name)}">
         <td class="text-center">
           <input type="checkbox" class="form-check-input color-select-chk" data-key="${escapeHtml(c.name)}" ${checkedAttr} onchange="App.Color.onRowSelectChange()">
         </td>
@@ -297,8 +297,8 @@ App.Color = {
         <td><strong>${escapeHtml(c.name)}</strong></td>
         <td>${escapeHtml(c.remarks || '')}</td>
         <td>
-          <button type="button" class="btn btn-sm btn-outline-dark" onclick="App.Color.edit('${escapeHtml(c.name)}')"><i class="bi bi-pencil"></i></button>
-          <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Color.delete('${escapeHtml(c.name)}')"><i class="bi bi-trash"></i></button>
+          <button type="button" class="btn btn-sm btn-outline-dark" onclick="App.Color.edit(this.closest('tr').dataset.colorName)"><i class="bi bi-pencil"></i></button>
+          <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Color.delete(this.closest('tr').dataset.colorName)"><i class="bi bi-trash"></i></button>
         </td>
       </tr>`;
     });
@@ -501,15 +501,15 @@ App.Model = {
     let html = '';
     rows.forEach(m => {
       const checkedAttr = App.Selection.isSelected(App.State.selectedModels, m.name) ? 'checked' : '';
-      html += `<tr>
+      html += `<tr data-model-name="${escapeHtml(m.name)}">
         <td class="text-center">
           <input type="checkbox" class="form-check-input model-select-chk" data-key="${escapeHtml(m.name)}" ${checkedAttr} onchange="App.Model.onRowSelectChange()">
         </td>
         <td><strong>${escapeHtml(m.name)}</strong></td>
         <td>${escapeHtml(m.remarks || '')}</td>
         <td>
-          <button type="button" class="btn btn-sm btn-outline-dark" onclick="App.Model.edit('${escapeHtml(m.name)}')"><i class="bi bi-pencil"></i></button>
-          <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Model.delete('${escapeHtml(m.name)}')"><i class="bi bi-trash"></i></button>
+          <button type="button" class="btn btn-sm btn-outline-dark" onclick="App.Model.edit(this.closest('tr').dataset.modelName)"><i class="bi bi-pencil"></i></button>
+          <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.Model.delete(this.closest('tr').dataset.modelName)"><i class="bi bi-trash"></i></button>
         </td>
       </tr>`;
     });
@@ -656,7 +656,7 @@ App.ProcessType = {
     const current = el.value;
     el.innerHTML = '<option value="">General (none)</option>' +
       App.State.globalProcessTypes.map(t => `<option value="${escapeHtml(t.name)}">${escapeHtml(t.name)}</option>`).join('');
-    el.value = current;
+    App.Utils.setSavedChoice(el, current, current);
     if (window.jQuery?.fn?.select2) {
       const $el = window.jQuery(el);
       if ($el.data('select2')) $el.select2('destroy');
@@ -689,15 +689,15 @@ App.ProcessType = {
     let html = '';
     rows.forEach(t => {
       const checkedAttr = App.Selection.isSelected(App.State.selectedProcessTypes, t.name) ? 'checked' : '';
-      html += `<tr>
+      html += `<tr data-type-name="${escapeHtml(t.name)}">
         <td class="text-center">
           <input type="checkbox" class="form-check-input process-type-select-chk" data-key="${escapeHtml(t.name)}" ${checkedAttr} onchange="App.ProcessType.onRowSelectChange()">
         </td>
         <td><strong>${escapeHtml(t.name)}</strong></td>
         <td>${escapeHtml(t.remarks || '')}</td>
         <td>
-          <button type="button" class="btn btn-sm btn-outline-dark" onclick="App.ProcessType.edit('${escapeHtml(t.name)}')"><i class="bi bi-pencil"></i></button>
-          <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.ProcessType.delete('${escapeHtml(t.name)}')"><i class="bi bi-trash"></i></button>
+          <button type="button" class="btn btn-sm btn-outline-dark" onclick="App.ProcessType.edit(this.closest('tr').dataset.typeName)"><i class="bi bi-pencil"></i></button>
+          <button type="button" class="btn btn-sm btn-outline-danger" onclick="App.ProcessType.delete(this.closest('tr').dataset.typeName)"><i class="bi bi-trash"></i></button>
         </td>
       </tr>`;
     });
@@ -1246,7 +1246,7 @@ App.Stock = {
       const comboLabel = entry.leafRows.length === 1 ? '1 combination' : `${entry.leafRows.length} combinations`;
       const checked = App.Selection.isSelected(App.State.selectedWarehousePool, p.processId) ? 'checked' : '';
 
-      html += `<tr class="pool-process-row" style="cursor:pointer;" onclick="App.Stock.openWarehousePoolProcessModal('${encProcessId}')">
+      html += `<tr class="pool-process-row" style="cursor:pointer;" data-enc-process="${encProcessId}" onclick="App.Stock.openWarehousePoolProcessModal(this.dataset.encProcess)">
         <td class="text-center" onclick="event.stopPropagation();">
           <input type="checkbox" class="form-check-input warehousepool-select-chk" data-key="${escapeHtml(p.processId)}" ${checked} onchange="App.Stock.onWarehousePoolRowSelectChange()">
         </td>
@@ -1299,21 +1299,15 @@ App.Stock = {
   // own click, so a click here must not reach the row.
   _poolPhotoHtml(name, color) {
     if (!name) return '';
-    const args = `'${this._poolPhotoArg(name)}', '${this._poolPhotoArg(color)}'`;
+    const which = `data-enc-name="${encodeURIComponent(name)}" data-enc-color="${encodeURIComponent(color || '')}"`;
     const label = escapeHtml(this._poolPhotoLabel(name, color));
     const url = this._poolPhotoUrl(name, color);
     if (url) {
-      return `<button type="button" class="pool-photo-btn" onclick="event.stopPropagation(); App.Stock.viewPoolPhoto(${args})" aria-label="View photo of ${label}" title="View photo">
+      return `<button type="button" class="pool-photo-btn" ${which} onclick="event.stopPropagation(); App.Stock.viewPoolPhoto(this.dataset.encName, this.dataset.encColor)" aria-label="View photo of ${label}" title="View photo">
         <img src="${escapeHtml(App.Utils.photoThumbUrl(url))}" alt="" loading="lazy" decoding="async" onerror="this.remove()">
       </button>`;
     }
-    return `<button type="button" class="pool-photo-btn pool-photo-add" onclick="event.stopPropagation(); App.Stock.choosePoolPhoto(${args})" aria-label="Add a photo of ${label}" title="Add photo"><i class="bi bi-camera"></i></button>`;
-  },
-
-  // A name or colour inside a quoted onclick argument: a colour can carry
-  // quotes ('Kit Bag 24"'), a name an apostrophe.
-  _poolPhotoArg(value) {
-    return encodeURIComponent(String(value || '')).replace(/'/g, '%27');
+    return `<button type="button" class="pool-photo-btn pool-photo-add" ${which} onclick="event.stopPropagation(); App.Stock.choosePoolPhoto(this.dataset.encName, this.dataset.encColor)" aria-label="Add a photo of ${label}" title="Add photo"><i class="bi bi-camera"></i></button>`;
   },
 
   // The Process row stands for every colour, so it shows one of them to
@@ -1616,8 +1610,7 @@ App.Stock = {
     const encColor = encodeURIComponent(r.color || '');
     const encProcessId = encodeURIComponent(r.processId || process.processId || '');
     const availableCell = r.outputItemName
-      ? `<span class="pool-stock-display" data-qty="${r.availableQty}" style="cursor:text;border-bottom:1px dashed #999;" title="Click to edit"
-          onclick="App.Stock.editPoolStockCell(this, '${encName}', '${encProcessId}', '${encTag}', '${encColor}')">${App.Production.formatQty(r.availableQty)}</span>`
+      ? this._poolStockSpan(r.availableQty, encName, encProcessId, encTag, encColor)
       : '<span class="text-muted">—</span>';
 
     // Negative bucket flagging: the total for this process can net to
@@ -1666,8 +1659,8 @@ App.Stock = {
     const isLocked = !r.removable;
     const deleteBtn = r.color
       ? `<button type="button" class="btn btn-outline-danger btn-sm" title="Remove combination"
-                ${isLocked ? 'disabled' : ''}
-                onclick="App.Stock.removeWarehousePoolCombination('${escapeHtml(r.color).replace(/'/g, "\\'")}')">
+                ${isLocked ? 'disabled' : ''} data-color="${escapeHtml(r.color)}"
+                onclick="App.Stock.removeWarehousePoolCombination(this.dataset.color)">
           <i class="bi bi-x-lg"></i>
         </button>`
       : '';
@@ -1693,7 +1686,8 @@ App.Stock = {
                 title="${r.countsTowardTotal === false
                   ? 'Not counted as stock. Click to count it again.'
                   : 'Counted as stock. Click to mark it a sub-group (recorded per colour, not its own units).'}"
-                onclick="App.Stock.toggleWarehousePoolBucketCounts('${encName}', '${encProcessId}', '${encTag}', '${encColor}', ${r.countsTowardTotal === false})">
+                data-enc-name="${encName}" data-enc-process="${encProcessId}" data-enc-tag="${encTag}" data-enc-color="${encColor}"
+                onclick="App.Stock.toggleWarehousePoolBucketCounts(this.dataset.encName, this.dataset.encProcess, this.dataset.encTag, this.dataset.encColor, ${r.countsTowardTotal === false})">
           <i class="bi ${r.countsTowardTotal === false ? 'bi-dash-circle' : 'bi-check-circle'}"></i>
         </button>`
       : '';
@@ -1726,12 +1720,20 @@ App.Stock = {
     <td class="text-center fw-bold">${availableCell}${negativeWarning}${unattributedWarning}</td>
     <td class="text-center d-flex gap-1 justify-content-center">
       <button type="button" class="btn btn-outline-info btn-sm" title="View Ledger"
-              onclick="App.Stock.openPoolLedgerModal('${encName}', '${encTag}', '${encColor}')">
+              data-enc-name="${encName}" data-enc-tag="${encTag}" data-enc-color="${encColor}"
+              onclick="App.Stock.openPoolLedgerModal(this.dataset.encName, this.dataset.encTag, this.dataset.encColor)">
         <i class="bi bi-journal-text"></i>
       </button>
       ${countsBtn}
       ${deleteBtn}
     </td>`;
+  },
+
+  // A combination's Available Qty as it reads until it is clicked.
+  _poolStockSpan(qty, encName, encProcessId, encTag, encColor) {
+    return `<span class="pool-stock-display" data-qty="${qty}" style="cursor:text;border-bottom:1px dashed #999;" title="Click to edit"
+      data-enc-name="${encName}" data-enc-process="${encProcessId}" data-enc-tag="${encTag}" data-enc-color="${encColor}"
+      onclick="App.Stock.editPoolStockCell(this, this.dataset.encName, this.dataset.encProcess, this.dataset.encTag, this.dataset.encColor)">${App.Production.formatQty(qty)}</span>`;
   },
 
   // Click-to-edit Available Qty cell. Saves by SETTING the bucket's
@@ -1750,8 +1752,7 @@ App.Stock = {
     // openWarehousePoolProcessModal), not the main table, so "revert"
     // and "commit" both act on this td directly rather than re-rendering
     // the whole Warehouse Pool table (which wouldn't touch the modal).
-    const renderSpan = (qty) => `<span class="pool-stock-display" data-qty="${qty}" style="cursor:text;border-bottom:1px dashed #999;" title="Click to edit"
-      onclick="App.Stock.editPoolStockCell(this, '${encName}', '${encProcessId}', '${encTag}', '${encColor}')">${App.Production.formatQty(qty)}</span>`;
+    const renderSpan = (qty) => this._poolStockSpan(qty, encName, encProcessId, encTag, encColor);
     const revert = () => { td.innerHTML = renderSpan(oldQty); };
 
     const input = document.createElement('input');
@@ -1765,8 +1766,14 @@ App.Stock = {
     input.focus();
     input.select();
 
+    const outputItemName = decodeURIComponent(encName || '');
+    const processId = decodeURIComponent(encProcessId || '');
+    const productTag = decodeURIComponent(encTag || '');
+    const color = decodeURIComponent(encColor || '');
+
     let settled = false;
-    const finish = async () => {
+    let entered = false;
+    const finish = () => {
       if (settled) return;
       settled = true;
 
@@ -1776,22 +1783,29 @@ App.Stock = {
         revert();
         return;
       }
-      if (newQty === oldQty) {
-        revert();
+      if (newQty !== oldQty) {
+        save(newQty).catch(revert);
         return;
       }
+      revert();
+      // Left as it was: a look, unless Enter says it was counted. A shelf
+      // that agrees is a count too, and the pool starts from it.
+      if (entered && newQty >= 0) {
+        const label = [outputItemName, color, productTag].filter(Boolean).join(' · ');
+        App.Utils.confirmAction(
+          `Record a count of ${App.Production.formatQty(newQty)} for ${label}? It agrees with the pool, which starts from this count.`,
+          () => save(newQty).catch(revert)
+        );
+      }
+    };
 
-      const outputItemName = decodeURIComponent(encName || '');
-      const processId = decodeURIComponent(encProcessId || '');
-      const productTag = decodeURIComponent(encTag || '');
-      const color = decodeURIComponent(encColor || '');
+    const save = async (newQty) => {
       try {
         const res = await Api.mutate('adjustWarehousePoolManually', outputItemName, processId, productTag, color, newQty, 'Inline edit via Warehouse Pool table');
         if (!res?.success) {
           App.Utils.showToast(res?.message || 'Failed to update stock.', true);
-          // The server's "nothing to adjust" rejection means its fresh
-          // read of Available Qty already equals newQty -- i.e. our
-          // on-screen oldQty was stale (e.g. another user's change
+          // A refusal that carries the server's own Available Qty means our
+          // on-screen oldQty may be stale (e.g. another user's change
           // landed after this table last loaded). Reconcile the display
           // to that authoritative value instead of reverting to the
           // stale one, or the cell would keep showing a wrong number
@@ -1834,7 +1848,7 @@ App.Stock = {
         // dated after the count carries forward on top of it, which is
         // correct and worth saying out loud rather than leaving the operator
         // to wonder why the figure they typed is not the figure on screen.
-        if (Math.abs(settledQty - newQty) > 0.0001) App.Utils.showToast(res.message);
+        if (Math.abs(settledQty - newQty) > 0.0001 || newQty === oldQty) App.Utils.showToast(res.message);
 
         if (!App.State.globalWarehousePool) App.State.globalWarehousePool = [];
         let bucket = App.State.globalWarehousePool.find(b =>
@@ -1881,6 +1895,7 @@ App.Stock = {
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
+        entered = true;
         input.blur();
       } else if (e.key === 'Escape') {
         settled = true;
@@ -2115,6 +2130,8 @@ App.Stock = {
     'Production Credit': 'bg-success',
     'Production Consumption': 'bg-danger',
     'Colour-agnostic Consumption': 'bg-danger',
+    Wastage: 'bg-danger',
+    Return: 'bg-danger',
     Dispatch: 'bg-danger',
   },
 
@@ -2373,7 +2390,8 @@ App.Stock = {
     <td class="text-center fw-bold">${item.initialStock}</td>
     <td class="text-center fw-bold ${item.isLowStock ? 'text-danger' : 'text-success'}">
       <span class="stock-current-display" data-qty="${item.currentStock}" style="cursor:text;border-bottom:1px dashed #999;" title="Click to edit"
-            onclick="App.Stock.editStockCell(this, '${encName}', '${encSize}')">${item.currentStock}</span>
+            data-enc-name="${encName}" data-enc-size="${encSize}"
+            onclick="App.Stock.editStockCell(this, this.dataset.encName, this.dataset.encSize)">${item.currentStock}</span>
     </td>
     <td class="text-center">
       <input type="number"
@@ -2382,6 +2400,7 @@ App.Stock = {
              data-size="${escapeHtml(item.size)}"
              value="${item.threshold}"
              min="0"
+             step="any"
              onchange="App.Stock.saveThreshold(this)"
              style="width: 80px; font-weight: bold; border-color: #ced4da;">
     </td>
@@ -2396,7 +2415,8 @@ App.Stock = {
     </td>
     <td class="text-center">
       <button type="button" class="btn btn-outline-warning btn-sm" title="Correct stock manually"
-              onclick="App.Stock.openAdjustModal('${escapeHtml(item.name).replace(/'/g, "\\'")}', '${escapeHtml(item.size || '').replace(/'/g, "\\'")}', ${item.currentStock})">
+              data-name="${escapeHtml(item.name)}" data-size="${escapeHtml(item.size || '')}"
+              onclick="App.Stock.openAdjustModal(this.dataset.name, this.dataset.size, ${item.currentStock})">
         <i class="bi bi-pencil-square"></i>
       </button>
     </td>
@@ -2719,8 +2739,8 @@ App.Stock = {
             <td><span class="badge bg-secondary">${escapeHtml(item.size || 'GENERAL')}</span></td>
             <td class="text-center fw-bold">${item.currentStock}</td>
             <td class="text-center">
-              <button type="button" class="btn btn-sm btn-outline-danger"
-                      onclick="App.Stock.unmarkDeadStockFromDialog('${encName}', '${encSize}', this)"
+              <button type="button" class="btn btn-sm btn-outline-danger" data-enc-name="${encName}" data-enc-size="${encSize}"
+                      onclick="App.Stock.unmarkDeadStockFromDialog(this.dataset.encName, this.dataset.encSize, this)"
                       title="Remove from dead stock">
                 <i class="bi bi-x-circle me-1"></i>Remove
               </button>
@@ -2768,9 +2788,9 @@ App.Stock = {
     if (!inputEl) return;
     const name = inputEl.getAttribute('data-name');
     const size = inputEl.getAttribute('data-size');
-    const thresholdVal = parseInt(inputEl.value, 10);
+    const thresholdVal = Number.parseFloat(inputEl.value);
 
-    if (isNaN(thresholdVal) || 0 > thresholdVal) {
+    if (Number.isNaN(thresholdVal) || 0 > thresholdVal) {
       App.Utils.showToast('Threshold must be a non-negative number.', true);
       return;
     }
@@ -2852,6 +2872,119 @@ App.Stock = {
     }
   },
 
+  // What an import sheet's rows say: the figures that can be stored, and
+  // every other row with the reason it can't, so that none is passed over in
+  // silence. The headings are the first row that isn't blank; `firstRow` is
+  // the sheet's own number of rows[0].
+  readImportRows(rows, firstRow = 1) {
+    const text = v => String(v ?? '').trim();
+    const heading = rows.findIndex(row => (row || []).some(cell => text(cell)));
+    if (heading === -1 || rows.length < heading + 2) {
+      throw new Error('File does not contain enough data (missing header or content rows).');
+    }
+    const titles = Array.from(rows[heading], text);
+    const headers = titles.map(h => h.toLowerCase());
+
+    const nameIdx = headers.findIndex(h => h.includes('item name') || h === 'item' || h === 'name' || h === 'item_name');
+    if (nameIdx === -1) {
+      throw new Error('Could not find column for "Item Name" in headers.');
+    }
+    // Without it every row used to count for a size called GENERAL, an item
+    // of its own beside the real one.
+    const sizeIdx = headers.includes('size') ? headers.indexOf('size') : headers.findIndex(h => h.includes('size'));
+    if (sizeIdx === -1) {
+      throw new Error('Could not find column for "Size" in headers. Add one, and leave it empty for items without a size.');
+    }
+
+    // "Minimum Stock" is no count of what there is, and a sheet with both an
+    // opening and a closing figure has to say which one is meant.
+    const aCount = i => i !== nameIdx && i !== sizeIdx &&
+      !/\b(min|minimum|max|maximum|low|reorder|re-order|threshold|alert|safety)\b/.test(headers[i]);
+    const named = test => headers.map((h, i) => i).filter(i => aCount(i) && test(headers[i]));
+    const found = [
+      h => h === 'quantity' || h === 'qty',
+      h => h.includes('quantity') || h.includes('qty'),
+      h => h.includes('initial') || h.includes('stock')
+    ].map(named).find(cols => cols.length > 0) || [];
+    if (found.length === 0) {
+      throw new Error('Could not find column for "Quantity" or "Qty" or "Initial Stock" in headers.');
+    }
+    if (found.length > 1) {
+      throw new Error(`More than one column could be the quantity: ${found.map(i => `"${titles[i]}"`).join(', ')}. ` +
+        'Name the right one "Quantity".');
+    }
+    const qtyIdx = found[0];
+
+    const left = [];
+    const byItem = new Map();
+    for (let i = heading + 1; rows.length > i; i++) {
+      const row = rows[i] || [];
+      const name = text(row[nameIdx]);
+      const figure = text(row[qtyIdx]);
+      if (!name && !figure) continue;
+
+      const at = firstRow + i;
+      if (!name) {
+        left.push({ row: at, why: `no item name (quantity ${figure})` });
+        continue;
+      }
+      const size = this._importSize(name, text(row[sizeIdx]));
+      const label = size ? `${name} [${size}]` : name;
+      if (!figure) {
+        left.push({ row: at, why: `${label} has no quantity` });
+        continue;
+      }
+      const qty = Number(/^\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?$/.test(figure) ? figure.replace(/,/g, '') : figure);
+      if (!Number.isFinite(qty) || qty < 0) {
+        left.push({ row: at, why: `${label}: "${figure}" is not a quantity` });
+        continue;
+      }
+
+      const key = `${name}|${size}`.toLowerCase();
+      if (byItem.has(key)) {
+        left.push({ row: byItem.get(key).at, why: `${label} is in row ${at} again, and that figure counts` });
+      }
+      byItem.set(key, { at, item: { name, size, initialStock: qty } });
+    }
+    left.sort((a, b) => a.row - b.row);
+    return { items: Array.from(byItem.values(), r => r.item), left };
+  },
+
+  // GENERAL is what this page and its printed list show for "no size", so a
+  // sheet made from them says it too. It is a size only where one is on file.
+  _importSize(name, size) {
+    if (size.toLowerCase() !== 'general') return size;
+    const onFile = (App.State.globalStock || []).some(r =>
+      App.Utils.sameText(r.name, name) && App.Utils.sameText(r.size || '', size));
+    return onFile ? size : '';
+  },
+
+  async _sendImport(items, leftOut) {
+    const submitBtn = document.getElementById('stockImportSubmitBtn');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.innerText = 'Uploading to Server...';
+    }
+    try {
+      const res = await Api.mutate('importStockData', items);
+      if (!res?.success) {
+        App.Utils.showToast(res?.message || 'Failed to import stock.', true);
+        return;
+      }
+      safeModalHide('importStockModal');
+      App.Utils.showToast((res.message || 'Stock imported successfully.') +
+        (leftOut ? ` Rows left out: ${leftOut}.` : ''), false);
+      await this.loadData();
+    } catch (err) {
+      App.Utils.showToast(err.message || 'Failed to import stock.', true);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerText = 'Start Import';
+      }
+    }
+  },
+
   handleImport(e) {
     e.preventDefault();
 
@@ -2893,57 +3026,23 @@ App.Stock = {
         const worksheet = workbook.Sheets[firstSheetName];
 
         const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
-        if (2 > rows.length) {
-          throw new Error('File does not contain enough data (missing header or content rows).');
-        }
-
-        const headers = (rows[0] || []).map(h => String(h || '').trim().toLowerCase());
-
-        const nameIdx = headers.findIndex(h => h.includes('item name') || h === 'item' || h === 'name' || h === 'item_name');
-        const sizeIdx = headers.findIndex(h => h === 'size' || h.includes('size'));
-        const qtyIdx = headers.findIndex(h => h.includes('quantity') || h.includes('qty') || h.includes('initial') || h.includes('stock'));
-
-        if (nameIdx === -1) {
-          throw new Error('Could not find column for "Item Name" in headers.');
-        }
-        if (qtyIdx === -1) {
-          throw new Error('Could not find column for "Quantity" or "Qty" or "Initial Stock" in headers.');
-        }
-
-        const items = [];
-        for (let i = 1; rows.length > i; i++) {
-          const row = rows[i];
-          if (!row || row.length === 0) continue;
-
-          const name = String(row[nameIdx] || '').trim();
-          const size = sizeIdx !== -1 ? String(row[sizeIdx] || '').trim() : 'GENERAL';
-          const qty = Number(row[qtyIdx]);
-
-          if (name && !isNaN(qty) && qty >= 0) {
-            items.push({
-              name: name,
-              size: size,
-              initialStock: qty
-            });
-          }
-        }
+        const firstRow = XLSX.utils.decode_range(worksheet['!ref'] || 'A1').s.r + 1;
+        const { items, left } = this.readImportRows(rows, firstRow);
+        const why = left.slice(0, 10).map(l => `Row ${l.row}: ${l.why}`)
+          .concat(left.length > 10 ? [`and ${left.length - 10} more`] : []).join('\n');
 
         if (items.length === 0) {
-          throw new Error('No valid item records found in the file. Check item names and quantity numbers.');
+          throw new Error(`No row can be read.${why ? `\n${why}` : ''}`);
         }
-
-        if (submitBtn) {
-          submitBtn.innerText = 'Uploading to Server...';
+        if (left.length === 0) {
+          await this._sendImport(items, 0);
+          return;
         }
-
-        const res = await Api.mutate('importStockData', items);
-
-        safeModalHide('importStockModal');
-        App.Utils.showToast(res?.message || 'Stock imported successfully.', !res?.success);
-
-        if (res?.success) {
-          await this.loadData();
-        }
+        App.Utils.confirmAction(
+          `${left.length} of ${items.length + left.length} rows will be left out:\n\n${why}\n\n` +
+          `Import the other ${items.length}?`,
+          () => this._sendImport(items, left.length)
+        );
       } catch (err) {
         App.Utils.showToast('Failed to parse and import file: ' + err.message, true);
       } finally {
@@ -3151,7 +3250,7 @@ App.Stock = {
         <div class="lsp-item-card">
           <label class="lsp-item-card-header">
             <input type="checkbox" class="form-check-input flex-shrink-0 lsp-group-chk" ${allChecked ? 'checked' : ''} ${someChecked ? 'data-indeterminate="1"' : ''}
-                   onchange="App.Stock.toggleLowStockPreviewGroup('${encName}', this.checked)">
+                   data-enc-name="${encName}" onchange="App.Stock.toggleLowStockPreviewGroup(this.dataset.encName, this.checked)">
             <strong class="small flex-grow-1">${escapeHtml(name)}</strong>
             <span class="badge bg-secondary">${checkedCount}/${rows.length}</span>
           </label>
@@ -3163,7 +3262,7 @@ App.Stock = {
               return `
                 <label class="lsp-size-row small">
                   <input type="checkbox" class="form-check-input" ${checked ? 'checked' : ''}
-                         onchange="App.Stock.toggleLowStockPreviewRow('${encKey}', this.checked)">
+                         data-enc-key="${encKey}" onchange="App.Stock.toggleLowStockPreviewRow(this.dataset.encKey, this.checked)">
                   <span class="flex-grow-1">${escapeHtml(r.size || 'GENERAL')}</span>
                   <span class="lsp-size-stock">${r.currentStock}${r.isLowStock ? ' <span class="text-danger fw-bold">(LOW)</span>' : ''}</span>
                 </label>`;
@@ -3621,7 +3720,7 @@ App.StockGroup = {
         <div class="lsp-item-card">
           <label class="lsp-item-card-header">
             <input type="checkbox" class="form-check-input flex-shrink-0 lsp-group-chk" ${allChecked ? 'checked' : ''} ${someChecked ? 'data-indeterminate="1"' : ''}
-                   onchange="App.StockGroup.toggleItemsDialogGroup('${encName}', this.checked)">
+                   data-enc-name="${encName}" onchange="App.StockGroup.toggleItemsDialogGroup(this.dataset.encName, this.checked)">
             <strong class="small flex-grow-1">${escapeHtml(name)}</strong>
             <span class="badge bg-secondary">${checkedCount}/${rows.length}</span>
           </label>
@@ -3633,7 +3732,7 @@ App.StockGroup = {
               return `
                 <label class="lsp-size-row small">
                   <input type="checkbox" class="form-check-input" ${checked ? 'checked' : ''}
-                         onchange="App.StockGroup.toggleItemsDialogRow('${encKey}', this.checked)">
+                         data-enc-key="${encKey}" onchange="App.StockGroup.toggleItemsDialogRow(this.dataset.encKey, this.checked)">
                   <span class="flex-grow-1">${escapeHtml(r.size || 'GENERAL')}</span>
                   <span class="lsp-size-stock">${r.currentStock}${r.isLowStock ? ' <span class="text-danger fw-bold">(LOW)</span>' : ''}</span>
                 </label>`;

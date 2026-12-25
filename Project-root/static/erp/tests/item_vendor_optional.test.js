@@ -43,7 +43,8 @@ describe('the desktop item dialog', () => {
       read('api.js').replace(/^const Api = /m, 'global.Api = '),
       'global.escapeHtml = escapeHtml;',
       'global.toNumber = toNumber;',
-      'global.formatCurrency = formatCurrency;'
+      'global.formatCurrency = formatCurrency;',
+      'global.formatRate = formatRate;'
     ].join('\n'));
     // eslint-disable-next-line no-eval
     eval(read('print-templates.js').replace(/^const PrintTemplates = /m, 'global.PrintTemplates = '));
@@ -129,6 +130,14 @@ describe('the desktop item dialog', () => {
     rate.value = '';
     rate.dispatchEvent(new Event('input', { bubbles: true }));
     expect(form().checkValidity()).toBe(true);
+  });
+
+  test('a rate worked out per piece does not block saving', () => {
+    // Rs 100 a Dozen on a Labor bill is filed as 8.3333 a piece.
+    App.State.globalItems[0].vendors[0].rate = 8.3333;
+    App.Item.openEditModal('Spoke Nipple', '14G');
+    expect(form().checkValidity()).toBe(true);
+    expect(JSON.parse(App.Item.serializeForm().formData.vendors)[0]).toEqual({ vendor: 'Hero Parts', rate: 8.3333 });
   });
 
   test('a new item\'s blank vendor row does not block saving either', () => {

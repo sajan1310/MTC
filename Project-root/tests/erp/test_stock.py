@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -167,6 +169,27 @@ def test_import_stock_data_adds_new_and_updates_existing(erp_client):
     # importStockData also syncs Items Master for any newly-added Stock row.
     items = _rpc(erp_client, "getItemsData").get_json()["data"]
     assert new_name in [i["name"] for i in items]
+
+
+@pytest.mark.parametrize(
+    "bad", [{"initialStock": "60 pcs"}, {"initialStock": -1}, {"name": ""}]
+)
+def test_import_stock_data_stores_nothing_when_a_row_cannot_be_read(erp_client, bad):
+    """It used to pass over the row and report the rest as completed."""
+    good, other = _unique_name("ImportItem"), _unique_name("ImportItem")
+    _create_item_with_stock(erp_client, good, initial_stock=5)
+
+    rows = [
+        {"name": good, "size": "", "initialStock": 50},
+        {"name": other, "size": "", "initialStock": 8, **bad},
+    ]
+    body = _rpc(erp_client, "importStockData", [rows], mutation=True).get_json()
+
+    assert body["success"] is False
+    assert "Nothing was imported" in body["message"]
+    listed = _rpc(erp_client, "getStockData").get_json()["data"]
+    assert [r["currentStock"] for r in listed if r["name"] == good] == [5]
+    assert not [r for r in listed if r["name"] == other]
 
 
 def test_check_stock_adjustment_conflicts_flags_adjustment_on_or_after_bill_date(

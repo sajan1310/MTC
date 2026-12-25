@@ -65,6 +65,7 @@ module.exports = [
         escapeHtml: 'writable',
         toNumber: 'writable',
         formatCurrency: 'writable',
+        formatRate: 'writable',
         formatQty: 'writable',
         parseRecordDate: 'writable',
         formatItemsPreview: 'writable',

@@ -66,6 +66,11 @@ from typing import Iterable
 DISPATCH = "erp.dispatch.availability"
 STOCK = "erp.stock.balance"
 POOL = "erp.warehouse.pool"
+# A number read as "the highest so far, plus one" or "not taken yet" is a
+# decision like the ones above: whoever reads it holds this until the row that
+# uses it is in.
+LOT_NUMBER = "erp.production.lot_number"
+DOCUMENT_NUMBER = "erp.document.number"
 
 
 def lock_keys(cur, namespace: str, keys: Iterable[str]) -> list[str]:

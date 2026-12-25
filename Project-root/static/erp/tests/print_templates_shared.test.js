@@ -749,9 +749,9 @@ describe('the ledger documents', () => {
       expect(text(table.querySelector('thead tr'))).toEqual(['Date', 'Doc Type', 'Reference #', 'Items Summary',
         'Order Qty', 'Incoming Qty', 'Outgoing Qty', 'Balance', 'Total Value']);
       expect([...table.querySelectorAll('tbody tr')].map(row => text(row).slice(2))).toEqual([
-        ['R-1', 'Rim 26 (2)', '-', '-', '2', '4', 'Rs 90'],
-        ['B-1', 'Rim 26 (6)', '-', '6', '-', '6', 'Rs 0'],
-        ['PO-PO-1', 'Rim 26 (10)', '10', '-', '-', '-', 'Rs 0'],
+        ['R-1', 'Rim 26 (2 Pcs)', '-', '-', '2', '4', 'Rs 90'],
+        ['B-1', 'Rim 26 (6 Pcs)', '-', '6', '-', '6', 'Rs 0'],
+        ['PO-PO-1', 'Rim 26 (10 Pcs)', '10', '-', '-', '-', 'Rs 0'],
       ]);
     });
   });
@@ -1075,6 +1075,22 @@ describe('a bill fulfils its order even when the narration drifted', () => {
     expect(PrintTemplates.billedQty(idx, 'P1', 'Carton', '20 inch', '44x7x20.5')).toBe(700);
     // Excluding one bill -- what an open bill form does to its own lines.
     expect(PrintTemplates.billedQty(idx, 'P1', 'Carton', '20 inch', '44x7x20.5', 'B-2')).toBe(450);
+  });
+
+  // A bill in Dozen split between orders in pieces is split to four
+  // decimals: 8.3333 Dozen, 99.9996 of the 100 ordered.
+  test('a bill within its own rounding of the order is a bill for the order', () => {
+    const pos = [po('P1', [L({ qty: 60, baseQty: 60 }), L({ qty: 40, baseQty: 40 })])];
+    const billed = (qty, baseQty) => {
+      const bills = [bill([L({ poNumber: 'p1', unit: 'Dozen', qty, baseQty })])];
+      return {
+        lines: PrintTemplates.billedByLine(PrintTemplates.billedQtyIndex(bills, pos), pos[0]),
+        pending: [...PrintTemplates.pendingByItem(pos, bills).values()].map(p => p.qty)
+      };
+    };
+    expect(billed(8.3333, 99.9996)).toEqual({ lines: [60, 40], pending: [] });
+    expect(billed(8.3334, 100.0008)).toEqual({ lines: [60, 40], pending: [] });
+    expect(billed(8.25, 99)).toEqual({ lines: [60, 39], pending: [1] });
   });
 
   test('the vendor ledger and pendingByItem both see it', () => {

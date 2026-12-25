@@ -19,6 +19,8 @@
 //     config.onQtyChange(lineId, qty)         -- a card line's qty was edited
 //     config.onRateChange(lineId, rate)       -- a card line's rate was edited
 //     config.onRemarksChange(lineId, remarks) -- a card line's remarks was edited
+//         These three and onTransportChange answer whether the change was
+//         kept (a promise of it): false, and the box goes back to what is.
 //     config.onRemoveLine(lineId)         -- a card line's remove (x) was clicked
 //     config.onTransportChange(cardId, transport) -- a card's shared Transport field was edited
 //     config.onAddCard(title)             -- "+ New Client..." form submitted
@@ -75,6 +77,15 @@
   // gesture stays a scroll. Spread into both Sortable instances below: a
   // card's own lines are draggable too, and the same swipe crosses them.
   const TOUCH_DRAG = { delay: 200, delayOnTouchOnly: true, touchStartThreshold: 5 };
+
+  // A box shows what was typed while that is being saved. If it comes to
+  // nothing, the box must not go on showing it as though it were on the
+  // plan -- unless something else has been typed there since.
+  function undoUnlessKept(saving, setValue, typed, saved) {
+    Promise.resolve(saving).then(kept => {
+      if (kept === false) setValue(now => (now === typed ? saved : now));
+    }).catch(err => console.error('[PlanningBoard]', err));
+  }
 
   // Enter commits the same way blur does (and blurs afterward, so the
   // input visibly loses focus like a real "submit") -- shared by every
@@ -227,18 +238,18 @@
     const commitQty = () => {
       const n = Number(qty);
       if (!Number.isFinite(n) || n <= 0 || n === line.qty) { setQty(line.qty); return; }
-      onQtyChange(line.lineId, n);
+      undoUnlessKept(onQtyChange(line.lineId, n), setQty, qty, line.qty);
     };
     const commitRate = () => {
       const n = Number(rate);
       const normalized = Number.isFinite(n) && n >= 0 ? n : 0;
       if (normalized === (line.rate || 0)) { setRate(normalized); return; }
-      onRateChange(line.lineId, normalized);
+      undoUnlessKept(onRateChange(line.lineId, normalized), setRate, rate, line.rate || 0);
     };
     const commitRemarks = () => {
       const trimmed = remarks.trim();
       if (trimmed === (line.remarks || '')) { setRemarks(trimmed); return; }
-      onRemarksChange(line.lineId, trimmed);
+      undoUnlessKept(onRemarksChange(line.lineId, trimmed), setRemarks, remarks, line.remarks || '');
     };
 
     return html`
@@ -302,7 +313,7 @@
     const commitTransport = () => {
       const trimmed = transport.trim();
       if (trimmed === (card.transport || '')) return;
-      onTransportChange(card.id, trimmed);
+      undoUnlessKept(onTransportChange(card.id, trimmed), setTransport, transport, card.transport || '');
     };
 
     useEffect(() => {

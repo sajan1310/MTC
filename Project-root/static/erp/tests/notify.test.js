@@ -98,6 +98,20 @@ describe('App.Notify', () => {
     expect(App.Notify.items[0].timestamp).toBeInstanceOf(Date);
   });
 
+  test("another person's history on the same computer is not shown", () => {
+    const signIn = id => {
+      document.head.innerHTML = `<meta name="current-user-id" content="${id}">`;
+      Object.assign(App.Notify, { items: [], unreadCount: 0 });
+      App.Notify.load();
+      return App.Notify.items.map(i => i.message);
+    };
+    signIn(7);
+    App.Notify.add('Payment of 5,000 saved.');
+    expect(signIn(7)).toEqual(['Payment of 5,000 saved.']);
+    expect(signIn(12)).toEqual([]);
+    document.head.innerHTML = '';
+  });
+
   test('open() reveals the panel, clears unread state, and re-renders', () => {
     App.Notify.add('Item saved.');
     App.Notify.open();

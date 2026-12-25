@@ -17,11 +17,6 @@
 //   Confirmed via an ad-hoc RPC round-trip: the gstNumber-keyed payload
 //   saved gstin as "", the gstin-keyed payload correctly saved the
 //   value. Fixed by naming the form field `gstin` instead.
-// - enterTab()'s guard around `App.Dispatch.loadDispatchData()` (source
-//   itself already wrote this as `typeof App.Dispatch !== 'undefined'`,
-//   since Clients was written after Dispatch in the original app but
-//   this port sequences them the other way) needed no change -- it was
-//   already exactly the right guard shape for this port's own ordering.
 // - printLedger/printOrder/printCurrentOrder are guarded behind
 //   App.Print not existing yet; buildOrderPrintPageHtml stays as ported
 //   dead code.
@@ -33,7 +28,7 @@ App.Client = {
       this.loadOrdersData()
     ];
 
-    if (typeof App.Dispatch !== 'undefined' && !App.State.globalDispatch.length) {
+    if (typeof App.Dispatch !== 'undefined') {
       fetches.push(App.Dispatch.loadDispatchData());
     }
     if (typeof App.BOM !== 'undefined') {
@@ -202,6 +197,7 @@ App.Client = {
     if (form) form.reset();
 
     document.getElementById('originalClientName').value = '';
+    App.Utils.keepVersion('clientForm', null);
     document.getElementById('clientModalTitle').innerText = 'Register New Client';
     document.getElementById('clientSubmitBtn').innerText = 'Register Client';
 
@@ -218,6 +214,7 @@ App.Client = {
     if (form) form.reset();
 
     document.getElementById('originalClientName').value = client.name;
+    App.Utils.keepVersion('clientForm', client);
     document.getElementById('cFormName').value = client.name;
     document.getElementById('cFormContact').value = client.contact || '';
     document.getElementById('cFormGstin').value = client.gstin || '';
@@ -352,28 +349,8 @@ App.Client = {
     this.renderOrdersTable();
   },
 
-  // 5-stage computed display status: Estimate, Order Confirmed, In Production,
-  // Partially Dispatched / Dispatched, Cancelled.
   calculatePIDisplayStatus(order) {
-    if (order.status === 'Cancelled') return { label: 'Cancelled', badgeClass: 'bg-danger' };
-    if (order.status === 'Estimate') return { label: 'Estimate', badgeClass: 'bg-secondary' };
-
-    const lines = order.lines || [];
-    const totalOrdered = lines.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
-    const totalDispatched = (App.State.globalDispatch || [])
-      .filter(d => d.orderNumber === order.orderNumber)
-      .reduce((sum, d) => sum + (Number(d.qty) || 0), 0);
-
-    if (totalOrdered > 0 && totalDispatched >= totalOrdered - 0.0001) {
-      return { label: 'Dispatched', badgeClass: 'bg-success' };
-    }
-    if (totalDispatched > 0) {
-      return { label: 'Partially Dispatched', badgeClass: 'bg-info' };
-    }
-    if (lines.some(l => l.productionPushed)) {
-      return { label: 'In Production', badgeClass: 'bg-primary' };
-    }
-    return { label: 'Order Confirmed', badgeClass: 'bg-warning text-dark' };
+    return PrintTemplates.orderStatus(order, App.State.globalDispatch);
   },
 
   renderOrdersTable() {
@@ -428,7 +405,7 @@ App.Client = {
         <td class="text-center">
           <button class="btn btn-sm btn-outline-dark btn-action w-100 mb-1" onclick="App.Client.printOrder('${idx}')">Print</button>
           <button class="btn btn-sm btn-outline-primary btn-action w-100 mb-1" onclick="App.Client.openEditOrderModal('${idx}')">Edit</button>
-          <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.Client.deleteOrder('${escapeHtml(o.orderNumber)}')">Delete</button>
+          <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.Client.deleteOrder(this.closest('tr').dataset.orderKey)">Delete</button>
         </td>
       </tr>`;
   },
@@ -677,7 +654,7 @@ App.Client = {
     qtyInput.type = 'number';
     qtyInput.className = 'form-control pi-line-qty';
     qtyInput.min = '0.001';
-    qtyInput.step = '0.001';
+    qtyInput.step = 'any';
     qtyInput.required = true;
 
     const remarksInput = document.createElement('input');
@@ -755,6 +732,7 @@ App.Client = {
     if (form) form.reset();
 
     document.getElementById('orderNumber').value = '';
+    App.Utils.keepVersion('clientOrderForm', null);
     document.getElementById('orderVisibleNumber').value = '';
     document.getElementById('orderDate').value = todayIso();
     document.getElementById('orderStatus').value = 'Estimate';
@@ -783,6 +761,7 @@ App.Client = {
     if (form) form.reset();
 
     document.getElementById('orderNumber').value = order.orderNumber;
+    App.Utils.keepVersion('clientOrderForm', order);
     document.getElementById('orderVisibleNumber').value = order.orderNumber;
 
     let inputDateStr = todayIso();
@@ -797,7 +776,7 @@ App.Client = {
     document.getElementById('orderRemarks').value = order.orderRemarks || '';
 
     this.populateClientSelect(document.getElementById('orderClientSelect'));
-    document.getElementById('orderClientSelect').value = order.clientName;
+    App.Utils.setSavedChoice(document.getElementById('orderClientSelect'), order.clientName);
 
     const tbody = document.getElementById('orderLinesBody');
     if (tbody) tbody.innerHTML = '';
@@ -843,8 +822,7 @@ App.Client = {
       dispatches: App.State.globalDispatch
     }, {
       ...(App.Print ? App.Print.templateDeps() : {}),
-      formatQty: v => App.Production.formatQty(v),
-      piDisplayStatus: o => this.calculatePIDisplayStatus(o)
+      formatQty: v => App.Production.formatQty(v)
     });
   },
 
@@ -920,7 +898,7 @@ App.Client = {
     }
   },
 
-  openLedgerModal(clientName) {
+  async openLedgerModal(clientName) {
     const client = App.State.globalClients.find(c => App.Utils.sameText(c.name, clientName));
     if (!client) return;
 
@@ -928,6 +906,15 @@ App.Client = {
     this.populateClientLedger(client.name);
 
     safeModalShow('clientLedgerModal');
+
+    // Then with the orders and dispatches as they are now, as the Vendor
+    // Ledger does: Print, which copies the tables, waits for them.
+    const printBtn = document.getElementById('btn-print-client-ledger');
+    if (printBtn) printBtn.disabled = true;
+    await Promise.all([this.loadOrdersData(), App.Dispatch && App.Dispatch.loadDispatchData()]);
+    if (document.getElementById('clientLedgerName').value !== client.name) return;
+    this.populateClientLedger(client.name);
+    if (printBtn) printBtn.disabled = false;
   },
 
   printLedger() {
@@ -1052,6 +1039,8 @@ document.addEventListener('DOMContentLoaded', function () {
             await App.Client.loadClientsData();
             App.Client.openCreateClientModal();
           }
+        } else if (res.data?.recordChanged) {
+          await App.Client.loadClientsData();
         }
         App.Utils.showToast(res.message, !res.success, res.success
           ? { type: 'client', value: formData.clientName }
@@ -1078,7 +1067,9 @@ document.addEventListener('DOMContentLoaded', function () {
       try {
         const res = await Api.mutate('saveClientOrder', formData);
         if (res.success) {
-          if (typeof App.Dispatch !== 'undefined') await App.Dispatch.loadReadyData();
+          if (typeof App.Dispatch !== 'undefined' && App.Navigation.canOpen('dispatchTab')) {
+            await App.Dispatch.loadReadyData();
+          }
 
           if (isEdit) {
             // Save (edit mode): patch just this one order's data + <tr> in
@@ -1106,6 +1097,8 @@ document.addEventListener('DOMContentLoaded', function () {
             await App.Client.loadOrdersData();
             App.Client.openCreateOrderModal();
           }
+        } else if (res.data?.recordChanged) {
+          await App.Client.loadOrdersData();
         }
         App.Utils.showToast(res.message, !res.success, res.success
           ? { type: 'clientOrder', value: res.data?.order?.orderNumber || formData.orderNumber }

@@ -45,6 +45,9 @@ services:
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASS:-postgres}
       POSTGRES_DB: ${DB_NAME:-MTC}
+      # The zone a new database is created in. The app pins its own on every
+      # connection; this is for the migrations and for psql.
+      TZ: Asia/Kolkata
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

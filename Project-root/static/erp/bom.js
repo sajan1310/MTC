@@ -47,18 +47,20 @@ const DEFAULT_COST_CATEGORIES = [];
 
 App.BOM = {
   // ── Access control (password-protected BOM data) ────────────────────
-  BOM_TOKEN_KEY: 'bomAccessToken',
+  // Per person: the tab's storage outlives a sign-out, and the password one
+  // person gave opened the recipes for the next.
+  _tokenKey() { return `bomAccessToken:${App.Utils.currentUserId()}`; },
 
   getToken() {
-    return sessionStorage.getItem(this.BOM_TOKEN_KEY) || '';
+    return sessionStorage.getItem(this._tokenKey()) || '';
   },
 
   setToken(token) {
-    sessionStorage.setItem(this.BOM_TOKEN_KEY, token);
+    sessionStorage.setItem(this._tokenKey(), token);
   },
 
   clearToken() {
-    sessionStorage.removeItem(this.BOM_TOKEN_KEY);
+    sessionStorage.removeItem(this._tokenKey());
   },
 
   // Called whenever the BOM tab is opened.
@@ -304,7 +306,7 @@ App.BOM = {
       const colorBadge = c.color
         ? `<span class="badge bg-info text-dark me-1" style="font-size:0.65em;vertical-align:middle;">${escapeHtml(c.color)}</span>`
         : '';
-      return `${groupBadge}${colorBadge}• ${escapeHtml(c.itemName)} [${escapeHtml(c.size || '-')}] (${escapeHtml(String(c.qtyPerProduct))} qty @ ${formatCurrency(c.rate)} from ${escapeHtml(c.vendor || 'Custom')})`;
+      return `${groupBadge}${colorBadge}• ${escapeHtml(c.itemName)} [${escapeHtml(c.size || '-')}] (${escapeHtml(String(c.qtyPerProduct))} qty @ ${formatRate(c.rate)} from ${escapeHtml(c.vendor || 'Custom')})`;
     });
 
     const PREVIEW_LIMIT = 3;
@@ -321,16 +323,16 @@ App.BOM = {
       componentsCell = `
       <div class="bom-preview-collapsed">
         ${visibleHtml}
-        <br><a href="#" class="text-primary small fw-bold mt-1 d-inline-block" onclick="event.preventDefault();App.BOM.toggleComponents('${key}',true)">&#9660; Show ${remaining} more</a>
+        <br><a href="#" class="text-primary small fw-bold mt-1 d-inline-block" onclick="event.preventDefault();App.BOM.toggleComponents(this.closest('tr').dataset.bomKey,true)">&#9660; Show ${remaining} more</a>
       </div>
       <div class="bom-preview-expanded" style="display:none">
         ${allHtml}
-        <br><a href="#" class="text-muted small fw-bold mt-1 d-inline-block" onclick="event.preventDefault();App.BOM.toggleComponents('${key}',false)">&#9650; Show less</a>
+        <br><a href="#" class="text-muted small fw-bold mt-1 d-inline-block" onclick="event.preventDefault();App.BOM.toggleComponents(this.closest('tr').dataset.bomKey,false)">&#9650; Show less</a>
       </div>`;
     }
 
     const rowAttrs = dragEnabled
-      ? `draggable="true" ondragstart="App.BOM.onDragStart(event,'${escapeHtml(bom.productId)}')" ondragover="App.BOM.onDragOver(event)" ondrop="App.BOM.onDrop(event,'${escapeHtml(bom.productId)}')" ondragend="App.BOM.onDragEnd(event)"`
+      ? `draggable="true" ondragstart="App.BOM.onDragStart(event,this.dataset.bomKey)" ondragover="App.BOM.onDragOver(event)" ondrop="App.BOM.onDrop(event,this.dataset.bomKey)" ondragend="App.BOM.onDragEnd(event)"`
       : '';
     const handleCell = dragEnabled
       ? '<td class="text-center text-muted" style="cursor:grab;"><i class="bi bi-grip-vertical"></i></td>'
@@ -350,7 +352,7 @@ App.BOM = {
     <td class="text-center">
       <button class="btn btn-sm btn-outline-primary btn-action w-100 mb-1" onclick="App.BOM.openEditModal('${idx}')">Edit BOM</button>
       <button class="btn btn-sm btn-outline-dark btn-action w-100 mb-1" onclick="App.BOM.openDuplicateModal('${idx}')">Duplicate BOM</button>
-      <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.BOM.delete('${escapeHtml(bom.productId)}')">Delete</button>
+      <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.BOM.delete(this.closest('tr').dataset.bomKey)">Delete</button>
     </td>
   </tr>`;
   },
@@ -517,7 +519,9 @@ App.BOM = {
 
   // Groups a flat components array by Process ID and renders one group
   // card per distinct process, in order of first appearance.
-  renderGroupedComponents(components) {
+  // `asSaved`: each row keeps the vendor, the rate and the narration its
+  // recipe was saved with (see addRow).
+  renderGroupedComponents(components, { asSaved = false } = {}) {
     if (!components || components.length === 0) {
       this.addGroup('');
       return;
@@ -534,7 +538,7 @@ App.BOM = {
       groupMap[processId].push(comp);
     });
 
-    groupOrder.forEach(processId => this.addGroup(processId, groupMap[processId]));
+    groupOrder.forEach(processId => this.addGroup(processId, groupMap[processId], { asSaved }));
   },
 
   // Builds the <option> list for a group's Process select.
@@ -583,6 +587,16 @@ App.BOM = {
     }
   },
 
+  // A process component's quantity as a product lists it. A process may say
+  // "3 Dozen"; a product has no unit beside its quantity, and is costed per
+  // Base Unit. '' when the two can't be converted.
+  _qtyInBaseUnit(c) {
+    if (!c.unit) return c.qtyPerUnit;
+    const record = App.Utils.findItemRecord(c.itemName, c.size);
+    const per = App.Utils.baseUnitsPer(c.unit, c.sourceType === 'POOL' ? App.Utils.poolUnitItem(record) : record);
+    return per === null ? '' : Math.round(c.qtyPerUnit * per * 1e6) / 1e6;
+  },
+
   // Imports a Process's predefined recipe (components + qty) as a new
   // component group, plus one Additional Cost row per contractor rate
   // card entry for that process -- a one-time copy, not a live link.
@@ -608,12 +622,23 @@ App.BOM = {
     try {
       const [compRes, rateRes] = await Promise.all([
         Api.call('getProcessComponentsData', processId),
-        Api.call('getContractorRatesData')
+        Api.call('getContractorRatesData'),
+        App.Unit.ensureLoaded()
       ]);
 
-      const components = compRes.success ? (compRes.data || []) : [];
+      // Nothing is imported from half an answer: it would read as a process
+      // without components, or without a contractor's rate.
+      const refused = [compRes, rateRes].find(r => !r?.success);
+      if (refused) throw new Error(refused.message || 'Failed to import process');
+
+      const components = compRes.data || [];
+      const unconverted = [];
       this.addGroup(process.processId, components.length > 0
-        ? components.map(c => ({ itemName: c.itemName, size: c.size, narration: c.narration, qtyPerProduct: c.qtyPerUnit }))
+        ? components.map(c => {
+          const qty = this._qtyInBaseUnit(c);
+          if (qty === '') unconverted.push(`${c.itemName}${c.size ? ` [${c.size}]` : ''} (${c.qtyPerUnit} ${c.unit})`);
+          return { itemName: c.itemName, size: c.size, narration: c.narration, qtyPerProduct: qty };
+        })
         : null);
 
       // Rate Card is keyed by (Contractor, Process Type, Size), not this
@@ -621,9 +646,8 @@ App.BOM = {
       // the process's own Type + Size.
       const processTypeLower = (process.processType || '').toLowerCase();
       const processSize = App.Utils.getSizeFromOutputItemName(process.outputItemName);
-      const rates = rateRes.success
-        ? (rateRes.data || []).filter(r => r.processType.toLowerCase() === processTypeLower && r.size.toLowerCase() === processSize.toLowerCase())
-        : [];
+      const rates = (rateRes.data || []).filter(r =>
+        r.processType.toLowerCase() === processTypeLower && r.size.toLowerCase() === processSize.toLowerCase());
       rates.forEach(r => {
         this.addCostRow({
           description: `${process.processName} - Contractor`,
@@ -638,6 +662,9 @@ App.BOM = {
 
       const costNote = rates.length > 0 ? ` and ${rates.length} contractor cost line(s)` : ' (no contractor rate card entry found for this process — add a cost line manually if needed)';
       App.Utils.showToast(`Imported "${process.processName}" recipe${costNote}.`, false);
+      if (unconverted.length > 0) {
+        App.Utils.showToast(`Fill in the quantity in Base Units, which these can't be converted to: ${unconverted.join(', ')}.`, true);
+      }
     } catch (err) {
       App.Utils.showToast(err.message || 'Failed to import process', true);
     } finally {
@@ -649,7 +676,7 @@ App.BOM = {
   // Creates a new "Process Group" card. If `components` is provided,
   // populates it with a row per component; otherwise adds a single empty
   // starter row.
-  addGroup(groupName = '', components = null) {
+  addGroup(groupName = '', components = null, rowOptions = {}) {
     const container = document.getElementById('bomGroupsContainer');
     if (!container) return null;
 
@@ -697,7 +724,7 @@ App.BOM = {
     container.insertAdjacentHTML('beforeend', cardHtml);
 
     if (components && components.length > 0) {
-      components.forEach(comp => this.addRow(groupId, comp));
+      components.forEach(comp => this.addRow(groupId, comp, rowOptions));
     } else {
       this.addRow(groupId);
     }
@@ -756,6 +783,7 @@ App.BOM = {
     if (form) form.reset();
 
     document.getElementById('bomProductId').value = '';
+    App.Utils.keepVersion('bomForm', null);
     document.getElementById('bomVisibleProductId').value = 'Generating...';
     document.getElementById('bomFormTitle').innerText = 'Create Product BOM';
     document.getElementById('bomSubmitBtn').innerText = 'Save Product BOM';
@@ -791,6 +819,7 @@ App.BOM = {
     if (form) form.reset();
 
     document.getElementById('bomProductId').value = bom.productId;
+    App.Utils.keepVersion('bomForm', bom);
     document.getElementById('bomVisibleProductId').value = bom.productId;
     document.getElementById('bomProductName').value = bom.productName;
     document.getElementById('bomRemarks').value = bom.remarks || '';
@@ -798,7 +827,7 @@ App.BOM = {
     document.getElementById('bomSubmitBtn').innerText = 'Update Product BOM';
 
     this.clearGroupsContainer();
-    this.renderGroupedComponents(bom.components);
+    this.renderGroupedComponents(bom.components, { asSaved: true });
 
     this.populateCostRows(bom.additionalCosts);
     this.populateImportProcessSelect();
@@ -823,6 +852,7 @@ App.BOM = {
 
   // Opens the Create modal pre-filled with another BOM's contents, but
   // with a freshly generated Product ID, so it can be saved as a new BOM.
+  // A new recipe is costed at the vendors' rates of today, unlike an edit.
   async openDuplicateModal(idx) {
     const bom = App.State.globalBOMs[idx];
     if (!bom) return;
@@ -831,6 +861,7 @@ App.BOM = {
     if (form) form.reset();
 
     document.getElementById('bomProductId').value = '';
+    App.Utils.keepVersion('bomForm', null);
     document.getElementById('bomVisibleProductId').value = 'Generating...';
     document.getElementById('bomProductName').value = bom.productName;
     document.getElementById('bomRemarks').value = bom.remarks || '';
@@ -878,7 +909,10 @@ App.BOM = {
     );
   },
 
-  addRow(groupId, compData = null) {
+  // `asSaved`: compData is a line of the recipe being edited, and opens as it
+  // was saved. A recipe opened to correct its remarks used to take the
+  // vendors' rates of today, and the item's own narration, on its way back.
+  addRow(groupId, compData = null, { asSaved = false } = {}) {
     const tbody = document.getElementById(`${groupId}_items`);
     if (!tbody) return;
 
@@ -940,7 +974,11 @@ App.BOM = {
     if (compData) {
       const selectEl = rowEl.querySelector('.comp-item-select');
       if (selectEl && selectEl.value !== "") {
-        this.handleItemChange(rowId, selectEl.value, compData.vendor, compData.rate);
+        this.handleItemChange(rowId, selectEl.value, compData.vendor, compData.rate, asSaved);
+        // What the line itself says, over the item's own narration.
+        if (compData.narration || asSaved) {
+          rowEl.querySelector('.comp-narration').value = compData.narration || '';
+        }
       }
     }
   },
@@ -1099,7 +1137,11 @@ App.BOM = {
     }
   },
 
-  handleItemChange(rowId, itemIdx, selectedVendor = null, selectedRate = null) {
+  // `keepRate`: selectedVendor and selectedRate are what the recipe was saved
+  // with, and stay chosen. Where the vendor asks another rate today, both are
+  // offered. A vendor who is no longer on the item's list keeps the saved rate
+  // in the Custom fields, as before.
+  handleItemChange(rowId, itemIdx, selectedVendor = null, selectedRate = null, keepRate = false) {
     const row = document.getElementById(rowId);
     if (!row) return;
 
@@ -1145,36 +1187,64 @@ App.BOM = {
     let radioHtml = '';
     let hasMatchingRadio = false;
 
-    if (item.vendors && item.vendors.length > 0) {
-      item.vendors.forEach((v, vIdx) => {
-        let checkedAttr = '';
-        if (selectedVendor && selectedVendor.toLowerCase() === v.vendor.toLowerCase()) {
-          checkedAttr = 'checked';
-          hasMatchingRadio = true;
-        } else if (!selectedVendor && vIdx === 0) {
-          checkedAttr = 'checked';
-        }
+    const hasVendors = !!(item.vendors && item.vendors.length > 0);
+    const savedRate = keepRate ? toNumber(selectedRate) : null;
+    // A line saved without a vendor: not the first vendor's to take. One with
+    // nothing to choose from and no rate either opens the Custom fields.
+    let offerSaved = keepRate && !selectedVendor && (hasVendors || savedRate > 0);
 
+    if (hasVendors) {
+      item.vendors.forEach((v, vIdx) => {
         // BOM costing multiplies this rate by qtyPerProduct, which is in
         // the item's Base Unit (e.g. Pcs) -- so the radio value must
         // carry ratePerBaseUnit, not the as-quoted v.rate (which may be
         // per Gross/Kg/etc.). The label still shows the as-quoted rate.
-        const ratePerBaseUnit = (v.ratePerBaseUnit !== undefined && v.ratePerBaseUnit !== null)
+        let ratePerBaseUnit = (v.ratePerBaseUnit !== undefined && v.ratePerBaseUnit !== null)
           ? v.ratePerBaseUnit
           : v.rate;
+
+        let checkedAttr = '';
+        let today = '';
+        if (selectedVendor && selectedVendor.toLowerCase() === v.vendor.toLowerCase()) {
+          hasMatchingRadio = true;
+          if (!keepRate) {
+            checkedAttr = 'checked';
+          } else if (Math.abs(ratePerBaseUnit - savedRate) < 0.00005) {
+            // The same rate, as it is shown: saved again to the digit.
+            checkedAttr = 'checked';
+            ratePerBaseUnit = savedRate;
+          } else {
+            offerSaved = true;
+            today = ' <span class="text-muted">today</span>';
+          }
+        } else if (!selectedVendor && !keepRate && vIdx === 0) {
+          checkedAttr = 'checked';
+        }
+
         const rateHint = Math.abs(ratePerBaseUnit - v.rate) > 0.0001
-          ? ` <span class="text-muted">(${formatCurrency(ratePerBaseUnit)}/${escapeHtml(item.baseUnit || 'Pcs')})</span>`
+          ? ` <span class="text-muted">(${formatRate(ratePerBaseUnit)}/${escapeHtml(item.baseUnit || 'Pcs')})</span>`
           : '';
 
         radioHtml += `
       <div class="form-check mb-1">
         <input class="form-check-input rate-radio" type="radio" name="rate_vendor_${rowId}" id="${rowId}_v_${vIdx}" value="${escapeHtml(v.vendor)}|${ratePerBaseUnit}" ${checkedAttr} onchange="App.BOM.calculateCost()">
         <label class="form-check-label small text-dark" for="${rowId}_v_${vIdx}">
-          <strong>${escapeHtml(v.vendor)}</strong>: ${formatCurrency(v.rate)}${rateHint}
+          <strong>${escapeHtml(v.vendor)}</strong>: ${formatRate(v.rate)}${rateHint}${today}
         </label>
       </div>
     `;
       });
+    }
+
+    if (offerSaved) {
+      radioHtml = `
+      <div class="form-check mb-1">
+        <input class="form-check-input rate-radio" type="radio" name="rate_vendor_${rowId}" id="${rowId}_saved" value="${escapeHtml(selectedVendor || '')}|${savedRate}" checked onchange="App.BOM.calculateCost()">
+        <label class="form-check-label small text-dark" for="${rowId}_saved">
+          <strong>${escapeHtml(selectedVendor || 'No vendor')}</strong>: ${formatRate(savedRate)}/${escapeHtml(item.baseUnit || 'Pcs')} <span class="badge bg-light text-dark border">Saved in this recipe</span>
+        </label>
+      </div>
+    ${radioHtml}`;
     }
 
     const customId = `${rowId}_custom`;
@@ -1182,7 +1252,7 @@ App.BOM = {
     let customVendorVal = customChecked ? selectedVendor : '';
     let customRateVal = customChecked ? selectedRate : '';
 
-    if (!item.vendors || item.vendors.length === 0) {
+    if (!hasVendors && !offerSaved) {
       customChecked = 'checked';
     }
 
@@ -1197,7 +1267,7 @@ App.BOM = {
 
     <div class="custom-fields-box mt-1 p-2 bg-light rounded" style="border: 1px dashed #cbd5e1;" ${customChecked ? '' : 'hidden'}>
       <select class="form-select form-select-sm mb-1 custom-vendor-select">${preVendorOption}</select>
-      <input type="number" class="form-control form-control-sm custom-rate-input" placeholder="Rate (₹)" min="0" step="0.01" value="${customRateVal}" oninput="App.BOM.calculateCost()">
+      <input type="number" class="form-control form-control-sm custom-rate-input" placeholder="Rate (₹)" min="0" step="any" value="${customRateVal}" oninput="App.BOM.calculateCost()">
     </div>
   </div>
 `;
@@ -1254,7 +1324,7 @@ App.BOM = {
     </td>
     <td>
       <div class="input-group">
-        <input type="number" class="form-control cost-rate" placeholder="0.00" min="0" step="0.01" value="${rate}" oninput="App.BOM.calculateCost()">
+        <input type="number" class="form-control cost-rate" placeholder="0.00" min="0" step="any" value="${rate}" oninput="App.BOM.calculateCost()">
         <button type="button" class="btn btn-outline-secondary btn-sm" title="Fill rate from this contractor's rate card" onclick="App.BOM.useContractorRate('${rowId}')">Use Rate</button>
       </div>
     </td>
@@ -1275,7 +1345,9 @@ App.BOM = {
 
     const $select = window.jQuery(selectEl);
     if ($select.data('select2')) $select.select2('destroy');
-    selectEl.innerHTML = '';
+    // The blank choice comes first: without one the browser picks the first
+    // contractor in the list, and a form left alone saves that one.
+    selectEl.innerHTML = '<option value=""></option>';
     if (currentValue) selectEl.add(new Option(App.Utils.formatNameCase(currentValue), currentValue, true, true));
 
     const $parentModal = $select.closest('.modal');
@@ -1454,6 +1526,7 @@ App.BOM = {
     return {
       formData: {
         productId,
+        expectedVersion: document.querySelector('#bomForm [name="expectedVersion"]')?.value || '',
         productName,
         remarks,
         components: JSON.stringify(components),
@@ -1567,6 +1640,8 @@ document.addEventListener('DOMContentLoaded', function () {
             await App.BOM.loadData();
             await App.BOM.openCreateModal();
           }
+        } else if (response.data?.recordChanged) {
+          await App.BOM.loadData();
         }
         App.Utils.showToast(response.message, !response.success, response.success
           ? { type: 'bom', value: response.data?.product?.productId || formData.productId }

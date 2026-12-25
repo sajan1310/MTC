@@ -157,7 +157,7 @@ App.Issue = {
         : '<span class="text-muted">—</span>';
 
       return `
-      <tr>
+      <tr data-issue-key="${escapeHtml(key)}">
         <td class="text-center">
           <input type="checkbox" class="form-check-input issue-select-chk" data-key="${escapeHtml(key)}" ${checkedAttr} onchange="App.Issue.onRowSelectChange()">
         </td>
@@ -169,15 +169,15 @@ App.Issue = {
         <td class="text-center fw-bold">${escapeHtml(String(iss.totalQty ?? 0))}</td>
         <td class="text-center">
           <button class="btn btn-sm btn-outline-primary w-100 mb-1"
-                  onclick="App.Issue.openEditModal('${escapeHtml(key)}')">Edit</button>
+                  onclick="App.Issue.openEditModal(this.closest('tr').dataset.issueKey)">Edit</button>
           <button class="btn btn-sm btn-outline-dark w-100 mb-1"
-                  onclick="App.Issue.print('${escapeHtml(key)}')">Print</button>
+                  onclick="App.Issue.print(this.closest('tr').dataset.issueKey)">Print</button>
           <button class="btn btn-sm btn-outline-success w-100 mb-1"
-                  onclick="App.Issue.downloadPDF('${escapeHtml(key)}', this)">Download PDF</button>
+                  onclick="App.Issue.downloadPDF(this.closest('tr').dataset.issueKey, this)">Download PDF</button>
           <button class="btn btn-sm btn-outline-secondary w-100 mb-1"
-                  onclick="App.Issue.share('${escapeHtml(key)}', this)">Share</button>
+                  onclick="App.Issue.share(this.closest('tr').dataset.issueKey, this)">Share</button>
           <button class="btn btn-sm btn-danger w-100"
-                  onclick="App.Issue.deleteSingle('${escapeHtml(key)}')">Delete</button>
+                  onclick="App.Issue.deleteSingle(this.closest('tr').dataset.issueKey)">Delete</button>
         </td>
       </tr>`;
     }).join('');
@@ -327,6 +327,7 @@ App.Issue = {
     this.resetToCreateMode();
 
     document.getElementById('issueExistingId').value = iss.issueId;
+    App.Utils.keepVersion('issueStockForm', iss);
     document.getElementById('issueDateInput').value = dateToInputValue(iss.dateRaw, iss.date);
     document.getElementById('issueIssuedTo').value = iss.issuedTo || '';
     document.getElementById('issueReferenceInput').value = iss.reference || '';
@@ -361,9 +362,9 @@ App.Issue = {
       <td><input type="text" class="form-control i-item-name" list="itemList" value="${escapeHtml(item.name || '')}" required placeholder="Item name"></td>
       <td><input type="text" class="form-control i-item-size" list="sizeList-${rowUid}" value="${escapeHtml(item.size || '')}" placeholder="Size">
           <datalist class="row-size-list" id="sizeList-${rowUid}"></datalist></td>
-      <td><input type="number" class="form-control i-item-qty" step="0.01" value="${escapeHtml(String(item.qty ?? ''))}" required min="0.01" placeholder="Qty"></td>
+      <td><input type="number" class="form-control i-item-qty" step="any" value="${escapeHtml(String(item.qty ?? ''))}" required min="0.0001" placeholder="Qty"></td>
       <td><input type="text" class="form-control item-unit" list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
-      <td><input type="number" class="form-control i-item-rate" min="0" step="0.01" value="${escapeHtml(String(item.rate ?? ''))}" placeholder="Optional"></td>
+      <td><input type="number" class="form-control i-item-rate" min="0" step="any" value="${escapeHtml(String(item.rate ?? ''))}" placeholder="Optional"></td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>
     </tr>`;
   },
@@ -409,6 +410,8 @@ App.Issue = {
         await this.loadData();
         if (typeof App.Production !== 'undefined') App.Production.renderAllActivity();
         this.enterSavedMode(res.data.issueId);
+      } else if (res?.data?.recordChanged) {
+        await this.loadData();
       }
     } catch (err) {
       App.Utils.showToast(err.message || 'Failed to issue stock.', true);
@@ -462,6 +465,7 @@ App.Issue = {
     if (savedId) savedId.value = '';
     const existingId = document.getElementById('issueExistingId');
     if (existingId) existingId.value = '';
+    App.Utils.keepVersion('issueStockForm', null);
     this.setFormReadOnly(false);
     const title = document.getElementById('issueModalTitle');
     if (title) title.innerHTML = '<i class="bi bi-box-arrow-up me-2"></i>Issue Stock';
@@ -535,7 +539,8 @@ document.addEventListener('DOMContentLoaded', function () {
       App.Utils.applyDependentSizeList(e.target, '.i-item-size');
     }
     // A line is in its item's Base Unit unless the operator picks another.
-    if (e.target.matches('#issueItemsBody .i-item-name, #issueItemsBody .i-item-size')) {
+    if (e.target.matches('#issueItemsBody .i-item-name, #issueItemsBody .i-item-size, #issueItemsBody .item-unit')) {
+      App.Utils.followItemSize(e.target, '.i-item-name', '.i-item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.i-item-name', '.i-item-size', '.item-unit');
     }
   });

@@ -383,6 +383,9 @@ def is_open(status) -> bool:
 # ─────────────────────────────────────────────────────────────────────────
 
 
+_REST_REMARKS = "Rest of the lot, on completion"
+
+
 def _receipt_remarks(receipt: dict, lot_qty) -> str:
     text = f"Received {fmt_qty(receipt['qty'])} of {fmt_qty(lot_qty)}"
     if receipt["remarks"]:
@@ -443,7 +446,7 @@ def pool_rows(cur, completed_lots: list, extra_fetch) -> list:
                 piece = dict(row)
                 lot_remarks = str(row.get("remarks") or "")
                 piece.update(
-                    remarks="Rest of the lot, on completion"
+                    remarks=_REST_REMARKS
                     + (f" -- {lot_remarks}" if lot_remarks else ""),
                     _receipt_shape=shape,
                     _receipt_amounts=rest,
@@ -458,54 +461,90 @@ def pool_rows(cur, completed_lots: list, extra_fetch) -> list:
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# Lots that are not Completed but have received something
+# What a lot received in parts has used up
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def partly_received_lots(cur, columns: str) -> list:
-    """(row, shape, received) for each live lot that is not Completed and has
-    receipts. `columns` must include id, qty and color_breakdown."""
-    lot_ids = lot_ids_with_receipts(cur)
-    if not lot_ids:
-        return []
-    _receipts, _lines, production_table = _tables()
-    cur.execute(
-        f"SELECT {columns} FROM {production_table} "
-        "WHERE deleted_at IS NULL AND lower(status) <> 'completed' AND id = ANY(%s)",
-        (lot_ids,),
-    )
-    rows = cur.fetchall()
-    receipts_by_lot = load_receipts(cur, [row["id"] for row in rows])
-    out = []
-    for row in rows:
-        receipts = receipts_by_lot.get(row["id"])
-        if not receipts:
-            continue
-        out.append(
-            (
-                row,
-                LotShape(row["color_breakdown"], row["qty"]),
-                received_amounts(receipts),
-            )
-        )
-    return out
+def used_up_at(receipt: dict, lot_date):
+    """When a receipt took its materials off Items Stock: its own time, for
+    one entered on the lot's own date, and None -- the lot's own moment -- for
+    any other.
+
+    The rule the Completed click goes by (stock_service._LOT_STOCK_MOMENT_SQL),
+    a receipt being the lot finished in part: a count taken earlier that day
+    still had its parts on the shelf, and one taken on a later day, with the
+    materials out since the lot's date, did not."""
+    entered = receipt["createdAt"]
+    same_day = entered.date() == receipt["date"] and receipt["date"] <= lot_date
+    return entered if same_day else None
 
 
 def component_shares(cur) -> dict:
-    """{lot id: {component index: share}} -- how much of each ITEM component
-    a partly received, not-Completed lot has used up. stock_service scales
-    those components by these, at the lot's own moment."""
-    shares: dict = {}
-    for row, shape, received in partly_received_lots(
-        cur, "id, qty, color_breakdown, components_consumed"
-    ):
-        per_index = {}
-        for index, comp in enumerate(row["components_consumed"] or []):
-            if not isinstance(comp, dict):
-                continue
-            share = shape.share(comp.get("colorGroup"), received)
-            if share:
-                per_index[index] = share
-        if per_index:
-            shares[row["id"]] = per_index
-    return shares
+    """{lot id: [(moment, remarks, {component index: share}), ...]} -- how much
+    of each ITEM component a lot received in parts has used up, by when it did
+    (used_up_at). stock_service scales those components by these.
+
+    Lots not Completed, and Completed ones with a receipt that has a moment of
+    its own: their list ends with the rest of the lot, used up when it was
+    completed. Judged whole by that click, what a count in between had seen
+    gone came off a second time (40 of 100 received, counted, completed: 855
+    where 895 was on the shelf). Every other Completed lot goes by one moment,
+    and is not listed."""
+    receipts_table, _lines, production_table = _tables()
+    if not (receipts_table and production_table):
+        return {}
+    cur.execute(
+        f"""
+        SELECT p.id, p.status, p.production_date, p.qty, p.color_breakdown,
+               p.components_consumed
+          FROM {production_table} p
+         WHERE p.deleted_at IS NULL
+           AND EXISTS (
+                SELECT 1 FROM {receipts_table} r
+                 WHERE r.production_id = p.id AND r.deleted_at IS NULL
+                   AND (lower(p.status) <> 'completed'
+                        OR (r.created_at::date = r.receipt_date
+                            AND r.receipt_date <= p.production_date))
+           )
+        """
+    )
+    rows = cur.fetchall()
+    receipts_by_lot = load_receipts(cur, [row["id"] for row in rows])
+    parts_by_lot: dict = {}
+    for row in rows:
+        shape = LotShape(row["color_breakdown"], row["qty"])
+        components = {
+            index: comp
+            for index, comp in enumerate(row["components_consumed"] or [])
+            if isinstance(comp, dict)
+        }
+
+        def shares(receipts):
+            amounts = received_amounts(receipts)
+            by_index = {
+                index: shape.share(comp.get("colorGroup"), amounts)
+                for index, comp in components.items()
+            }
+            return {index: share for index, share in by_index.items() if share}
+
+        parts, others = [], []
+        for receipt in receipts_by_lot.get(row["id"], []):
+            moment = used_up_at(receipt, row["production_date"])
+            if moment is None:
+                others.append(receipt)
+            else:
+                remarks = _receipt_remarks(receipt, row["qty"])
+                parts.append((moment, remarks, shares([receipt])))
+        if is_completed(row["status"]):
+            rest = {
+                index: 1.0 - sum(part[2].get(index, 0.0) for part in parts)
+                for index in components
+            }
+            rest = {i: s for i, s in rest.items() if abs(s) > _QTY_TOLERANCE}
+            parts.append((None, _REST_REMARKS, rest))
+        elif others:
+            total = fmt_qty(sum(receipt["qty"] for receipt in others))
+            remarks = f"Received {total} of {fmt_qty(row['qty'])}"
+            parts.append((None, remarks, shares(others)))
+        parts_by_lot[row["id"]] = parts
+    return parts_by_lot

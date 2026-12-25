@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 from app.erp.services import backup_service
@@ -244,6 +245,38 @@ class TestBackupService(unittest.TestCase):
 
         self.assertNotEqual(res["status"], "FAILED")
         self.assertTrue(res["snapshot_verified"])
+
+    def test_a_failed_backup_is_tried_again_within_hours(self):
+        """It counted as that night's backup, so the site went a day without."""
+        cur = MagicMock()
+        cur.fetchone.return_value = [True]
+        connection = MagicMock()
+        connection.__enter__.return_value = (MagicMock(), cur)
+
+        def runs(status, hours_ago):
+            when = datetime.now() - timedelta(hours=hours_ago)
+            last = {"status": status, "timestamp": when.isoformat()}
+            with (
+                patch.object(
+                    backup_service.database, "get_conn", return_value=connection
+                ),
+                patch.object(
+                    backup_service, "_read_run_state", return_value={"result": last}
+                ),
+                patch.object(backup_service, "_execute_backup_run") as execute,
+                patch("app.erp.mutations.prune_old_mutations", return_value=0),
+                patch(
+                    "app.erp.services.activity_service.prune_old_activity",
+                    return_value=0,
+                ),
+            ):
+                backup_service._run_scheduled_backup_safely()
+            return execute.called
+
+        self.assertFalse(runs("FAILED", 0.5))
+        self.assertTrue(runs("FAILED", 1.1))
+        self.assertFalse(runs("SUCCESS", 23))
+        self.assertTrue(runs("SUCCESS", 24.1))
 
     def test_rpc_get_backup_status(self):
         res = backup_service.rpc_get_backup_status()

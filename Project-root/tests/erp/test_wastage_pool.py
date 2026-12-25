@@ -20,6 +20,9 @@ import psycopg2.extras
 import database
 from app.erp.services import warehouse_service
 
+from .lot_prefix import lot_prefix
+from .on_file import item_on_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -35,7 +38,7 @@ def _unique_name(prefix: str) -> str:
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("PaintedFrame"),
         "sequence": 1,
         "isFinalStage": False,
@@ -177,7 +180,7 @@ def test_editing_and_deleting_pool_wastage_rebuilds_the_bucket(erp_client):
     # An edit that takes the record off the pool entirely has to rebuild it
     # too, or the bucket stays down by units nothing takes any more.
     item_line = {
-        "name": _unique_name("Paint"),
+        "name": item_on_file(erp_client, "Paint"),
         "qty": 2,
         "unit": "Pcs",
         "reason": "Spilt",
@@ -316,7 +319,7 @@ def test_a_line_is_stored_under_its_buckets_own_spelling(erp_client):
 def test_wastage_data_says_where_each_line_came_from(erp_client):
     payload, _ = _seed(erp_client, 50, "Blue-White")
     name = payload["outputItemName"]
-    paint = _unique_name("Paint")
+    paint = item_on_file(erp_client, "Paint")
 
     body = _log(
         erp_client,

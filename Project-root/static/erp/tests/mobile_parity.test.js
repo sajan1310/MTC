@@ -136,11 +136,12 @@ const DESKTOP_ONLY = {
   importStockData: 'Stock',
   keepOrphanItem: 'Items → Sync Review',
   keepOrphanItemsBulk: 'Items → Sync Review',
+  getDuplicateItems: 'Items → Merge Duplicates',
   mergeItemEdit: 'Items → Sync Review',
   mergeSelectedItems: 'Items → Sync Review',
   refreshProcessComponentsFromItemsMaster: 'Products & Processes',
   refreshProductionComponentsFromItemsMaster: 'Production',
-  runScheduledItemCleanup: 'Items → Sync Review',
+  runScheduledItemCleanup: 'Items → Merge Duplicates',
   saveLogo: 'Settings → Logo',
   syncVendorsFromPOHistory: 'Vendors',
 };

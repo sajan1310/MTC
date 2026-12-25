@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -103,6 +105,47 @@ def test_save_po_edit_replaces_lines_and_preserves_date_when_omitted(erp_client)
     assert len(match["items"]) == 1
     assert match["items"][0]["name"] == item2
     assert match["poDateRaw"] == "2026-01-01"  # preserved, not overwritten to today
+
+
+def test_a_po_edit_keeps_the_fields_it_does_not_send(erp_client):
+    """The phone's form has no Description and no Supplier PO Remarks, and
+    correcting the Remarks there cleared both."""
+    lines = [{"name": _unique_name("Tube"), "qty": 10, "price": 90}]
+    form = {"vendor": _unique_name("Vendor"), "poDate": "2026-12-01", "items": lines}
+    number = _rpc(
+        erp_client,
+        "savePO",
+        [
+            {
+                **form,
+                "contact": "98765 43210",
+                "poDescription": "Deliver to the back gate",
+                "supplierRemarks": "Quote 441",
+                "poRemarks": "first",
+            }
+        ],
+        mutation=True,
+    ).get_json()["data"]["poNumber"]
+
+    def saved():
+        listed = _rpc(erp_client, "getPOData").get_json()["data"]
+        po = next(p for p in listed if p["poNumber"] == number)
+        return [
+            po[k] for k in ("contact", "poDescription", "supplierRemarks", "poRemarks")
+        ]
+
+    edit = {**form, "existingPoNumber": number}
+    _rpc(erp_client, "savePO", [{**edit, "poRemarks": "corrected"}], mutation=True)
+    assert saved() == [
+        "98765 43210",
+        "Deliver to the back gate",
+        "Quote 441",
+        "corrected",
+    ]
+
+    # Sent blank, a field is cleared.
+    _rpc(erp_client, "savePO", [{**edit, "poDescription": ""}], mutation=True)
+    assert saved() == ["98765 43210", "", "Quote 441", "corrected"]
 
 
 def test_save_po_returns_fresh_row_for_in_place_patch(erp_client):
@@ -768,6 +811,117 @@ def test_identical_lines_still_open_are_suggested_and_counted(erp_client):
     # The open twin was counted: 1000 Pcs at Rs 2 leave the dashboard.
     assert after["openPoCount"] == before["openPoCount"] - 1
     assert after["openPoValue"] == round(before["openPoValue"] - 2000, 2)
+
+
+def _billed_in_dozens(client, ordered, billed):
+    """POs for `ordered` Pcs of one item each, and a bill for `billed` Dozen of
+    it, split between them as the bill form does. Returns (parts, POs)."""
+    dozen = _unique_name("Dz")
+    unit = {"unitName": dozen, "family": "Count", "factorToBase": 12}
+    vendor, item = _unique_name("RoundVendor"), _unique_name("RoundItem")
+    line = {"name": item, "size": ""}
+
+    def save(method, form):
+        body = _rpc(client, method, [form], mutation=True).get_json()
+        assert body["success"] is True, body["message"]
+        return body
+
+    save("saveUnit", unit)
+    numbers = [
+        save(
+            "savePO",
+            {
+                "vendor": vendor,
+                "poDate": "01/01/2026",
+                "items": [{**line, "qty": qty, "unit": "Pcs", "price": 10}],
+            },
+        )["data"]["poNumber"]
+        for qty in ordered
+    ]
+    row = {**line, "rowIndex": 0, "qty": billed, "unit": dozen, "price": 120}
+    [match] = _rpc(
+        client, "suggestPoAllocations", [vendor, [row], "05/01/2026"]
+    ).get_json()["data"]
+    parts = _claimed(match)
+    if match["unmatchedQty"]:
+        parts.append(("DIRECT", match["unmatchedQty"]))
+    message = save(
+        "saveBill",
+        {
+            "vendor": vendor,
+            "billNumber": _unique_name("RoundBill"),
+            "billDate": "05/01/2026",
+            "items": [
+                {**line, "qty": qty, "unit": dozen, "price": 120, "po": po}
+                for po, qty in parts
+            ],
+        },
+    )["message"]
+    assert "Warning" not in message
+    return [qty for _po_number, qty in parts], [_po(client, n) for n in numbers]
+
+
+@pytest.mark.parametrize(
+    "ordered, billed, parts",
+    [
+        ([100], 10, [8.3333, 1.6667]),
+        ([100, 20], 10, [8.3333, 1.6667]),
+        # 3.3333 three times over would be a bill for 9.9999.
+        ([40, 40, 40], 10, [3.3333, 3.3333, 3.3334]),
+    ],
+)
+def test_a_bill_split_in_dozens_completes_orders_in_pieces(
+    erp_client, ordered, billed, parts
+):
+    """8.3333 Dozen of an order for 100 left 0.0004 of a piece to come: the PO
+    stayed Partially Received, and the next bill was offered it."""
+    saved, pos = _billed_in_dozens(erp_client, ordered, billed)
+
+    assert saved == parts
+    assert sum(saved) == pytest.approx(billed, abs=1e-9)
+    assert [po["status"] for po in pos] == ["Completed"] * len(ordered)
+    lines = [po["items"][0] for po in pos]
+    assert [(i["receivedQty"], i["pendingQty"]) for i in lines] == [
+        (qty, 0) for qty in ordered
+    ]
+    vendor, item = pos[0]["vendor"], lines[0]["name"]
+    more = [{"rowIndex": 0, "name": item, "qty": 1, "price": 10}]
+    [match] = _rpc(
+        erp_client, "suggestPoAllocations", [vendor, more, "06/01/2026"]
+    ).get_json()["data"]
+    assert (match["allocations"], match["unmatchedQty"]) == ([], 1)
+
+
+def test_goods_that_are_really_short_stay_pending(erp_client):
+    _saved, [po] = _billed_in_dozens(erp_client, [100], 8.25)
+
+    assert po["status"] == "Partially Received"
+    assert po["items"][0]["pendingQty"] == 1
+
+
+def test_raising_an_order_billed_in_dozens_strands_nothing(erp_client):
+    """Compared as billed, not as counted: 100 against an order of 100 is
+    99.9996 against one of 200."""
+    _saved, [po] = _billed_in_dozens(erp_client, [100], 10)
+    line = {**po["items"][0], "qty": 200}
+    body = _rpc(
+        erp_client,
+        "savePO",
+        [
+            {
+                "poNumber": po["poNumber"],
+                "existingPoNumber": po["poNumber"],
+                "vendor": po["vendor"],
+                "poDate": "01/01/2026",
+                "items": [line],
+            }
+        ],
+        mutation=True,
+    ).get_json()
+
+    assert body["success"] is True, body["message"]
+    assert "Warning" not in body["message"]
+    assert _po(erp_client, po["poNumber"])["items"][0]["qty"] == 200
 
 
 def test_save_po_says_when_a_line_is_repeated(erp_client):

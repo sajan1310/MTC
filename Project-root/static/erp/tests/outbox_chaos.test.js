@@ -48,6 +48,8 @@ function loadAsGlobal(relPath, exportName) {
 }
 
 describe('Phase 6 outbox chaos scenarios (real api.js + offline-cache.js + mobile.js)', () => {
+  const stickies = () => [...document.querySelectorAll('.mb-toast-sticky .mb-toast-text')].map(el => el.textContent);
+
   let scenarios;
   let callLog;
 
@@ -62,7 +64,15 @@ describe('Phase 6 outbox chaos scenarios (real api.js + offline-cache.js + mobil
 
     scenarios = [];
     callLog = [];
+    document.head.innerHTML = '<meta name="csrf-token" content="tok">';
     global.fetch = jest.fn(async (url, opts) => {
+      // Whose session it is: asked before anything is sent (shared_phone.test.js).
+      if (url === '/api/erp/csrf-token') {
+        return {
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: async () => ({ success: true, data: { csrfToken: 'tok', userId: '1' } })
+        };
+      }
       const body = JSON.parse(opts.body);
       callLog.push({ method: url.split('/').pop(), args: body.args, mutationId: opts.headers['X-Mutation-Id'] });
       const next = scenarios.shift();
@@ -157,5 +167,100 @@ describe('Phase 6 outbox chaos scenarios (real api.js + offline-cache.js + mobil
     const after = await OfflineCache.outbox.listAll();
     expect(after[0].status).toBe('pending');
     expect(after[0].mutationId).not.toBe(originalId); // the whole point of this test
+  });
+
+  test('a queued save whose replay ends in a gateway error keeps its id through Retry: it may have been stored', async () => {
+    const id = Api.newMutationId();
+    await OfflineCache.outbox.enqueue(id, 'saveReturn', [{ qty: 1 }]);
+    scenarios = [{ type: 'http-error', status: 502 }];
+    await MApp.Outbox.flush();
+    const [entry] = await OfflineCache.outbox.listAll();
+    expect(entry.status).toBe('failed');
+
+    scenarios = [{ type: 'network-error' }];
+    await MApp.SyncIssues.retry(entry.id);
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(callLog.map(c => c.mutationId)).toEqual([id, id]);
+
+    // Refused by the app itself in the end: now a Retry is a new attempt.
+    scenarios = [{ type: 'success', body: { success: false, message: 'No such vendor.' } }, { type: 'network-error' }];
+    await MApp.Outbox.flush();
+    await MApp.SyncIssues.retry(entry.id);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(callLog[2].mutationId).toBe(id);
+    expect(callLog[3].mutationId).not.toBe(id);
+  });
+
+  test('a save whose answer is cut off halfway waits in the outbox like one that got none', async () => {
+    global.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => { throw new TypeError('network error'); } }));
+    const id = Api.actionId('saveReturn', { qty: 1 });
+    const err = await Api.mutateWithId('saveReturn', id, { qty: 1 }).catch(e => e);
+    expect(await MApp.Outbox.keep(err, id, 'saveReturn', [{ qty: 1 }])).toBe(true);
+    expect((await OfflineCache.outbox.listAll()).map(e => e.mutationId)).toEqual([id]);
+  });
+
+  test('a phone with no storage left does not say that it kept the entry', async () => {
+    const full = Object.assign(new Error('The quota has been exceeded.'), { name: 'QuotaExceededError' });
+    const { IDBObjectStore } = require('fake-indexeddb');
+    const add = jest.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(() => { throw full; });
+    const lost = Object.assign(new Error('Failed to fetch'), { isNetworkError: true });
+
+    expect(await MApp.Outbox.keep(lost, Api.newMutationId(), 'saveReturn', [{ qty: 1 }])).toBe(false);
+    expect(lost.message).toMatch(/It is not saved/);
+    add.mockRestore();
+
+    // Room for the request, none by the time it is written: only the end of
+    // the transaction tells.
+    const put = IDBObjectStore.prototype.add;
+    jest.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (...args) {
+      const req = put.apply(this, args);
+      this.transaction.abort();
+      return req;
+    });
+    expect(await OfflineCache.outbox.enqueue(Api.newMutationId(), 'saveReturn', [{ qty: 1 }])).toBe(false);
+    jest.restoreAllMocks();
+    expect(await OfflineCache.outbox.listAll()).toEqual([]);
+
+    // A failure that wasn't the connection is not for the outbox at all.
+    expect(await MApp.Outbox.keep(new Error('HTTP 504'), Api.newMutationId(), 'saveReturn', [{ qty: 1 }])).toBe(false);
+    expect(await MApp.Outbox.keep(Object.assign(new Error(), { isNetworkError: true }), Api.newMutationId(), 'saveReturn', [{ qty: 1 }])).toBe(true);
+    expect(await OfflineCache.outbox.listAll()).toHaveLength(1);
+  });
+
+  describe('what the server warned about in an entry it saved', () => {
+    const OVER = 'Bill #7 (Acme) recorded successfully. Warning: 450 over what was ordered.';
+    const NOTE = 'Dispatch "DSP-3" recorded successfully. Note: PI / Estimate "ORD-1" has no line for "Bell".';
+
+    beforeEach(() => { document.body.innerHTML = '<div id="mapp-toast-stack"></div>'; });
+
+    test('is shown when the queue has gone out, and counts as nothing left to do', async () => {
+      for (const n of [1, 2, 3]) await OfflineCache.outbox.enqueue(Api.newMutationId(), 'saveReturn', [{ qty: n }]);
+      scenarios = [OVER, 'Return recorded successfully.', NOTE].map(message => (
+        { type: 'success', body: { success: true, data: {}, message } }));
+
+      await MApp.Outbox.flush();
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(stickies()).toEqual([`${OVER}\n${NOTE}`]);
+      expect(await OfflineCache.outbox.listAll()).toEqual([]);
+    });
+
+    test('waits for the operator when the entry went out with the app closed', async () => {
+      // What the service worker leaves behind (mobile-sw.js).
+      await OfflineCache.outbox.enqueue(Api.newMutationId(), 'saveReturn', [{ qty: 1 }]);
+      const [entry] = await OfflineCache.outbox.listAll();
+      await OfflineCache.outbox.markSaved(entry.id, OVER);
+      expect(await OfflineCache.outbox.listPending()).toEqual([]);
+      expect(await OfflineCache.outbox.countPendingAndFailed()).toBe(0);
+
+      await MApp.Outbox.flush(); // as at every start of the app
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(callLog).toEqual([]);
+      expect(stickies()).toEqual([OVER]);
+      await MApp.Outbox.showNotices();
+      expect(stickies()).toHaveLength(1); // once
+    });
   });
 });

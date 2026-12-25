@@ -299,6 +299,60 @@ def test_editor_on_the_page_does_not_change_that(client_as):
     assert "carries prices" in response.get_json()["message"]
 
 
+def test_a_client_order_carries_no_price_and_needs_no_right_to_one(client_as):
+    """It lists products and quantities. The gate used to refuse it to a role
+    that may edit Clients, saying it "carries prices"."""
+    editor = client_as(None, {"clientsTab": "editor"})
+    for client in (editor, client_as("user")):
+        reply = _mutate(client, "saveClientOrder", {})
+        assert reply.status_code == 200
+        assert reply.get_json()["message"] == "Client is required."
+
+    for level in ({"clientsTab": "viewer"}, {"dispatchTab": "editor"}):
+        reply = _mutate(client_as(None, level), "saveClientOrder", {})
+        assert reply.status_code == 403
+        assert "Not authorized" in reply.get_json()["message"]
+
+
+def test_no_field_of_a_client_order_is_money(client_as, erp_app):
+    """Why the gate can let it through: nothing in it is blanked, so a form
+    opened without the right to prices holds everything it saves."""
+    from app.erp.services import clients_service
+
+    with erp_app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute(
+            "INSERT INTO erp.client_orders_headers (order_number, order_date, client_name, status) "
+            "VALUES (%s, %s, %s, %s) RETURNING id",
+            (f"ORD-{uuid.uuid4().hex[:8]}", date(2026, 12, 25), "No Money", "Estimate"),
+        )
+        header_id = cur.fetchone()[0]
+        cur.execute(
+            "INSERT INTO erp.client_orders_lines (header_id, product_id, product_name, qty, line_remarks) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (header_id, "PRD-X", "Bicycle", 7, "Blue"),
+        )
+    try:
+        with (
+            erp_app.app_context(),
+            database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+                _conn,
+                cur,
+            ),
+        ):
+            [order] = clients_service._load_client_orders(cur, only_header_id=header_id)
+        assert order["lines"][0]["qty"] == 7
+        assert strip_financials(order, "getClientOrdersData") == order
+        assert strip_financials(order, "saveClientOrder") == order
+    finally:
+        with erp_app.app_context(), database.get_conn() as (_conn, cur):
+            cur.execute(
+                "DELETE FROM erp.client_orders_lines WHERE header_id = %s", (header_id,)
+            )
+            cur.execute(
+                "DELETE FROM erp.client_orders_headers WHERE id = %s", (header_id,)
+            )
+
+
 def test_an_admin_is_not_stopped_by_this_gate(client_as):
     """Rejected by the service on its own terms, so a 200 and not a 403."""
     response = _mutate(client_as("admin"), "saveBill", {})
@@ -465,6 +519,19 @@ def test_lookups_are_real_reads_only():
 def test_a_page_can_read_the_lists_it_depends_on(client_as):
     client = client_as(None, {"productionTab": "viewer"})
     for method in ("getItemsData", "getProcessData", "getContractorsData"):
+        assert _call(client, method).status_code == 200, method
+
+
+def test_vendors_alone_can_read_a_whole_vendor_ledger(client_as):
+    """One list refused, and the phone prints no ledger at all."""
+    client = client_as(None, {"vendorMaster": "viewer"})
+    for method in (
+        "getPOData",
+        "getBillData",
+        "getReturnData",
+        "getIssueData",
+        "getWastageData",
+    ):
         assert _call(client, method).status_code == 200, method
 
 

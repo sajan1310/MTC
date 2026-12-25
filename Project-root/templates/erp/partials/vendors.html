@@ -91,7 +91,7 @@
               </div>
               <div class="col-md-6">
                 <label class="form-label fw-bold">Address</label>
-                <input type="text" name="address" id="vFormAddress" class="form-control">
+                <textarea name="address" id="vFormAddress" class="form-control" rows="2"></textarea>
               </div>
               <div class="col-md-6">
                 <label class="form-label fw-bold">GSTIN</label>
@@ -99,7 +99,7 @@
               </div>
               <div class="col-md-12">
                 <label class="form-label">Global Remarks</label>
-                <input type="text" name="remarks" id="vFormRemarks" class="form-control">
+                <textarea name="remarks" id="vFormRemarks" class="form-control" data-one-line rows="1"></textarea>
               </div>
             </div>
 
@@ -131,8 +131,8 @@
         </div>
 
         <div id="v-ledger" class="vendor-tab-content" style="display:none;">
-          <div class="alert alert-info py-2"><i class="fw-bold">Note:</i> Ledger dynamically pulls from PO Tracker and
-            Bill Ledger.</div>
+          <div class="alert alert-info py-2"><i class="fw-bold">Note:</i> The ledger lists purchase orders, bills, returns,
+            issued stock and wastage. Quantities are in each item's base unit.</div>
           <div class="table-responsive">
             <table class="table table-bordered bg-white shadow-sm table-hover">
               <thead class="table-dark">

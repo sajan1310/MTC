@@ -128,6 +128,10 @@ describe('the vendor ledger', () => {
     issues: [
       { issueId: 'ISS-7', vendor: 'Webest Bikes', date: '03/09/2026', dateRaw: '2026-09-03', totalQty: 700, totalValue: 0,
         items: [{ name: 'Rim Black', size: '20 inch', qty: 700 }] }
+    ],
+    wastage: [
+      { wastageId: 'WST-4', vendor: 'Webest Bikes', date: '04/09/2026', dateRaw: '2026-09-04', totalQty: 9,
+        items: [{ name: 'Rim Black', size: '20 inch', qty: 9, reason: 'Bent' }] }
     ]
   };
 
@@ -139,7 +143,7 @@ describe('the vendor ledger', () => {
       <table><tbody id="vendorLedgerBody"></tbody><tbody id="vendorPendingBody"></tbody></table>`;
     desktopApp({
       globalPOs: SRC.pos, globalBills: SRC.bills, globalReturns: SRC.returns,
-      globalIssues: SRC.issues, globalItems: [], globalVendors: [VENDOR]
+      globalIssues: SRC.issues, globalWastage: SRC.wastage, globalItems: [], globalVendors: [VENDOR]
     });
     // eslint-disable-next-line no-eval
     eval(read('vendors.js'));
@@ -167,6 +171,7 @@ describe('the vendor ledger', () => {
     // And the comparison compared something.
     expect(phone).toContain('WB/2231');
     expect(phone).toContain('RET-31');
+    expect(phone).toContain('WST-4');
     // 420 Gross received against 400 ordered, said in the PO's own unit.
     expect(phone).toContain('+20 over');
   });
@@ -199,11 +204,25 @@ describe('the vendor ledger', () => {
     await MApp.Directory.printLedger(VENDOR);
 
     expect(MApp.Api.call.mock.calls.map(c => c[0]).sort())
-      .toEqual(['getBillData', 'getIssueData', 'getPOData', 'getReturnData']);
+      .toEqual(['getBillData', 'getIssueData', 'getPOData', 'getReturnData', 'getWastageData']);
     const opts = choose.mock.calls[0][0];
     expect(opts.containerId).toBe('print-vendor-ledger-container');
     expect(opts.filename).toBe('Vendor_Ledger_Webest_Bikes');
     expect(typeof opts.populate).toBe('function');
+  });
+
+  test('is not printed with a list missing: it would look complete', async () => {
+    MApp.Directory.type = 'vendor';
+    MApp.Api.call = jest.fn(async method => (method === 'getIssueData'
+      ? { success: false, message: 'Try again.' } : { success: true, data: [] }));
+    const choose = jest.spyOn(MApp.Print, 'chooseAction').mockResolvedValue(undefined);
+    const told = jest.spyOn(MApp.Toast, 'error').mockImplementation(() => {});
+    choose.mockClear();
+
+    await MApp.Directory.printLedger(VENDOR);
+
+    expect(choose).not.toHaveBeenCalled();
+    expect(told).toHaveBeenCalledWith('Could not load the whole ledger: Try again.');
   });
 });
 

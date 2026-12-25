@@ -267,11 +267,13 @@ describe('the outbox flush', () => {
     global.OfflineCache = {
       outbox: {
         listPending: jest.fn(async () => pending),
-        markDone: jest.fn(async () => {}),
+        markSaved: jest.fn(async () => {}),
         markFailed: jest.fn(async () => {}),
+        takeNotices: jest.fn(async () => []),
         countPendingAndFailed: jest.fn(async () => 0)
       }
     };
+    Api.session = jest.fn(async () => ({ userId: '1' }));
   };
 
   test('with nothing queued -- every start, every reconnect -- leaves the screen alone', async () => {
@@ -334,11 +336,12 @@ describe("the service worker's background sync", () => {
     global.OfflineCache = {
       outbox: {
         listPending: async () => pending,
-        markDone: jest.fn(async () => {}),
+        markSaved: jest.fn(async () => {}),
         markFailed: jest.fn(async () => {})
       }
     };
     global.Api = {
+      session: async () => ({ userId: '1' }),
       mutateWithId: jest.fn(async () => {
         const next = answers.shift();
         if (next instanceof Error) throw next;

@@ -23,8 +23,15 @@ App.PO = {
   // tab (e.g. the Vendor Profile modal's Ledger tab, Bill's PO-match
   // lookup, Item Master's Pending Order column) guarantee globalPOs is
   // populated without re-fetching if PO Ledger already loaded it.
+  //
+  // _loaded, because a list with nothing in it has been loaded too. Loading
+  // the POs asks for the vendors, and loading the vendors asks for the POs:
+  // judged by its length alone, an empty list had each asking the other
+  // again without end, and the page locked up. The same goes for Returns.
+  _loaded: false,
+
   async ensureLoaded() {
-    if (App.State.globalPOs && App.State.globalPOs.length) return;
+    if (this._loaded || App.State.globalPOs?.length) return;
     await this.loadData();
   },
 
@@ -44,6 +51,7 @@ App.PO = {
       }
 
       App.State.globalPOs = Array.isArray(res.data) ? res.data : [];
+      this._loaded = true;
       App.State.poSortBy = App.State.poSortBy || 'poNumberDesc';
       App.State.selectedPOs = [];
       // Re-applies the search, status tile and date window the toolbar is
@@ -788,6 +796,7 @@ App.PO = {
 
     const existingPoNumber = document.getElementById('existingPoNumber');
     if (existingPoNumber) existingPoNumber.value = '';
+    App.Utils.keepVersion('poForm', null);
 
     const formTitle = document.getElementById('formTitle');
     if (formTitle)
@@ -844,9 +853,10 @@ App.PO = {
   // that same physical item, and can vary by vendor/entry) — so
   // suggestions are scoped to this row's name + size: vendor-matched
   // history first, falling back to any vendor's history for that name
-  // + size, then to the Item Master's own narration. Auto-fills the
-  // narration when exactly one candidate exists and the field is empty.
-  refreshNarrationList(row) {
+  // + size, then to the Item Master's own narration. With `fill` -- the
+  // operator has just changed the item or the vendor, not merely opened
+  // the PO -- it also suggests the narration when there is only one.
+  refreshNarrationList(row, { fill = false } = {}) {
     if (!row) return;
     const datalist = $('datalist.row-narration-list', row);
     const narrationInput = $('.item-narration', row);
@@ -855,7 +865,11 @@ App.PO = {
     const name = $('.item-name', row)?.value?.trim();
     const size = $('.item-size', row)?.value?.trim() || '';
     const vendor = (document.getElementById('formVendor')?.value || '').trim();
-    if (!name) { datalist.innerHTML = ''; return; }
+    if (!name) {
+      datalist.innerHTML = '';
+      if (fill) App.Utils.suggest(narrationInput, '');
+      return;
+    }
 
     const nameLower = name.toLowerCase();
     const sizeLower = size.toLowerCase();
@@ -888,7 +902,10 @@ App.PO = {
     }
 
     datalist.innerHTML = [...narrations].map(n => `<option value="${escapeHtml(n)}">`).join('');
-    if (narrations.size === 1 && !narrationInput.value.trim()) narrationInput.value = [...narrations][0];
+    if (!fill) return;
+    const only = narrations.size === 1 ? [...narrations][0] : '';
+    const asSaved = App.Utils.onSavedItem($('.item-name', row), $('.item-size', row));
+    App.Utils.suggest(narrationInput, asSaved ? narrationInput.defaultValue : only);
   },
 
   refreshRowNarrationLists() {
@@ -906,6 +923,7 @@ App.PO = {
 
     const existingPoNumber = document.getElementById('existingPoNumber');
     if (existingPoNumber) existingPoNumber.value = po.poNumber || '';
+    App.Utils.keepVersion('poForm', po);
 
     const formTitle = document.getElementById('formTitle');
     if (formTitle)
@@ -1033,7 +1051,7 @@ App.PO = {
       <td><input type="number" class="form-control item-qty"   min="0" step="any"   value="${escapeHtml(String(item.qty ?? ''))}" required>
           <div class="form-text unit-conv-hint" data-role="unit-conv-hint">${escapeHtml(unitHint)}</div></td>
       <td><input type="text"   class="form-control item-unit"      list="unitList" value="${escapeHtml(item.unit || 'Pcs')}"></td>
-      <td><input type="number" class="form-control item-price" min="0" step="0.01"   value="${escapeHtml(String(item.price ?? ''))}" required></td>
+      <td><input type="number" class="form-control item-price" min="0" step="any"    value="${escapeHtml(String(item.price ?? ''))}" required></td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>
     </tr>`;
   },
@@ -1066,7 +1084,7 @@ App.PO = {
     const perUnit = item.purchaseUnit || item.baseUnit || 'Pcs';
     const parts = item.vendors.map(v => {
       const isCurrent = vendorName && (v.vendor || '').trim().toLowerCase() === vendorName;
-      const label = `${escapeHtml(App.Utils.formatNameCase(v.vendor))}: <strong>${formatCurrency(v.rate)}</strong>/${escapeHtml(perUnit)}`;
+      const label = `${escapeHtml(App.Utils.formatNameCase(v.vendor))}: <strong>${formatRate(v.rate)}</strong>/${escapeHtml(perUnit)}`;
       return isCurrent ? `<span class="text-primary">${label}</span>` : label;
     });
 
@@ -1076,7 +1094,9 @@ App.PO = {
 
   // Auto-fills a PO row's Unit Price from the last known rate (master
   // negotiated rate, or latest PO/Bill rate) for the entered item +
-  // vendor. Never overwrites a price the user already typed. Guarded
+  // vendor. Never overwrites a price the user already typed, and takes its
+  // own out again when the row's item, vendor and unit have none on file:
+  // the rate left there is saved as this vendor's for this item. Guarded
   // against App.Bill not existing yet (Bill Ledger is a later round) --
   // just no-ops instead of throwing.
   autoFillRate(row) {
@@ -1089,16 +1109,9 @@ App.PO = {
     const priceInput = $('.item-price', row);
     const unit = $('.item-unit', row)?.value?.trim() || 'Pcs';
 
-    if (!name || !priceInput) return;
-    // A price the operator typed is theirs; one this filled in follows the
-    // row's item, vendor and unit.
-    if (Number(priceInput.value) > 0 && priceInput.dataset.autoRate !== '1') return;
-
-    const rate = App.Bill.getLatestRate(name, size, narration, vendor, '', unit);
-    if (rate !== null && rate > 0) {
-      priceInput.value = rate;
-      priceInput.dataset.autoRate = '1';
-    }
+    if (!priceInput) return;
+    const rate = name ? App.Bill.getLatestRate(name, size, narration, vendor, '', unit) : null;
+    App.Utils.suggest(priceInput, rate !== null && rate > 0 ? String(rate) : '');
   },
 
   serializeForm() {
@@ -1259,7 +1272,7 @@ App.PO = {
         <td>${escapeHtml(r.size)}</td>
         <td>${escapeHtml(r.narration)}</td>
         <td>${escapeHtml(App.Utils.formatNameCase(r.vendor))}</td>
-        <td class="text-end">${formatCurrency(r.rate)}</td>
+        <td class="text-end">${formatRate(r.rate)}</td>
         <td>${escapeHtml(r.lastDate)}</td>
       </tr>`).join('');
 
@@ -1328,8 +1341,8 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
           safeModalHide('editPoModal');
         }
-      } else {
-        safeModalHide('editPoModal');
+      } else if (res?.data?.recordChanged) {
+        await App.PO.loadData();
       }
       App.Utils.showToast(res?.message || 'PO saved.', !res?.success, res?.success
         ? { type: 'po', value: res.data?.po?.poNumber || formData.existingPoNumber || formData.poNumber }
@@ -1346,21 +1359,22 @@ document.addEventListener('DOMContentLoaded', () => {
   document.addEventListener('input', e => {
     if (e.target.matches('#itemsBody .item-name')) {
       App.Utils.applyDependentSizeList(e.target, '.item-size');
-      App.Utils.applyDefaultBaseUnit(e.target, '.item-name', '.item-size', '.item-unit');
-      App.PO.refreshNarrationList(e.target.closest('tr'));
-      App.PO.autoFillRate(e.target.closest('tr'));
     }
-    if (e.target.matches('#itemsBody .item-size')) {
+    // The size first: the unit, narration and rate are the item's, and the
+    // item is its name and size together.
+    if (e.target.matches('#itemsBody .item-name, #itemsBody .item-size')) {
+      App.Utils.followItemSize(e.target, '.item-name', '.item-size');
       App.Utils.applyDefaultBaseUnit(e.target, '.item-name', '.item-size', '.item-unit');
-      App.PO.refreshNarrationList(e.target.closest('tr'));
+      App.PO.refreshNarrationList(e.target.closest('tr'), { fill: true });
       App.PO.autoFillRate(e.target.closest('tr'));
     }
     // The operator picked a unit: a suggested rate is re-quoted in it.
     if (e.target.matches('#itemsBody .item-unit')) {
+      App.Utils.applyDefaultBaseUnit(e.target, '.item-name', '.item-size', '.item-unit');
       App.PO.autoFillRate(e.target.closest('tr'));
     }
-    if (e.target.matches('#itemsBody .item-price')) {
-      delete e.target.dataset.autoRate;
+    if (e.target.matches('#itemsBody .item-price, #itemsBody .item-narration')) {
+      delete e.target.dataset.suggested;
     }
     if (e.target.matches('#itemsBody .item-name, #itemsBody .item-size, #itemsBody .item-qty, #itemsBody .item-unit')) {
       App.Utils.refreshUnitHint(e.target.closest('tr'), '.item-name', '.item-size', '.item-qty');
@@ -1380,7 +1394,8 @@ document.addEventListener('DOMContentLoaded', () => {
     true
   );
 
-  document.getElementById('formVendor')?.addEventListener('change', function () {
-    $$('#itemsBody tr').forEach(row => App.PO.autoFillRate(row));
-  });
+  App.Utils.onPick('formVendor', () => $$('#itemsBody tr').forEach(row => {
+    App.PO.refreshNarrationList(row, { fill: true });
+    App.PO.autoFillRate(row);
+  }));
 });

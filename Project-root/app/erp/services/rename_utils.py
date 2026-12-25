@@ -133,6 +133,46 @@ def drop_composite_key_collisions(
     )
 
 
+def rename_bill_party(cur, old: str, new: str, *, extra_where: str) -> None:
+    """Whom bills name, `extra_where` saying which bills. A bill number is
+    used once per party, so two parties' bills can't always come together
+    under one name; which one is meant is for the operator to say."""
+    cur.execute(
+        f"""
+        SELECT o.bill_number FROM erp.bill_headers o
+          JOIN erp.bill_headers n ON lower(n.bill_number) = lower(o.bill_number) AND n.id <> o.id
+         WHERE o.deleted_at IS NULL AND n.deleted_at IS NULL
+           AND lower(o.vendor) = lower(%s) AND lower(n.vendor) = lower(%s)
+           {extra_where.format(bill="o")}
+         ORDER BY o.id LIMIT 1
+        """,
+        (old, new),
+    )
+    if clash := cur.fetchone():
+        raise ValueError(
+            f'"{old}" and "{new}" both have a Bill #{clash["bill_number"]}. '
+            "Change the number of one of them first."
+        )
+    cur.execute(
+        f"""
+        UPDATE erp.bill_headers h
+           SET vendor = %s,
+               vendor_id = (SELECT id FROM erp.vendors
+                             WHERE lower(vendor_name) = lower(%s) AND deleted_at IS NULL)
+         WHERE h.deleted_at IS NULL AND lower(h.vendor) = lower(%s)
+           {extra_where.format(bill="h")}
+        """,
+        (new, new, old),
+    )
+
+
+# A Labor Job bill's "vendor" is a contractor.
+LABOR_BILLS = (
+    " AND EXISTS (SELECT 1 FROM erp.bill_lines l"
+    " WHERE l.header_id = {bill}.id AND l.bill_type = 'LABOR')"
+)
+
+
 def rename_in_either_column(
     cur, table: str, column_a: str, column_b: str, old: str, new: str
 ) -> None:

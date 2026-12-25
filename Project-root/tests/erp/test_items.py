@@ -11,6 +11,9 @@ import pytest
 
 import database
 
+from .lot_prefix import lot_prefix
+from .on_file import item_on_file, take_off_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -996,64 +999,207 @@ def test_merge_item_edit_after_duplicate_rejection(erp_client):
     assert stock_match["initialStock"] == 8
 
 
-def test_run_scheduled_item_cleanup_merges_exact_duplicates(erp_admin_client):
+# ─────────────────────────────────────────────────────────────────────────
+# Merge Duplicates. It merged whatever looked alike, without showing it: Bolt
+# M6 (500 on hand) and Bolt M6x2 (300) became one item with 800, and so did
+# Tyre 26 and Tyre 26 BK, Chain and Chain 1/2. Now it lists the pairs, and
+# merges the ones that come back ticked.
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _item_in_stock(client, name, size="", qty=0):
+    """An item with `qty` on hand, off a Goods bill. Returns its name."""
+    items = [{"name": name, "size": size, "unit": "Pcs", "qty": qty, "price": 5}]
+    body = _rpc(
+        client,
+        "saveBill",
+        [
+            {
+                "billNumber": _unique_name("DUP"),
+                "vendor": "Duplicate Vendor",
+                "billDate": "2026-12-20",
+                "billType": "GOODS",
+                "items": json.dumps(items),
+            }
+        ],
+        mutation=True,
+    ).get_json()
+    assert body["success"] is True, body
+    return name
+
+
+def _on_hand(client, *names) -> list:
+    """Current Stock under each name, None where the Stock page has no such row."""
+    stock = {
+        s["name"]: s["currentStock"]
+        for s in _rpc(client, "getStockData").get_json()["data"]
+    }
+    return [stock.get(name) for name in names]
+
+
+def _pairs_with(client, *names) -> list:
+    """The pairs Merge Duplicates lists with one of `names` in them."""
+    body = _rpc(client, "getDuplicateItems").get_json()
+    assert body["success"] is True
+    return [
+        p
+        for p in body["data"]
+        if {p["keep"]["name"].strip(), p["remove"]["name"].strip()} & set(names)
+    ]
+
+
+def _merge(client, pairs) -> dict:
+    return _rpc(client, "runScheduledItemCleanup", [pairs], mutation=True).get_json()
+
+
+def test_look_alikes_are_listed_and_left_alone(erp_admin_client):
+    bolt = _item_in_stock(erp_admin_client, _unique_name("Bolt M6"), qty=500)
+    longer = _item_in_stock(erp_admin_client, bolt + "x2", qty=300)
+
+    [pair] = _pairs_with(erp_admin_client, bolt)
+
+    assert pair["sameName"] is False
+    assert [
+        (p["name"], p["currentStock"], p["baseUnit"])
+        for p in (pair["remove"], pair["keep"])
+    ] == [(bolt, 500, "Pcs"), (longer, 300, "Pcs")]
+    assert _on_hand(erp_admin_client, bolt, longer) == [500, 300]
+
+
+def test_only_the_ticked_pairs_are_merged(erp_admin_client):
+    bolt = _item_in_stock(erp_admin_client, _unique_name("Bolt M6"), qty=500)
+    longer = _item_in_stock(erp_admin_client, bolt + "x2", qty=300)
+    cut_off = _item_in_stock(erp_admin_client, _unique_name("Chain Cov"), qty=40)
+    whole = _item_in_stock(erp_admin_client, cut_off + "er", qty=60)
+
+    body = _merge(erp_admin_client, _pairs_with(erp_admin_client, cut_off))
+
+    assert body["success"] is True
+    assert body["data"] == {"merged": 1}
+    assert body["message"] == f'Merged "{cut_off}" into "{whole}".'
+    assert _on_hand(erp_admin_client, bolt, longer) == [500, 300]
+    assert _on_hand(erp_admin_client, cut_off, whole) == [None, 100]
+    assert len(_pairs_with(erp_admin_client, bolt, cut_off)) == 1
+
+
+def test_a_page_from_before_the_list_merges_nothing(erp_admin_client):
+    # It asks "Scan Item Master for duplicates?" and sends no pairs.
+    bolt = _item_in_stock(erp_admin_client, _unique_name("Bolt M6"), qty=500)
+    longer = _item_in_stock(erp_admin_client, bolt + "x2", qty=300)
+
+    body = _rpc(
+        erp_admin_client, "runScheduledItemCleanup", [], mutation=True
+    ).get_json()
+
+    assert body["success"] is False
+    assert "Reload this page" in body["message"]
+    assert _on_hand(erp_admin_client, bolt, longer) == [500, 300]
+
+
+def test_a_list_gone_out_of_date_merges_nothing(erp_admin_client):
+    cut_off = _item_in_stock(erp_admin_client, _unique_name("Chain Cov"), qty=40)
+    whole = _item_in_stock(erp_admin_client, cut_off + "er", qty=60)
+    bell = _item_in_stock(erp_admin_client, _unique_name("Bell"), qty=5)
+    bell_xl = _item_in_stock(erp_admin_client, bell + " XL", qty=7)
+    ticked = _pairs_with(erp_admin_client, cut_off, bell)
+    assert len(ticked) == 2
+
+    # Somebody renames one of the four while the list is open.
+    renamed = _unique_name("Horn")
+    body = _rpc(
+        erp_admin_client,
+        "saveItem",
+        [
+            {
+                "originalName": bell_xl,
+                "originalSize": "",
+                "itemName": renamed,
+                "itemSize": "",
+            }
+        ],
+        mutation=True,
+    ).get_json()
+    assert body["success"] is True, body
+    body = _merge(erp_admin_client, ticked)
+
+    assert body["success"] is False
+    assert "Open Merge Duplicates again" in body["message"]
+    assert _on_hand(erp_admin_client, cut_off, whole, bell, renamed) == [40, 60, 5, 7]
+
+
+def test_a_look_alike_of_a_look_alike_arrives_whole(erp_admin_client):
+    # "Fork" goes into "Fork Bl", which goes into "Fork Black".
+    first = _item_in_stock(erp_admin_client, _unique_name("Fork"), qty=1)
+    second = _item_in_stock(erp_admin_client, first + " Bl", qty=20)
+    third = _item_in_stock(erp_admin_client, second + "ack", qty=300)
+    ticked = _pairs_with(erp_admin_client, first, second)
+    assert len(ticked) == 2
+
+    # Sent the wrong way round: "Fork Bl" must not go before "Fork" is in it.
+    assert _merge(erp_admin_client, ticked[::-1])["success"] is True
+
+    assert _on_hand(erp_admin_client, first, second, third) == [None, None, 321]
+
+
+def test_rows_of_one_name_merge_without_adding_the_stock_twice(erp_admin_client):
     """erp.items' own unique index (ux_erp_items_name_size_ci) is on
     lower(item_name)/lower(size) WITHOUT trimming whitespace, so a
     whitespace-padded name bypasses it at the DB level while still being a
     real duplicate once compared the way the app itself does (.strip()
-    everywhere) -- a genuine, reachable case for this cleanup phase to
-    catch, unlike a byte-identical insert (which the index would reject).
-
-    runScheduledItemCleanup is admin-gated (see test_rpc.py's
-    test_run_scheduled_item_cleanup_is_admin_only) -- erp_admin_client, not
-    the plain erp_client every other test here uses.
+    everywhere). Both rows then stand on the same entries: 100 on hand became
+    200, the bill counted once for each.
     """
-    shared_name = _unique_name("ExactDup")
+    name = _item_in_stock(erp_admin_client, _unique_name("ExactDup"), "L", 100)
     with database.get_conn() as (_conn, cur):
         cur.execute(
-            "INSERT INTO erp.items (item_name, size, remarks) VALUES (%s, %s, %s)",
-            (shared_name, "L", "first remark"),
+            "INSERT INTO erp.items (item_name, size, remarks) VALUES (%s, 'L', 'spare')",
+            (f" {name} ",),
         )
         cur.execute(
-            "INSERT INTO erp.items (item_name, size) VALUES (%s, %s)",
-            (f" {shared_name} ", "L"),
+            "INSERT INTO erp.stock (item_name, size, initial_stock) VALUES (%s, 'L', 7)",
+            (f" {name} ",),
         )
 
-    resp = _rpc(erp_admin_client, "runScheduledItemCleanup", [], mutation=True)
-    body = resp.get_json()
+    [pair] = _pairs_with(erp_admin_client, name)
+    assert pair["sameName"] is True
+    assert (pair["keep"]["name"], pair["remove"]["name"]) == (name, f" {name} ")
+    body = _merge(erp_admin_client, [pair])
+
     assert body["success"] is True
-    assert body["data"]["merged"] >= 1
-
+    assert body["data"] == {"merged": 1}
+    assert _on_hand(erp_admin_client, name, f" {name} ") == [107, None]
     listed = _rpc(erp_admin_client, "getItemsData").get_json()["data"]
-    matches = [i for i in listed if i["name"] == shared_name and i["size"] == "L"]
-    assert len(matches) == 1
-    assert matches[0]["remarks"] == "first remark"
+    [match] = [i for i in listed if i["name"].strip() == name]
+    assert match["remarks"] == "spare"
 
 
-def test_run_scheduled_item_cleanup_autofixes_unambiguous_truncated_pair(
-    erp_admin_client,
-):
-    size = _unique_name("CleanupSize")
-    short_name = _unique_name("Trunc")
-    long_name = short_name + "Full"
+def test_a_merge_brings_the_photo_the_kept_item_lacks(erp_admin_client):
+    cut_off, with_own = _unique_name("Chain Cov"), _unique_name("Bell")
+    photos = {}
+    for name in (cut_off, cut_off + "er", with_own, with_own + " XL"):
+        photos[name] = "data:image/png;base64," + base64.b64encode(
+            name.encode()
+        ).decode("ascii")
+        _item_in_stock(erp_admin_client, name, qty=1)
+    with database.get_conn() as (_conn, cur):
+        for name in (cut_off, with_own, with_own + " XL"):
+            cur.execute(
+                "UPDATE erp.items SET image = %s WHERE item_name = %s",
+                (photos[name], name),
+            )
+
+    ticked = _pairs_with(erp_admin_client, cut_off, with_own)
+    assert _merge(erp_admin_client, ticked)["data"] == {"merged": 2}
+
     with database.get_conn() as (_conn, cur):
         cur.execute(
-            "INSERT INTO erp.items (item_name, size) VALUES (%s, %s)",
-            (short_name, size),
+            "SELECT item_name, image FROM erp.items WHERE deleted_at IS NULL AND item_name IN %s",
+            ((cut_off + "er", with_own + " XL"),),
         )
-        cur.execute(
-            "INSERT INTO erp.items (item_name, size) VALUES (%s, %s)", (long_name, size)
-        )
-
-    resp = _rpc(erp_admin_client, "runScheduledItemCleanup", [], mutation=True)
-    body = resp.get_json()
-    assert body["success"] is True
-    assert body["data"]["autoFixed"] >= 1
-
-    listed = _rpc(erp_admin_client, "getItemsData").get_json()["data"]
-    names_at_size = [i["name"] for i in listed if i["size"] == size]
-    assert long_name in names_at_size
-    assert short_name not in names_at_size
+        assert dict(cur.fetchall()) == {
+            cut_off + "er": photos[cut_off],
+            with_own + " XL": photos[with_own + " XL"],
+        }
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -1126,12 +1272,11 @@ def test_get_item_identity_drift_report_finds_return_wastage_and_issue_reference
 ):
     """Return/Wastage/Issue never auto-extract into Items Master (a genuine
     behavioral difference from PO/Bill -- see return_service.py's module
-    docstring), so an item name that was never registered at all drifts
-    immediately, no delete required.
-    """
-    return_item = _unique_name("DriftReturnItem")
-    wastage_item = _unique_name("DriftWastageItem")
-    issue_item = _unique_name("DriftIssueItem")
+    docstring), so before they refused an item that isn't there, an entry
+    could name one that never was."""
+    return_item = item_on_file(erp_client, "DriftReturnItem")
+    wastage_item = item_on_file(erp_client, "DriftWastageItem")
+    issue_item = item_on_file(erp_client, "DriftIssueItem")
 
     _rpc(
         erp_client,
@@ -1173,6 +1318,8 @@ def test_get_item_identity_drift_report_finds_return_wastage_and_issue_reference
         mutation=True,
     )
 
+    take_off_file(return_item, wastage_item, issue_item)
+
     drift = _rpc(erp_client, "getItemIdentityDriftReport").get_json()["data"]
     sheets_by_item = {d["itemName"]: d["sheet"] for d in drift}
     assert sheets_by_item.get(return_item) == "Return Ledger"
@@ -1188,7 +1335,7 @@ def test_get_item_identity_drift_report_finds_production_components_consumed_but
 
     process_payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Output"),
         "sequence": 1,
         "isFinalStage": False,
@@ -1400,7 +1547,7 @@ def _with_lot(client, item):
             [
                 {
                     "processName": _unique_name("Process"),
-                    "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                    "lotPrefix": lot_prefix(),
                     "outputItemName": _unique_name("Output"),
                     "sequence": 1,
                     "isFinalStage": False,
@@ -1542,7 +1689,7 @@ def test_a_lot_drawing_from_the_pool_does_not_hold_an_item_of_that_name(erp_clie
             [
                 {
                     "processName": _unique_name("Process"),
-                    "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                    "lotPrefix": lot_prefix(),
                     "outputItemName": _unique_name("Output"),
                     "sequence": 1,
                     "isFinalStage": False,

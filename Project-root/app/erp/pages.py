@@ -306,7 +306,7 @@ def _photo_rate_limit() -> str:
 def _per_user_key() -> str:
     try:
         if current_user and current_user.is_authenticated:
-            return f"user:{current_user.get_id()}"
+            return f"user:{current_user.id}"
     except Exception:  # noqa: BLE001 -- outside a login context
         pass
     return f"ip:{get_remote_address()}"
@@ -424,7 +424,17 @@ def _session_token_rate_limit() -> str:
 @limiter.limit(_session_token_rate_limit, key_func=_per_user_key)
 @login_required
 def fresh_csrf_token():
-    response = jsonify({"success": True, "data": {"csrfToken": generate_csrf()}})
+    response = jsonify(
+        {
+            "success": True,
+            "data": {
+                "csrfToken": generate_csrf(),
+                # Whose session it is: a phone is shared, and neither a page
+                # nor an entry made offline may go on in another person's name.
+                "userId": str(current_user.id),
+            },
+        }
+    )
     response.headers["Cache-Control"] = "no-store"
     return response
 

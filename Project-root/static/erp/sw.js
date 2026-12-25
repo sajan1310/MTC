@@ -653,7 +653,27 @@
 // running balance follows the order of its rows, and its bulk print and the
 // stock list print the right totals. production.js and print-templates.js
 // are precached.
-const CACHE_NAME = 'erp-shell-v138';
+// v139: an edit keeps what its form could not load or no longer offers, and a
+// save over a record someone else has changed since is refused. A save sent
+// again after a lost reply is stored once. A filled-in size, rate, unit or
+// narration goes when its item or vendor does. The Warehouse Pool counts
+// pieces, and Merge Duplicates merges only the pairs that are ticked.
+// api.js, core.js and most of the tab scripts are precached.
+// v140: the desktop no longer locks up while there are no POs or returns on
+// file. Vendor bill, return and Correct Stock take part quantities, and PO and
+// vendor bill save the rate the app fills in. Buttons work for a name with an
+// apostrophe or quotes in it. core.js, stock.js, bill.js and most of the tab
+// scripts are precached.
+// v141: goods can be returned to a vendor from the Warehouse Pool, and a
+// return, wastage or issue names a real item. The Vendor Ledger adds up in one
+// unit and is read fresh. The stock import needs a Size column and lists the
+// rows it can't read; Import Process converts units. A pool count that agrees
+// can be recorded, and a new goods line on a bill starts at 18 % GST.
+// return.js, print-templates.js and most of the tab scripts are precached.
+// v142: the Vendor Ledger lists wastage logged against the vendor. A saved
+// recipe opens with the rates and narrations it was saved with, today's rate
+// beside them. vendors.js, bom.js and print-templates.js are precached.
+const CACHE_NAME = 'erp-shell-v142';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

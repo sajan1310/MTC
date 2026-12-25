@@ -156,6 +156,16 @@ document.addEventListener('keydown', (e) => {
   App.Nav.go(modalEl.id, delta);
 });
 
+// The Remarks boxes that show one line are <textarea>s, because the phone's
+// take several and a one-line <input> joins those into one: opening such a
+// record and saving it would change its text. Enter still saves the form
+// there, as in any one-line box; Shift+Enter starts a new line.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || !e.target.matches?.('textarea[data-one-line]')) return;
+  e.preventDefault();
+  Array.from(e.target.form?.elements || []).find(el => el.type === 'submit')?.click();
+});
+
 // Two things Select2 4.1 gets wrong on jQuery 3.6, in every dropdown in the
 // app, so they are put right here once rather than at each of its 29 setups.
 //
@@ -750,6 +760,9 @@ const App = {
         const raw = localStorage.getItem(this.STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
+          // Another person's, on a computer that several people sign in on.
+          // (Without a name: from before it carried one.)
+          if ((parsed?.userId ?? App.Utils.currentUserId()) !== App.Utils.currentUserId()) return;
           if (Array.isArray(parsed?.items)) {
             this.items = parsed.items.map(item => ({
               ...item,
@@ -767,6 +780,7 @@ const App = {
     save() {
       try {
         localStorage.setItem(this.STORAGE_KEY, JSON.stringify({
+          userId: App.Utils.currentUserId(),
           items: this.items.slice(0, 50),
           unreadCount: this.unreadCount
         }));
@@ -988,14 +1002,14 @@ const App = {
         ? '<i class="bi bi-box-arrow-up-right notif-item-go" title="Go to record"></i>'
         : (item.isError ? '<i class="bi bi-info-circle notif-item-go" title="View details"></i>' : '');
       return `
-            <div class="notif-item notif-item-clickable${errorClass}${unreadClass}" onclick="App.Notify.openItem('${escapeHtml(item.id)}')" role="button" tabindex="0">
+            <div class="notif-item notif-item-clickable${errorClass}${unreadClass}" data-notif-id="${escapeHtml(item.id)}" onclick="App.Notify.openItem(this.dataset.notifId)" role="button" tabindex="0">
               <div class="notif-item-dot"></div>
               <div class="notif-item-body">
                 <div class="notif-item-msg">${escapeHtml(item.message)}</div>
                 <div class="notif-item-time">${timeStr}</div>
               </div>
               ${goHint}
-              <button type="button" class="notif-item-remove" title="Dismiss notification" onclick="App.Notify.remove('${escapeHtml(item.id)}', event)">&times;</button>
+              <button type="button" class="notif-item-remove" title="Dismiss notification" onclick="App.Notify.remove(this.closest('.notif-item').dataset.notifId, event)">&times;</button>
             </div>
           `;
     },
@@ -1040,9 +1054,8 @@ const App = {
 
       // An alert is for somebody who can open the page it points at. For a
       // custom role without that page the fetch would only be refused.
-      const canOpen = tab => !App.Navigation.isLimited() || App.Navigation.isValidTab(tab);
-      const seesStock = canOpen('stockTab');
-      const seesPOs = canOpen('poLedger');
+      const seesStock = App.Navigation.canOpen('stockTab');
+      const seesPOs = App.Navigation.canOpen('poLedger');
 
       // Fetch stock data if state is empty
       if (seesStock && (!App.State?.globalStock || App.State.globalStock.length === 0) && typeof Api !== 'undefined') {
@@ -1237,6 +1250,12 @@ const App = {
 
   // ── Shared UX primitives ─────────────────────────────────────────────
   Utils: {
+    // What a browser keeps for one person is kept under this: its storage
+    // outlives a sign-out, and the next to sign in may be somebody else.
+    currentUserId() {
+      return document.querySelector('meta[name="current-user-id"]')?.getAttribute('content') || '';
+    },
+
     // ── Announcements to assistive technology (A11Y-005, A11Y-006) ───────
     //
     // Everything on these tabs happens without a page load: data arrives,
@@ -1487,8 +1506,49 @@ const App = {
       toastEl.classList.add(isError ? 'bg-danger' : 'bg-success');
 
       if (typeof bootstrap !== 'undefined') {
-        bootstrap.Toast.getOrCreateInstance(toastEl).show();
+        // Long enough to be read: an error that says what to do next, or a
+        // save that warns of something, doesn't fit in the three seconds of
+        // "Bill saved." Without the fade, whose end would still reach a toast
+        // this one has replaced.
+        bootstrap.Toast.getInstance(toastEl)?.dispose();
+        const delay = Math.max(3000, String(message || '').length * 70);
+        new bootstrap.Toast(toastEl, { animation: false, delay }).show();
       }
+    },
+
+    // Which copy of a saved record a form was filled from. It goes back with
+    // the save, and the server refuses the save if somebody has changed the
+    // record since: the form would put the old values back over theirs.
+    // Called as the form is filled, with the record it is filled from --
+    // never as it is saved, when the list behind may have been read again.
+    // A new record has no version.
+    keepVersion(formId, record, name = 'expectedVersion') {
+      const form = document.getElementById(formId);
+      if (!form) return;
+      let field = form.querySelector(`input[name="${name}"]`);
+      if (!field) {
+        field = document.createElement('input');
+        field.type = 'hidden';
+        field.name = name;
+        form.append(field);
+      }
+      field.value = record?.version || '';
+    },
+
+    // Shows a saved record's own value in a <select>, adding it to the list
+    // when it isn't there: the list may not have loaded, the entry may have
+    // been deleted since, or it never was on it (the phone lets a dispatch
+    // take any client name). Assigned without an option the box just goes
+    // blank, and the next Save stores the blank over the record.
+    setSavedChoice(selectEl, value, label) {
+      if (!selectEl) return;
+      const saved = String(value || '').trim();
+      const options = Array.from(selectEl.options);
+      const known = options.find(o => o.value === saved) || options.find(o => this.sameText(o.value, saved));
+      if (!known && saved) selectEl.add(new Option(label || this.formatNameCase(saved), saved));
+      selectEl.value = known ? known.value : saved;
+      if (window.jQuery?.fn?.select2 && window.jQuery(selectEl).data('select2'))
+        window.jQuery(selectEl).trigger('change.select2');
     },
 
     confirmAction(message, callback) {
@@ -1682,7 +1742,9 @@ const App = {
     // Filters a row's per-row size <datalist> to the sizes valid for the
     // entered item name, falling back to the full size list for unrecognized
     // item names (so registering a brand-new item via PO/Bill still works).
-    // Auto-fills the size input when only one valid size exists.
+    // The size itself is not touched: this also runs on a saved record just
+    // opened, and an item kept both with and without a size would be moved
+    // from one to the other by saving it. See followItemSize.
     applyDependentSizeList(nameInput, sizeListSelector) {
       const row = nameInput.closest('tr');
       if (!row) return;
@@ -1697,7 +1759,38 @@ const App = {
       }
 
       datalist.innerHTML = sizes.map(s => `<option value="${escapeHtml(s)}">`).join('');
-      if (sizes.length === 1 && !sizeInput.value.trim()) sizeInput.value = sizes[0];
+    },
+
+    // Keeps a line's size with its item, as either is typed. An item is its
+    // name and its size together: "Rim Black" left with the 24 of "Rim" books
+    // the goods to a new item nobody meant to create.
+    //
+    // A size belongs to the item it was typed or saved for. Another item
+    // keeps it only if it comes in that size; a name not in Items Master
+    // keeps it as well, since it may be half typed or new. Otherwise the line
+    // takes the one size the item comes in, or none if there is a choice to
+    // make -- and "no size" is one of the choices.
+    followItemSize(triggerEl, nameSelector, sizeSelector) {
+      const row = triggerEl.closest('tr');
+      const nameInput = row?.querySelector(nameSelector);
+      const sizeInput = row?.querySelector(sizeSelector);
+      if (!nameInput || !sizeInput) return;
+
+      const k = v => String(v || '').trim().toLowerCase();
+      const name = k(nameInput.value);
+      if (triggerEl === sizeInput) {
+        sizeInput.dataset.ownSize = sizeInput.value.trim();
+        sizeInput.dataset.ownFor = name;
+      }
+      if (triggerEl !== nameInput) return;
+
+      // What the row was opened with, until the operator types a size.
+      const own = sizeInput.dataset.ownSize ?? sizeInput.defaultValue;
+      const ownFor = sizeInput.dataset.ownFor ?? k(nameInput.defaultValue);
+      const versions = (App.State.globalItems || []).filter(i => k(i.name) === name);
+      const sizes = new Set(versions.map(i => k(i.size)));
+      const keep = name === ownFor || (own && (!ownFor || !sizes.size || sizes.has(k(own))));
+      sizeInput.value = keep ? own : (sizes.size === 1 ? versions[0].size || '' : '');
     },
 
     // The Items Master record for a name + size, or undefined.
@@ -1738,6 +1831,15 @@ const App = {
       return null;
     },
 
+    // What a quantity of a Warehouse Pool item converts by: always to pieces,
+    // whatever Base Unit its name has in Items Master, `item`. Mirrors
+    // items_service.pool_unit_info.
+    poolUnitItem(item) {
+      const weight = Number(item && item.weightPerBaseUnit) || 0;
+      const perBase = weight && App.Utils.baseUnitsPer(item.baseUnit || 'Pcs', { baseUnit: 'Pcs' });
+      return { baseUnit: 'Pcs', weightPerBaseUnit: perBase ? weight / perBase : 0 };
+    },
+
     // A suggested rate brought into the unit a line is in. `source` is
     // { rate, unit, perBase }: a figure as quoted, the unit it was quoted
     // in, and its rate per Base Unit (ratePerBaseUnit, from the server).
@@ -1756,6 +1858,29 @@ const App = {
       return Math.round(perBase * per * 10000) / 10000;
     },
 
+    // Puts a suggestion for a line -- its narration, its rate -- in `input`,
+    // or takes the last one out when there is none ('') for the item and
+    // vendor the line has now. Only over an empty box or an earlier
+    // suggestion: what was typed, or saved with the line, is the operator's.
+    // The mark is what tells the two apart, so typing has to clear it.
+    suggest(input, value) {
+      if (input.value.trim() !== '' && input.dataset.suggested !== '1') return;
+      input.value = value;
+      if (value === '') delete input.dataset.suggested;
+      else input.dataset.suggested = '1';
+    },
+
+    // Runs `handler` with the value the operator picks in a select. Select2
+    // reports a pick through jQuery alone, which a plain `change` listener
+    // never hears, and the `change` it triggers there also fires when a
+    // saved record is opened or the list is rebuilt -- neither is a pick.
+    onPick(id, handler) {
+      const select = document.getElementById(id);
+      if (!select) return;
+      select.addEventListener('change', () => handler(select.value));
+      if (window.jQuery) window.jQuery(select).on('select2:select', () => handler(select.value));
+    },
+
     // What a row's quantity comes to in its item's Base Unit -- "= 28800
     // Pcs" -- whenever it is entered in a unit that converts; '' otherwise.
     unitHintText(item, qty, unit) {
@@ -1772,14 +1897,14 @@ const App = {
 
     // Keeps a row's "= N Pcs" line (data-role="unit-conv-hint", under its
     // quantity) in step with its item, quantity and unit.
-    refreshUnitHint(row, nameSelector, sizeSelector, qtySelector) {
+    refreshUnitHint(row, nameSelector, sizeSelector, qtySelector, unitItem = App.Utils.findItemRecord) {
       if (!row) return;
       const qtyInput = row.querySelector(qtySelector);
       if (!qtyInput) return;
       const name = row.querySelector(nameSelector)?.value?.trim() || '';
       const size = row.querySelector(sizeSelector)?.value?.trim() || '';
       const unit = row.querySelector('.item-unit')?.value?.trim() || '';
-      const text = name ? App.Utils.unitHintText(App.Utils.findItemRecord(name, size), qtyInput.value, unit) : '';
+      const text = App.Utils.unitHintText(unitItem(name, size), qtyInput.value, unit);
       let hint = row.querySelector('[data-role="unit-conv-hint"]');
       if (!hint) {
         if (!text) return;
@@ -1802,6 +1927,11 @@ const App = {
     // to the unit its line used -- so the same spoke defaulted to Gross on
     // one bill and to Pcs on the next, and one bill typed in pieces turned
     // the next PO to pieces too.
+    //
+    // A name not in Items Master has no unit to give, so the row goes back
+    // to the one it was opened with or the operator picked. The unit of the
+    // item before it used to stay: "Spoke Nipple", typed past "Spoke", was
+    // put on file in Gross.
     applyDefaultBaseUnit(triggerEl, nameSelector, sizeSelector, unitSelector) {
       const row = triggerEl.closest('tr');
       if (!row) return;
@@ -1812,21 +1942,29 @@ const App = {
       const name = nameInput.value.trim();
       const sizeInput = row.querySelector(sizeSelector);
       const size = sizeInput ? sizeInput.value.trim() : '';
-      if (!name) return;
-
-      const item = App.Utils.findItemRecord(name, size);
-      if (!item) return;
-
       const key = App.Utils.itemUnitKey(name, size);
-      if (row.dataset.unitItem === key) return;
-      row.dataset.unitItem = key;
-      unitInput.value = item.baseUnit || 'Pcs';
+      if (triggerEl === unitInput) {
+        unitInput.dataset.ownUnit = unitInput.value.trim();
+        row.dataset.unitItem = key;
+        return;
+      }
+
+      const own = unitInput.dataset.ownUnit ?? unitInput.defaultValue;
+      const item = name && row.dataset.unitItem !== key ? App.Utils.findItemRecord(name, size) : null;
+      unitInput.value = item ? item.baseUnit || 'Pcs' : own;
     },
 
-    // The data-unit-item stamp a row carries for the item its unit was set
-    // for (see applyDefaultBaseUnit).
+    // The data-unit-item stamp of a row: the item its own unit is for, the
+    // one it was saved with or the operator picked (applyDefaultBaseUnit).
     itemUnitKey(name, size) {
       return `${String(name || '').trim().toLowerCase()}|${String(size || '').trim().toLowerCase()}`;
+    },
+
+    // Whether a line still, or again, has the item it was opened with. A
+    // name typed over and put back leaves the line as it was saved.
+    onSavedItem(nameInput, sizeInput) {
+      return !!nameInput.defaultValue && App.Utils.itemUnitKey(nameInput.value, sizeInput.value)
+        === App.Utils.itemUnitKey(nameInput.defaultValue, sizeInput.defaultValue);
     },
 
     // Aggregates outstanding (ordered - billed) quantity per item (name+size)
@@ -2211,12 +2349,14 @@ const App = {
       this.close();
       input.value = option.value;
       const sizeSelector = input.dataset.suggestSize;
-      if (sizeSelector && option.size !== undefined) {
-        const sizeInput = input.closest('tr')?.querySelector(sizeSelector);
-        if (sizeInput) sizeInput.value = option.size;
-      }
+      const sizeInput = sizeSelector && option.size !== undefined
+        ? input.closest('tr')?.querySelector(sizeSelector) : null;
       this._picking = true;
       try {
+        if (sizeInput) {
+          sizeInput.value = option.size;
+          sizeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } finally {
@@ -2811,12 +2951,11 @@ const App = {
     },
 
     _dismissKey() {
-      const id = document.querySelector('meta[name="current-user-id"]')?.getAttribute('content');
       // No id (older template) falls back to a shared key rather than
       // skipping dismissal entirely -- a button that visibly does nothing
       // is worse than one that is slightly over-broad on a page that should
       // not occur anyway.
-      return `${this.DISMISS_KEY}:${id || 'unknown'}`;
+      return `${this.DISMISS_KEY}:${App.Utils.currentUserId() || 'unknown'}`;
     },
 
     // Storage can throw outright, not just come back empty (Safari private
@@ -2954,6 +3093,12 @@ const App = {
     isLimited() {
       const meta = document.querySelector('meta[name="current-user-access"]');
       return !!meta && meta.content === 'limited';
+    },
+
+    // Whether this person has that page. Asked before reading a list that
+    // only its own page shows: the server refuses it to a role without it.
+    canOpen(id) {
+      return !this.isLimited() || this.isValidTab(id);
     },
 
     // Where a load with nothing to restore opens. A custom role has no
@@ -3128,9 +3273,9 @@ const App = {
         loadPromise = App.Dashboard.loadData();
         App.Dashboard.startAutoRefresh();
       } else if (id === 'vendorMaster' && typeof App.Vendor !== 'undefined') {
-        loadPromise = App.Vendor.loadData();
+        loadPromise = App.Vendor.loadData({ fresh: true });
       } else if (id === 'itemMaster' && typeof App.Item !== 'undefined') {
-        loadPromise = App.Item.loadData();
+        loadPromise = App.Item.loadData({ fresh: true });
       } else if (id === 'poLedger' && typeof App.PO !== 'undefined') {
         loadPromise = App.PO.loadData();
       } else if (id === 'billLedger' && typeof App.Bill !== 'undefined') {
@@ -3401,7 +3546,9 @@ function bindGlobalEvents() {
         App.PO.share(toNumber(btn.dataset.index), btn);
         break;
       case 'po-delete':
-        App.PO.delete(decodeURIComponent(btn.dataset.ponumber || ''));
+        // As the button holds it: a PO, bill or return number is not
+        // URI-encoded there, and decoding one with a % in it threw.
+        App.PO.delete(btn.dataset.ponumber || '');
         break;
       case 'po-page':
         App.PO.changePage(toNumber(btn.dataset.page, 1));
@@ -3430,7 +3577,7 @@ function bindGlobalEvents() {
         App.Bill.openEditModal(toNumber(btn.dataset.index));
         break;
       case 'bill-delete':
-        App.Bill.delete(decodeURIComponent(btn.dataset.vendor || ''), decodeURIComponent(btn.dataset.billnumber || ''));
+        App.Bill.delete(btn.dataset.vendor || '', btn.dataset.billnumber || '');
         break;
       case 'bill-page':
         App.Bill.changePage(toNumber(btn.dataset.page, 1));
@@ -3445,7 +3592,7 @@ function bindGlobalEvents() {
         App.Return.openEditModal(toNumber(btn.dataset.index));
         break;
       case 'return-delete':
-        App.Return.delete(decodeURIComponent(btn.dataset.returnnumber || ''));
+        App.Return.delete(btn.dataset.returnnumber || '');
         break;
       case 'return-page':
         App.Return.changePage(toNumber(btn.dataset.page, 1));

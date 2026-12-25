@@ -13,8 +13,9 @@ update_user_role/create_user, relaxed to accept a custom role_key
 alongside the built-in ROLES/CREATE_ROLES).
 
 Enforcement lives in two places:
-  - app/erp/rpc.py's dispatcher, via TAB_BY_SERVICE_MODULE below (the real
-    security boundary -- gates the underlying RPC methods per tab+level).
+  - app/erp/rpc.py's dispatcher, via TAB_BY_SERVICE_MODULE and SHARED_SAVES
+    below (the real security boundary -- gates the underlying RPC methods per
+    tab+level).
   - app/erp/pages.py's two shell routes pass the role's tabs to the templates,
     so neither shell shows a page the role can't open (UX only, not
     enforcement). A custom role has no Dashboard: desktop lands on its first
@@ -77,15 +78,10 @@ _LEVELS = ("viewer", "commenter", "editor")
 # Service module (RpcSpec.module, see registry.py) -> the sidebar tab it
 # belongs to. A module absent from this dict (units_service, tags_service,
 # company_settings_service, system_service, profile_service, dashboard_service,
-# ledger_audit_service, remarks_service, ...) is cross-cutting/shared and
-# stays accessible to every authenticated non-pending_approval user
-# regardless of custom role -- restricting those would break other tabs'
-# forms (e.g. Item Master's Base Unit field) for no security benefit, since
-# they're header-level shortcuts or per-user/tab-agnostic data, not tied to
-# one tab. remarks_service is deliberately absent too: its one method
-# (updateEntityRemarks) enforces its own per-tab, per-level check using the
-# `tab` argument it receives, since the outer dispatcher can't know which
-# tab a generic call targets ahead of time.
+# ledger_audit_service, remarks_service, ...) belongs to no one tab. What it
+# READS stays open to every authenticated non-pending_approval user regardless
+# of custom role: every page's forms need those lists (Item Master's Base Unit
+# field, say). What it SAVES is another matter: see SHARED_SAVES below.
 TAB_BY_SERVICE_MODULE = {
     "vendors_service": "vendorMaster",
     "items_service": "itemMaster",
@@ -113,6 +109,38 @@ TAB_BY_SERVICE_MODULE = {
     "roles_service": "usersTab",
 }
 
+# The saves of the modules that belong to no one tab, and the tabs whose
+# Editors may make them. The lists are shared by several pages, so Editor on
+# any page that links to one is enough: the header shows Units, Colors, Models
+# and Process Types to a role that has Items Master or Products & Processes,
+# and the lot form links to the colours too. The logo heads every printed
+# document and only the built-in roles are shown the button for it, so no
+# custom role may change it.
+_LIST_TABS = frozenset({"itemMaster", "productsTab"})
+
+SHARED_SAVES = {
+    "saveUnit": _LIST_TABS,
+    "deleteUnit": _LIST_TABS,
+    "deleteUnitsBulk": _LIST_TABS,
+    "saveModel": _LIST_TABS,
+    "deleteModel": _LIST_TABS,
+    "deleteModelsBulk": _LIST_TABS,
+    "saveProcessType": _LIST_TABS,
+    "deleteProcessType": _LIST_TABS,
+    "deleteProcessTypesBulk": _LIST_TABS,
+    "importProcessTypesFromProcessNames": _LIST_TABS,
+    "saveColor": _LIST_TABS | {"productionTab"},
+    "deleteColor": _LIST_TABS | {"productionTab"},
+    "deleteColorsBulk": _LIST_TABS | {"productionTab"},
+    "saveLogo": frozenset(),
+    "clearLogo": frozenset(),
+}
+
+# The saves every role may call: a person's own name and password, and the one
+# that checks the level itself, because only its `tab` argument says which page
+# it is for (remarks_service.py).
+OPEN_SAVES = frozenset({"updateMyProfile", "changeMyPassword", "updateEntityRemarks"})
+
 # The read-only lists one page depends on from another page's module. Granting
 # Production means its forms can fill their process, item and contractor
 # dropdowns, without Items Master or Contractors appearing for that role and
@@ -131,7 +159,9 @@ _PURCHASE_HISTORY = frozenset(
 _PROCESS_LISTS = frozenset({"getProcessData", "getProcessColorGroups"})
 
 LOOKUPS_BY_TAB = {
-    "vendorMaster": _ITEM_LISTS | _PURCHASE_HISTORY | {"getIssueData"},
+    "vendorMaster": _ITEM_LISTS
+    | _PURCHASE_HISTORY
+    | {"getIssueData", "getWastageData"},
     "itemMaster": _ITEM_LISTS | _PURCHASE_HISTORY | {"getProcessesForItem"},
     "poLedger": _ITEM_LISTS | _PURCHASE_HISTORY,
     "billLedger": _ITEM_LISTS
@@ -247,6 +277,21 @@ def page_needs_read(role: str, method: str) -> bool:
     if not perms:
         return False
     return any(method in LOOKUPS_BY_TAB.get(tab, ()) for tab in perms)
+
+
+def may_save_shared(role: str, method: str) -> bool:
+    """True if custom role `role` may call `method`, a save whose module
+    belongs to no one tab. A save that nobody has placed in SHARED_SAVES or
+    OPEN_SAVES is refused, so one that is forgotten there can't be open to a
+    view-only role in the meantime (test_rpc_permission_gate.py names it).
+    """
+    if method in OPEN_SAVES:
+        return True
+    tabs = SHARED_SAVES.get(method)
+    if not tabs:
+        return False
+    levels = get_role_permissions(role) or {}
+    return any(levels.get(tab) == "editor" for tab in tabs)
 
 
 def _validate_permissions(permissions) -> dict[str, str]:

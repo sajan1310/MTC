@@ -13,8 +13,10 @@
 // globalBills/globalReturns (via calculateLedgerAndPending) -- loadData
 // ensureLoads all three alongside Vendor's own data (see below) so this
 // always reflects real history, not whatever tabs happened to be visited
-// earlier this session. bulkPrint/printLedger are guarded against
-// App.Print not existing yet (print pages are their own later round).
+// earlier this session. A visit to the tab, a profile and a print read them
+// again: a bill entered on another computer belongs in all three.
+// bulkPrint/printLedger are guarded against App.Print not existing yet
+// (print pages are their own later round).
 
 App.State.globalVendors = [];
 App.State.filteredVendors = [];
@@ -26,13 +28,19 @@ App.Vendor = {
   // Mirrors App.Item.ensureLoaded/App.Process.ensureLoaded -- lets a caller
   // outside the Vendor Master tab (e.g. a Bill/Return vendor picker, the
   // Vendor Profile modal's own Ledger tab) guarantee globalVendors is
-  // populated without re-fetching if Vendor Master already loaded it.
+  // populated without re-fetching if Vendor Master already loaded it, also
+  // when there are no vendors (see App.PO._loaded).
+  _loaded: false,
+
   async ensureLoaded() {
-    if (App.State.globalVendors && App.State.globalVendors.length) return;
+    if (this._loaded || App.State.globalVendors?.length) return;
     await this.loadData();
   },
 
-  async loadData() {
+  // `fresh` is a visit to the tab: the documents are read again rather than
+  // only made sure of. Not for ensureLoaded, which PO.loadData calls.
+  async loadData({ fresh = false } = {}) {
+    const documents = page => (page ? (fresh ? page.loadData() : page.ensureLoaded()) : null);
     const vTbody = document.getElementById('vendorTableBody');
     if (vTbody) App.Utils.tableLoading(vTbody, 6, 'Loading Vendor Database...');
 
@@ -44,9 +52,9 @@ App.Vendor = {
       // history, just because PO/Bill/Return hadn't been visited yet.
       const [response] = await Promise.all([
         Api.call('getVendorsData'),
-        App.PO ? App.PO.ensureLoaded() : Promise.resolve(),
-        App.Bill ? App.Bill.ensureLoaded() : Promise.resolve(),
-        App.Return ? App.Return.ensureLoaded() : Promise.resolve()
+        documents(App.PO),
+        documents(App.Bill),
+        documents(App.Return)
       ]);
       if (!response.success) {
         App.Utils.showToast(response.message, true);
@@ -54,6 +62,7 @@ App.Vendor = {
         return;
       }
       App.State.globalVendors = response.data;
+      this._loaded = true;
       App.State.filteredVendors = response.data;
       App.State.vendorCurrentPage = 1;
       App.State.selectedVendors = [];
@@ -65,6 +74,12 @@ App.Vendor = {
       App.Utils.tableError(vTbody, err && err.message);
       App.Utils.showToast(err.message || 'Failed to load vendors', true);
     }
+  },
+
+  // Everything a ledger is made of, as it is now. Read again within seconds,
+  // the lists come from api.js's own memory.
+  loadDocuments() {
+    return Promise.all([App.PO, App.Bill, App.Return, App.Issue, App.Wastage].map(page => page && page.loadData()));
   },
 
   filterData(searchTerm) {
@@ -186,10 +201,7 @@ App.Vendor = {
     const vendors = App.State.globalVendors.filter(v => App.Selection.isSelected(selected, v.name));
     if (!vendors.length) return;
 
-    if (typeof App.Issue !== 'undefined' && !App.State.globalIssues.length) {
-      await App.Issue.loadData();
-    }
-
+    await this.loadDocuments();
     App.Print.triggerBulk(
       vendors,
       vendor => this.buildVendorLedgerPrintPageHtml(vendor),
@@ -208,6 +220,7 @@ App.Vendor = {
     const vendors = App.State.globalVendors.filter(v => App.Selection.isSelected(selected, v.name));
     if (!vendors.length) return;
 
+    await this.loadDocuments();
     await App.Print.downloadMany(
       vendors.map(vendor => ({
         filename: App.Print.docFilename({ type: 'VLG', party: vendor.name, date: true }),
@@ -234,6 +247,7 @@ App.Vendor = {
     const vForm = document.getElementById('vendorForm');
     if (vForm) vForm.reset();
     document.getElementById('originalVendorName').value = '';
+    App.Utils.keepVersion('vendorForm', null);
     document.getElementById('vendorProfileTitle').innerText = 'Register New Vendor';
     document.getElementById('vendorSubmitBtn').innerText = 'Register Vendor';
 
@@ -256,14 +270,11 @@ App.Vendor = {
     const vendor = App.State.globalVendors.find(v => App.Utils.sameText(v.name, vendorName));
     if (!vendor) return;
 
-    if (typeof App.Issue !== 'undefined' && !App.State.globalIssues.length) {
-      await App.Issue.loadData();
-    }
-
     const vForm = document.getElementById('vendorForm');
     if (vForm) vForm.reset();
 
     document.getElementById('originalVendorName').value = vendor.name;
+    App.Utils.keepVersion('vendorForm', vendor);
     document.getElementById('vFormName').value = vendor.name;
     document.getElementById('vFormContact').value = vendor.contact;
     document.getElementById('vFormAddress').value = vendor.address;
@@ -287,16 +298,25 @@ App.Vendor = {
 
     const modalEl = document.getElementById('vendorProfileModal');
     if (modalEl && typeof bootstrap !== 'undefined') new bootstrap.Modal(modalEl).show();
+
+    // The window opens with the documents at hand, and Print, which copies
+    // its tables, waits for the current ones.
+    if (printBtn) printBtn.disabled = true;
+    await this.loadDocuments();
+    if (document.getElementById('originalVendorName').value !== vendor.name) return;
+    this.populateLedgerAndPending(vendor.name);
+    if (printBtn) printBtn.disabled = false;
   },
 
-  // Shared with MApp (print-templates.js) -- four collections merged into
-  // one dated run, and the phone has all four.
+  // Shared with MApp (print-templates.js) -- five collections merged into
+  // one dated run, and the phone has them all.
   calculateLedgerAndPending(vendorName) {
     return PrintTemplates.vendorLedger(vendorName, {
       pos: App.State.globalPOs,
       bills: App.State.globalBills,
       returns: App.State.globalReturns,
-      issues: App.State.globalIssues
+      issues: App.State.globalIssues,
+      wastage: App.State.globalWastage
     }, App.Print ? App.Print.templateDeps() : {});
   },
 
@@ -308,8 +328,8 @@ App.Vendor = {
       // Zero is a real balance here (everything received has gone back),
       // so it prints "0" -- unlike the qty columns above, where "-" means
       // "this document had no quantity of that kind". Negative means more
-      // was returned or issued than ever came in, which is worth seeing
-      // rather than clamping.
+      // was returned, issued or written off than ever came in, which is
+      // worth seeing rather than clamping.
       const balanceCell = entry => {
         if (entry.balance === null || entry.balance === undefined) {
           return '<span class="text-muted">-</span>';
@@ -329,7 +349,7 @@ App.Vendor = {
           <td class="text-center text-success fw-bold">${entry.incomingQty || '-'}</td>
           <td class="text-center text-danger fw-bold">${entry.outgoingQty || '-'}</td>
           <td class="text-center fw-bold">${balanceCell(entry)}</td>
-          <td class="fw-bold text-end">${formatCurrency(entry.value)}</td>
+          <td class="fw-bold text-end">${entry.value === null ? '-' : formatCurrency(entry.value)}</td>
         </tr>`;
       });
       lBody.innerHTML = lHtml || '<tr><td colspan="9" class="text-center text-muted p-4">No transaction history found.</td></tr>';
@@ -414,8 +434,8 @@ App.Vendor = {
       });
 
       itemsList.forEach(entry => {
-        const mRateText = entry.masterRate !== null ? formatCurrency(entry.masterRate) : '-';
-        const pRateText = entry.latestPoRate !== null ? formatCurrency(entry.latestPoRate) : '-';
+        const mRateText = entry.masterRate !== null ? formatRate(entry.masterRate) : '-';
+        const pRateText = entry.latestPoRate !== null ? formatRate(entry.latestPoRate) : '-';
         rHtml += `<tr>
           <td><strong class="text-primary">${escapeHtml(entry.name)}</strong></td>
           <td><small class="text-muted">${escapeHtml(entry.narration)}</small></td>
@@ -469,7 +489,8 @@ App.Vendor = {
       pos: App.State.globalPOs,
       bills: App.State.globalBills,
       returns: App.State.globalReturns,
-      issues: App.State.globalIssues
+      issues: App.State.globalIssues,
+      wastage: App.State.globalWastage
     }, {
       ...App.Print.templateDeps(),
       brandHeaderHtml: b => App.Print.brandHeaderHtml(b)
@@ -535,6 +556,8 @@ document.addEventListener('DOMContentLoaded', function () {
           } else {
             App.Vendor.openCreateModal();
           }
+        } else if (res.data?.recordChanged) {
+          App.Vendor.loadData();
         }
         App.Utils.showToast(res.message, !res.success, res.success
           ? { type: 'vendor', value: formData.vendorName || formData.originalVendorName }

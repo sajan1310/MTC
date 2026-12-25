@@ -43,6 +43,7 @@ function loadVendors() {
     'global.escapeHtml = escapeHtml;',
     'global.toNumber = toNumber;',
     'global.formatCurrency = formatCurrency;',
+    'global.formatRate = formatRate;',
     'global.formatQty = formatQty;',
     'global.parseRecordDate = parseRecordDate;',
   ].join('\n');

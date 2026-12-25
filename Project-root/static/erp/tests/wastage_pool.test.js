@@ -285,7 +285,7 @@ describe('Log Wastage, from the Warehouse Pool', () => {
     expect(shown('wastagePoolEmptyHint')).toBe(false);
 
     // The last pool row can go, unlike the last Items Stock row.
-    App.Wastage.removePoolRow(poolRow().querySelector('.wp-remove'));
+    poolRow().querySelector('.wp-remove').click();
     expect(document.querySelectorAll('#wastagePoolItemsBody tr')).toHaveLength(0);
     expect(shown('wastagePoolEmptyHint')).toBe(true);
   });
@@ -451,9 +451,11 @@ describe('the wastage note', () => {
 });
 
 describe('Ready to Dispatch', () => {
-  test('finished goods written off are named under Ready, so the row adds up', () => {
-    expect(App.Dispatch.wastedNote(2)).toContain('2 wasted');
-    expect(App.Dispatch.wastedNote(0)).toBe('');
-    expect(App.Dispatch.wastedNote(undefined)).toBe('');
+  test('finished goods written off or returned are named under Ready, so the row adds up', () => {
+    expect(App.Dispatch.goneNote({ wastedQty: 2, returnedQty: 0 })).toContain('>2 wasted<');
+    expect(App.Dispatch.goneNote({ wastedQty: 0, returnedQty: 3 })).toContain('>3 returned<');
+    expect(App.Dispatch.goneNote({ wastedQty: 2, returnedQty: 3 })).toContain('>2 wasted, 3 returned<');
+    expect(App.Dispatch.goneNote({ wastedQty: 0, returnedQty: 0 })).toBe('');
+    expect(App.Dispatch.goneNote({})).toBe('');
   });
 });

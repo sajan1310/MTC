@@ -23,9 +23,8 @@ parameterized queries, so there's no SQL-injection concern either.
 mergeItemEdit, mergeSelectedItems, keepOrphanItem(sBulk), and
 runScheduledItemCleanup (data hygiene tooling) are ported below too.
 autoMergeDuplicateItems/autoFixTruncatedDuplicateItems aren't their own RPC
-methods -- nothing on the frontend calls them directly, only
-runScheduledItemCleanup, which folds both phases into itself as private
-helpers. importItemsFromStock (module_items.js:1928) is ported below,
+methods: getDuplicateItems lists what both looked for, and
+runScheduledItemCleanup merges what is ticked on that list. importItemsFromStock (module_items.js:1928) is ported below,
 now that erp.stock is real (Phase 1c). _propagateItemIdentityChange
 (module_items.js:1125) is ported below too, now that erp.po_lines is real
 (Phase 2b) -- guarded per target table exactly like every other rename
@@ -48,6 +47,7 @@ from collections import OrderedDict
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import production_service
 from . import rename_utils
 from . import stock_rows
@@ -185,6 +185,74 @@ def get_item_unit_info_map(cur) -> dict:
     return result
 
 
+def refuse_unknown_items(cur, lines, already=(), pool_lines=False) -> None:
+    """Raises for the first of `lines`, (name, size) each, that Items Master
+    doesn't have. Stock is kept per item and size: a return of "Rim Stel", or
+    of a rim without its size, was saved and took nothing off any shelf.
+
+    `already` are the lines the record held before an edit. They may stay, so
+    that a record from before this check can still be corrected. `pool_lines`
+    says that the form can also take goods from the Warehouse Pool.
+    """
+
+    def key(line) -> tuple:
+        return tuple(str(part or "").strip().lower() for part in line)
+
+    kept = {key(line) for line in already}
+    asked = [line for line in lines if key(line) not in kept]
+    if not asked:
+        return
+
+    cur.execute(
+        """
+        SELECT lower(btrim(item_name)) AS name_k, btrim(COALESCE(size, '')) AS size
+          FROM erp.items
+         WHERE deleted_at IS NULL AND lower(btrim(item_name)) = ANY(%s)
+         ORDER BY length(btrim(COALESCE(size, ''))), size
+        """,
+        ([key(line)[0] for line in asked],),
+    )
+    sizes_of: dict = {}
+    for row in cur.fetchall():
+        sizes_of.setdefault(row["name_k"], []).append(row["size"])
+
+    for line in asked:
+        name, size = line
+        name_k, size_k = key(line)
+        sizes = sizes_of.get(name_k)
+        if sizes is None:
+            cur.execute(
+                "SELECT 1 FROM erp.process_master WHERE deleted_at IS NULL "
+                "AND lower(btrim(output_item_name)) = %s LIMIT 1",
+                (name_k,),
+            )
+            if cur.fetchone():
+                raise ValueError(
+                    f'"{name}" is made here and kept in the Warehouse Pool, not in '
+                    "Items Stock. "
+                    + (
+                        "Add it from the Warehouse Pool instead."
+                        if pool_lines
+                        else "Only items of Items Master can be used here."
+                    )
+                )
+            raise ValueError(
+                f'"{name}" is not in Items Master, so its stock would not change. '
+                "Pick the item from the list, or add it in Items first."
+            )
+        if size_k in (s.lower() for s in sizes):
+            continue
+        listed = ", ".join(s or "no size" for s in sizes[:12])
+        if len(sizes) > 12:
+            listed += "…"
+        if not size_k:
+            raise ValueError(f'Choose the size of "{name}": {listed}.')
+        raise ValueError(
+            f'"{name}" has no size "{size}" in Items Master, so its stock would '
+            f"not change. On file: {listed}."
+        )
+
+
 def lookup_item_unit_info(unit_map: dict, name: str, size: str) -> dict:
     """Falls back to Pcs/Pcs/0 for an item not yet registered -- matches
     _lookupItemUnitInfo.
@@ -195,6 +263,26 @@ def lookup_item_unit_info(unit_map: dict, name: str, size: str) -> dict:
         "purchaseUnit": "Pcs",
         "weightPerBaseUnit": 0,
     }
+
+
+def pool_unit_info(unit_map: dict, units_map: dict, name: str) -> dict:
+    """What a quantity of a Warehouse Pool item converts by: always to
+    pieces. A lot, a count and a write-off are pieces with no unit at all, so
+    the Base Unit its name may have in Items Master is not the pool's. With
+    "Painted Frame" on file in Dozen, 24 frames billed came in as 2 and a lot
+    that used 36 took off 3. Only the item's weight is read from there, as
+    the weight of one piece."""
+    info = lookup_item_unit_info(unit_map, name, "")
+    pieces = {"baseUnit": "Pcs", "purchaseUnit": "Pcs", "weightPerBaseUnit": 0}
+    if not info["weightPerBaseUnit"]:
+        return pieces
+    try:
+        per_base = units_service.convert_qty_to_base_unit(
+            1, info["baseUnit"], pieces, units_map
+        )
+    except ValueError:  # An item kept by weight: a piece of it has none.
+        return pieces
+    return {**pieces, "weightPerBaseUnit": info["weightPerBaseUnit"] / per_base}
 
 
 def unit_info_for_purchase_line(
@@ -288,7 +376,8 @@ def _propagate_item_identity_change(
     uncounted figure (stock_service._get_stock_terms). A merge or a repair
     is a different item's history arriving: its counts were never counts of
     this shelf and must never become its anchor, so they stay where they
-    were and _merge_stock_and_delete carries the stock across instead.
+    were (_merge_stock_and_delete marks them) and the stock is carried across
+    instead.
     """
     if carry_counts:
         rename_utils.rename_composite_key(
@@ -306,7 +395,6 @@ def _propagate_item_identity_change(
         "PO_LINES",
         "BILL_LINES",
         "BOM_LINES",
-        "RETURN_LINES",
         "ISSUE_LINES",
     ):
         table = config_maps.TABLE_NAMES.get(sheet_key)
@@ -315,22 +403,24 @@ def _propagate_item_identity_change(
                 cur, table, "item_name", "size", old_name, old_size, new_name, new_size
             )
 
-    # Wastage: only ITEM lines, for the reason Process Components below
-    # gives -- a line written off the Warehouse Pool (migration 048) names an
-    # upstream process's Output Item Name, which process_service's
-    # _rename_pool_output_item_name_everywhere renames.
-    if table := config_maps.TABLE_NAMES.get("WASTAGE_LINES"):
-        rename_utils.rename_composite_key(
-            cur,
-            table,
-            "item_name",
-            "size",
-            old_name,
-            old_size,
-            new_name,
-            new_size,
-            extra_where=" AND source_type != 'POOL'",
-        )
+    # Returns and Wastage: only ITEM lines, for the reason Process Components
+    # below gives -- a line that takes goods off the Warehouse Pool
+    # (migrations 048 and 062) names an upstream process's Output Item Name,
+    # which process_service's _rename_pool_output_item_name_everywhere
+    # renames.
+    for sheet_key in ("RETURN_LINES", "WASTAGE_LINES"):
+        if table := config_maps.TABLE_NAMES.get(sheet_key):
+            rename_utils.rename_composite_key(
+                cur,
+                table,
+                "item_name",
+                "size",
+                old_name,
+                old_size,
+                new_name,
+                new_size,
+                extra_where=" AND source_type != 'POOL'",
+            )
 
     # Stock Group membership is a set, one row per item/size per group, and
     # the only rename target here with a unique index on the key. Merging two
@@ -398,12 +488,15 @@ _ITEM_IN_USE = (
 )
 
 
-def _get_item_keys_with_entries(cur, keys: set) -> set:
+def _get_item_keys_with_entries(cur, keys: set, in_base_unit_only: bool = False) -> set:
     """Which of `keys` ("nameLower|sizeLower") a live document or stock figure
-    stands on: a bill, PO, return, issue, ITEM wastage or ITEM lot component,
+    stands on: a bill, PO, issue, ITEM return or wastage, ITEM lot component,
     a stock adjustment, or opening stock. POOL rows name a Warehouse Pool
     bucket, not an item. Every one of these is a quantity in the item's Base
     Unit or a reason its row must stay on the Stock page.
+
+    `in_base_unit_only` leaves out the one that is not such a quantity: a
+    Labor line outside Items Stock, which is in pieces (pool_unit_info).
     """
     if not keys:
         return set()
@@ -413,6 +506,7 @@ def _get_item_keys_with_entries(cur, keys: set) -> set:
             SELECT l.item_name, l.size FROM erp.bill_lines l
               JOIN erp.bill_headers h ON h.id = l.header_id
              WHERE h.deleted_at IS NULL
+               AND NOT (%s AND l.bill_type = 'LABOR' AND NOT l.affects_stock)
             UNION ALL
             SELECT l.item_name, l.size FROM erp.po_lines l
               JOIN erp.po_headers h ON h.id = l.header_id
@@ -420,7 +514,7 @@ def _get_item_keys_with_entries(cur, keys: set) -> set:
             UNION ALL
             SELECT l.item_name, l.size FROM erp.return_lines l
               JOIN erp.return_headers h ON h.id = l.header_id
-             WHERE h.deleted_at IS NULL
+             WHERE h.deleted_at IS NULL AND l.source_type != 'POOL'
             UNION ALL
             SELECT l.item_name, l.size FROM erp.issue_lines l
               JOIN erp.issue_headers h ON h.id = l.header_id
@@ -438,6 +532,7 @@ def _get_item_keys_with_entries(cur, keys: set) -> set:
                AND upper(btrim(COALESCE(c ->> 'sourceType', ''))) != 'POOL'
             UNION ALL
             SELECT item_name, size FROM erp.stock_adjustments
+             WHERE deleted_at IS NULL
             UNION ALL
             SELECT item_name, size FROM erp.stock
              WHERE deleted_at IS NULL AND initial_stock <> 0
@@ -447,7 +542,7 @@ def _get_item_keys_with_entries(cur, keys: set) -> set:
           FROM entry
          WHERE lower(btrim(item_name)) || '|' || lower(btrim(COALESCE(size, ''))) = ANY(%s)
         """,
-        (sorted(keys),),
+        (in_base_unit_only, sorted(keys)),
     )
     return {row["key"] for row in cur.fetchall()}
 
@@ -463,7 +558,9 @@ def _refuse_base_unit_change(
     current = str(cur.fetchone()["base_unit"] or "").strip() or "Pcs"
     if current.lower() == base_unit.lower():
         return
-    if _get_item_keys_with_entries(cur, {f"{name.lower()}|{size.lower()}"}):
+    if _get_item_keys_with_entries(
+        cur, {f"{name.lower()}|{size.lower()}"}, in_base_unit_only=True
+    ):
         raise ValueError(
             f'"{name}" already has stock or entries in {current}, so its Base Unit '
             f"can't change to {base_unit}: saved quantities would stay in {current}, "
@@ -674,7 +771,7 @@ def get_item_identity_drift_report():
             """
             SELECT h.return_number, l.item_name, l.size
             FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
-            WHERE h.deleted_at IS NULL
+            WHERE h.deleted_at IS NULL AND l.source_type != 'POOL'
             """
         )
         for row in cur.fetchall():
@@ -869,7 +966,19 @@ def _row_to_item_record(row, vendor_rows, units_map) -> dict:
         "image": _photo_link(row),
         "vendors": vendors,
         "unpricedVendors": unpriced_vendors,
+        "version": _item_version(row, vendor_rows),
     }
+
+
+def _item_version(row, vendor_rows) -> str:
+    """edit_guard's, of what the item form sends back. Of the photo, only
+    whether there is one: the form returns a photo's address, and the server
+    keeps whichever photo is there by then."""
+    said = {k: v for k, v in row.items() if k != "row_version"}
+    said["photo_head"] = bool(row.get("photo_head"))
+    return edit_guard.version_of(
+        [said, [(v["vendor"], v["rate"]) for v in vendor_rows]]
+    )
 
 
 # ── An item's photo, by its own address ───────────────────────────────────
@@ -1216,6 +1325,17 @@ def save_item(conn, cur, form_data):
     )
 
     existing_id = _find_item(cur, original_name, original_size)
+    if is_edit and existing_id is not None:
+        cur.execute("SELECT id FROM erp.items WHERE id = %s FOR UPDATE", (existing_id,))
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.items",
+            existing_id,
+            form_data,
+            lambda: [_fetch_item_record(cur, existing_id)],
+            f'Item "{original_name}"'
+            + (f" ({original_size})" if original_size else ""),
+        )
 
     # Identity-changed decisions use an exact (case-sensitive) compare,
     # matching the source -- a pure-casing rename ("Widget" -> "widget")
@@ -1340,7 +1460,9 @@ def save_item(conn, cur, form_data):
             {"name": new_name, "size": new_size, "initialStock": initial_stock},
         )
     elif identity_changed:
-        if _item_name_size_still_exists(cur, original_name, original_size):
+        # The edited item itself still answers to the old name when only its
+        # capitals changed.
+        if _find_item(cur, original_name, original_size) not in (None, item_id):
             stock_rows.sync_stock_for_item(
                 cur,
                 "ensure",
@@ -1613,6 +1735,24 @@ def _auto_extract_item(
             )
 
 
+def labor_rate_as_filed(
+    unit_map: dict, units_map: dict, name: str, size: str, unit: str, price: float
+) -> tuple[str, float]:
+    """The unit and rate _auto_extract_item is to file a Labor line under:
+    the unit the item already has, or Pcs for a new one, and the line's price
+    in it. A job worker charging by the dozen says nothing about the unit our
+    goods are kept in; filed as billed, it made Dozen the item's Base Unit."""
+    info = lookup_item_unit_info(unit_map, name, size)
+    filed_in = info["purchaseUnit"]
+    try:
+        rate = units_service.convert_rate_to_base_unit(
+            price, unit, info, units_map
+        ) * units_service.convert_qty_to_base_unit(1, filed_in, info, units_map)
+    except ValueError:
+        return filed_in, price
+    return filed_in, round(rate, 4)
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # Data hygiene: orphan Stock rows + duplicate/merge tooling
 # ─────────────────────────────────────────────────────────────────────────
@@ -1759,7 +1899,9 @@ def _merge_stock_and_delete(
     is booked as a MERGE row: a movement dated at the merge, never an
     anchor, since nobody counted anything. For the common case -- neither
     item ever counted, both in one base unit -- the fold already balances
-    and no row is written.
+    and no row is written. Nor for two rows of one name, a stray space
+    apart: they stand on the same entries, and the difference would add
+    those a second time.
     """
     from . import stock_service
 
@@ -1803,11 +1945,22 @@ def _merge_stock_and_delete(
         },
     )
     _propagate_item_identity_change(cur, remove_name, remove_size, keep_name, keep_size)
+    if keep_key != remove_key:
+        # Its counts are over with it. Left live, they would be the starting
+        # point of the next item to have this name (migration 063).
+        cur.execute(
+            """
+            UPDATE erp.stock_adjustments SET deleted_at = NOW()
+             WHERE deleted_at IS NULL AND lower(btrim(item_name)) = %s
+               AND lower(btrim(COALESCE(size, ''))) = %s
+            """,
+            tuple(remove_key.split("|", 1)),
+        )
 
     after = stock_service._get_stock_terms(cur, [tuple(keep_key.split("|", 1))])
     keep_after = after.current(keep_key, _get_stock_initial(cur, keep_name, keep_size))
     shortfall = keep_before + remove_before - keep_after
-    if abs(shortfall) > 1e-9:
+    if keep_key != remove_key and abs(shortfall) > 1e-9:
         cur.execute(
             """
             INSERT INTO erp.stock_adjustments (item_name, size, action, old_value, new_value, reason, created_by)
@@ -1842,8 +1995,9 @@ def _merge_item_records(
     merge_text_fields: bool,
 ) -> None:
     """Folds `remove` into `keep`: optionally fills any of keep's blank
-    remarks/narration/specification from remove's, merges vendors, merges
-    Stock, re-points references, then soft-deletes `remove`.
+    remarks/narration/specification, and a missing photo, from remove's,
+    merges vendors, merges Stock, re-points references, then soft-deletes
+    `remove`.
     """
     if merge_text_fields:
         cur.execute(
@@ -1858,7 +2012,10 @@ def _merge_item_records(
         remove_row = cur.fetchone()
         cur.execute(
             """
-            UPDATE erp.items SET remarks = %s, narration = %s, specification = %s, updated_by = %s
+            UPDATE erp.items SET remarks = %s, narration = %s, specification = %s,
+                   image = COALESCE(NULLIF(image, ''),
+                                    (SELECT image FROM erp.items WHERE id = %s)),
+                   updated_by = %s
             WHERE id = %s
             """,
             (
@@ -1868,6 +2025,7 @@ def _merge_item_records(
                 or (remove_row["narration"] or "").strip(),
                 (keep_row["specification"] or "").strip()
                 or (remove_row["specification"] or "").strip(),
+                remove_id,
                 get_current_user_id(),
                 keep_id,
             ),
@@ -2044,13 +2202,11 @@ def merge_item_edit(conn, cur, form_data):
     )
 
 
-# Truncated/typo auto-fix only folds a shorter name into a longer one when
-# the pairing can't be confused with anything else in the same size group --
-# no source spec exists for this tool's exact matching rule (the Apps
-# Script reference isn't checked out here), so this stays deliberately
-# conservative (small length gap, exactly one candidate on each side)
-# rather than risk silently merging two genuinely different items that
-# happen to share a text prefix (e.g. "Screw" / "Screwdriver").
+# A shorter name may be a longer one cut off or mistyped when the pairing
+# can't be confused with anything else in the same size group (small length
+# gap, exactly one candidate on each side). That is all a name can say: "Bolt
+# M6" and "Bolt M6x2" fit it too, so a look-alike is only ever listed for
+# somebody to tick (getDuplicateItems), never merged on this alone.
 _TRUNCATION_MAX_LENGTH_GAP = 4
 _TRUNCATION_MIN_PREFIX_LENGTH = 3
 
@@ -2103,30 +2259,19 @@ def _find_unambiguous_truncated_pairs(cur) -> list:
     return pairs
 
 
-@rpc_method("runScheduledItemCleanup", mutation=True, roles=frozenset({"admin"}))
-@database.transactional
-def run_scheduled_item_cleanup(conn, cur):
-    """(1) auto-fixes unambiguous truncated/typo-prefix duplicates (see
-    _find_unambiguous_truncated_pairs), then (2) merges any rows left
-    sharing the exact same Name + Size -- matches the confirm dialog's own
-    two-phase description exactly.
+def _find_duplicate_pairs(cur) -> list:
+    """[(keep_row, remove_row, same_name), ...]: the look-alikes above, the
+    longer name kept, then the rows that share a Name + Size but for a stray
+    space, the oldest kept. No row is in both kinds, but a look-alike can
+    be the one kept in one pair and removed in the next, so the pairs come
+    shortest removed name first: whatever goes into a row is in it before
+    that row goes.
     """
-    fixed = 0
-    for short_row, long_row in _find_unambiguous_truncated_pairs(cur):
-        short_name = (short_row["item_name"] or "").strip()
-        long_name = (long_row["item_name"] or "").strip()
-        size = (long_row["size"] or "").strip()
-        _merge_item_records(
-            cur,
-            long_row["id"],
-            long_name,
-            size,
-            short_row["id"],
-            short_name,
-            size,
-            merge_text_fields=True,
-        )
-        fixed += 1
+    pairs = [
+        (long_row, short_row, False)
+        for short_row, long_row in _find_unambiguous_truncated_pairs(cur)
+    ]
+    pairs.sort(key=lambda pair: len((pair[1]["item_name"] or "").strip()))
 
     # Ordered by id (creation order), not name -- a whitespace-padded
     # duplicate (e.g. " Foo " vs "Foo", both invisible to the DB's own
@@ -2136,32 +2281,112 @@ def run_scheduled_item_cleanup(conn, cur):
     cur.execute(
         "SELECT id, item_name, size FROM erp.items WHERE deleted_at IS NULL ORDER BY id"
     )
-    merged = 0
     seen: dict = {}
     for row in cur.fetchall():
         key = f"{(row['item_name'] or '').strip().lower()}|{(row['size'] or '').strip().lower()}"
-        if key not in seen:
+        if key in seen:
+            pairs.append((seen[key], row, True))
+        else:
             seen[key] = row
-            continue
-        keep = seen[key]
+    return pairs
+
+
+@rpc_method("getDuplicateItems", roles=frozenset({"admin"}))
+def get_duplicate_items():
+    """What Merge Duplicates lists for ticking: each pair _find_duplicate_pairs
+    finds, with what is on hand of both, which often tells two real items
+    from one written twice. Changes nothing."""
+    from . import stock_service
+
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        pairs = _find_duplicate_pairs(cur)
+        rows = [row for keep, remove, _same in pairs for row in (keep, remove)]
+        on_hand = stock_service.current_stock_of(
+            cur, [(row["item_name"], row["size"]) for row in rows]
+        )
+        unit_map = get_item_unit_info_map(cur) if rows else {}
+
+    def item(row) -> dict:
+        name, size = row["item_name"] or "", row["size"] or ""
+        return {
+            "id": row["id"],
+            "name": name,
+            "size": size,
+            "currentStock": on_hand.get(stock_service._stock_key(name, size)),
+            "baseUnit": lookup_item_unit_info(unit_map, name, size)["baseUnit"],
+        }
+
+    listed = [
+        {"keep": item(keep), "remove": item(remove), "sameName": same_name}
+        for keep, remove, same_name in pairs
+    ]
+    listed.sort(key=lambda p: (p["remove"]["name"].lower(), p["remove"]["size"]))
+    return build_response(
+        True,
+        listed,
+        None if listed else "No duplicates found. Item Master is already clean.",
+    )
+
+
+@rpc_method("runScheduledItemCleanup", mutation=True, roles=frozenset({"admin"}))
+@database.transactional
+def run_scheduled_item_cleanup(conn, cur, pairs=None):
+    """Merges the pairs ticked on getDuplicateItems' list, each as
+    {"keep", "remove"} of {"id", "name", "size"}, and nothing else.
+
+    It used to take no list and merge whatever it found, look-alikes
+    included: "Bolt M6" (500 on hand) and "Bolt M6x2" (300) became one item
+    with 800, unseen and with no way back. A page still open from then sends
+    no list, and is told so.
+    """
+    if pairs is None:
+        raise ValueError(
+            "Reload this page, then press Merge Duplicates again. It now lists "
+            "what it found, and merges only what you tick."
+        )
+
+    def ident(item) -> tuple:
+        item = item or {}
+        return (item.get("id"), item.get("name") or "", item.get("size") or "")
+
+    def as_listed(row) -> tuple:
+        return (row["id"], row["item_name"] or "", row["size"] or "")
+
+    ticked = {
+        (ident((p or {}).get("keep")), ident((p or {}).get("remove"))) for p in pairs
+    }
+    found = [
+        (keep, remove)
+        for keep, remove, _same_name in _find_duplicate_pairs(cur)
+        if (as_listed(keep), as_listed(remove)) in ticked
+    ]
+    if len(found) != len(ticked):
+        raise ValueError(
+            "Items were changed since this list was opened, so nothing was "
+            "merged. Open Merge Duplicates again."
+        )
+
+    for keep, remove in found:
         _merge_item_records(
             cur,
             keep["id"],
             keep["item_name"],
             keep["size"] or "",
-            row["id"],
-            row["item_name"],
-            row["size"] or "",
+            remove["id"],
+            remove["item_name"],
+            remove["size"] or "",
             merge_text_fields=True,
         )
-        merged += 1
 
-    if fixed == 0 and merged == 0:
-        message = "No duplicates found. Item Master is already clean."
+    if len(found) == 1:
+        keep, remove = found[0]
+        message = f'Merged "{remove["item_name"]}" into "{keep["item_name"]}".'
     else:
-        message = f"Auto-fixed {fixed} truncated/typo duplicate(s) and merged {merged} exact duplicate(s)."
-
-    return build_response(True, {"autoFixed": fixed, "merged": merged}, message)
+        message = f"Merged {len(found)} pairs of items."
+    return build_response(True, {"merged": len(found)}, message)
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -2342,6 +2567,7 @@ def build_item_ledger(item_name, production=None, terms=None):
             FROM erp.return_lines l
             JOIN erp.return_headers h ON h.id = l.header_id
             WHERE h.deleted_at IS NULL AND lower(btrim(l.item_name)) = %s
+              AND l.source_type != 'POOL'
             """,
             (target_lower,),
         )
@@ -2448,7 +2674,7 @@ def build_item_ledger(item_name, production=None, terms=None):
                     comp["lotNumber"],
                     source,
                     comp["size"],
-                    comp["processId"],
+                    " · ".join(filter(None, (comp["processId"], comp["remarks"]))),
                     outgoingQty=comp["baseQty"],
                     unit=comp["unit"],
                     enteredQty=comp["enteredQty"],
@@ -2498,7 +2724,7 @@ def build_item_ledger(item_name, production=None, terms=None):
                    u.email AS user_email
             FROM erp.stock_adjustments sa
             LEFT JOIN public.users u ON u.user_id = sa.created_by
-            WHERE lower(btrim(sa.item_name)) = %s
+            WHERE lower(btrim(sa.item_name)) = %s AND sa.deleted_at IS NULL
             ORDER BY sa.created_at, sa.id
             """,
             (target_lower,),

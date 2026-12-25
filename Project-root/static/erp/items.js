@@ -11,13 +11,6 @@
 // successful save, matching source exactly) is also real -- stock_service.py,
 // ported in Phase 1c.
 //
-// The Item Ledger's ensureLedgerSourceDataLoaded fetches getPOData/
-// getBillData/getReturnData/getProductionData/getStockAdjustmentHistory
-// directly (all 5 already shipped) rather than through App.PO.loadData()
-// etc. (which don't exist yet) -- this is a real, working feature this
-// round even though PO/Bill/Return/Production don't have their own tabs
-// yet, exactly matching source's own lazy-fetch design.
-//
 // printLedger/bulkPrint are guarded against App.Print not existing yet
 // (print pages are their own later round). The item form's "Manage Unit
 // Master ↗" shortcut link uses data-action="not-ported-yet" instead of
@@ -55,7 +48,9 @@ App.Item = {
     await this.loadData();
   },
 
-  async loadData() {
+  // `fresh` is a visit to the tab, which reads the documents behind the
+  // Pending Order column again: they may have changed on another computer.
+  async loadData({ fresh = false } = {}) {
     const tbody = document.getElementById('itemTableBody');
     if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="text-center p-4">Fetching Items Master…</td></tr>';
 
@@ -69,10 +64,13 @@ App.Item = {
       // forms, and loading POs would pull in vendors, bills and returns too.
       const nav = App.Navigation;
       const hasItemTable = !nav?.isLimited?.() || nav.isValidTab('itemMaster');
+      const pendingOrders = () => (fresh
+        ? Promise.all([App.PO.loadData(), App.Bill && App.Bill.loadData()])
+        : App.PO.ensureLoaded());
       const [res, stockRes] = await Promise.all([
         Api.call('getItemsData'),
         stockNeeded ? Api.call('getStockData') : Promise.resolve(null),
-        App.PO && hasItemTable ? App.PO.ensureLoaded() : Promise.resolve()
+        App.PO && hasItemTable ? pendingOrders() : Promise.resolve()
       ]);
 
       if (stockRes?.success) {
@@ -142,14 +140,14 @@ App.Item = {
     tbody.innerHTML = orphans.length === 0
       ? '<tr><td colspan="5" class="text-center text-success fw-bold p-4">No orphaned items. Stock and Item Master are in sync.</td></tr>'
       : orphans.map((item, idx) => `
-        <tr>
+        <tr data-name="${escapeHtml(item.name || '')}" data-size="${escapeHtml(item.size || '')}">
           <td class="text-center"><input type="checkbox" class="form-check-input sync-review-chk" data-key="${escapeHtml(this.orphanKey(item))}" onchange="App.Item.onSyncReviewSelectChange()"></td>
           <td>${escapeHtml(item.name || '')}</td>
           <td>${escapeHtml(item.size || '')}</td>
-          <td><input type="number" class="form-control form-control-sm" id="syncReviewQty${idx}" value="0" min="0" step="1"></td>
+          <td><input type="number" class="form-control form-control-sm" id="syncReviewQty${idx}" value="0" min="0" step="any"></td>
           <td class="text-center">
-            <button class="btn btn-success btn-sm fw-bold me-1" onclick="App.Item.keepOrphan('${escapeHtml(item.name || '')}', '${escapeHtml(item.size || '')}', ${idx})"><i class="bi bi-check-lg"></i> Keep</button>
-            <button class="btn btn-danger btn-sm fw-bold" onclick="App.Item.discardOrphan('${escapeHtml(item.name || '')}', '${escapeHtml(item.size || '')}')"><i class="bi bi-trash"></i> Discard</button>
+            <button class="btn btn-success btn-sm fw-bold me-1" onclick="App.Item.keepOrphan(this.closest('tr').dataset.name, this.closest('tr').dataset.size, ${idx})"><i class="bi bi-check-lg"></i> Keep</button>
+            <button class="btn btn-danger btn-sm fw-bold" onclick="App.Item.discardOrphan(this.closest('tr').dataset.name, this.closest('tr').dataset.size)"><i class="bi bi-trash"></i> Discard</button>
           </td>
         </tr>
       `).join('');
@@ -594,7 +592,7 @@ App.Item = {
       .map(v => `
         <span class="badge border border-secondary text-dark me-1 mb-1 fs-6 fw-normal">
           <i class="text-secondary">${escapeHtml(v.vendor)}:</i>
-          <strong>${formatCurrency(v.rate)}</strong>
+          <strong>${formatRate(v.rate)}</strong>
         </span>`)
       .concat((item.unpricedVendors || []).map(name => `
         <span class="badge border border-secondary text-dark me-1 mb-1 fs-6 fw-normal">
@@ -688,58 +686,37 @@ App.Item = {
     });
   },
 
-  // Lazily fetches what the ledger's *comparison* table needs the first
-  // time a ledger is requested in this session -- direct RPC calls, not
-  // through App.PO/App.Bill (which don't have their own tabs yet).
-  //
-  // The transaction HISTORY is no longer built from these collections --
-  // it comes from the server via ensureItemLedgerLoaded(), so Returns/
-  // Production/Stock-adjustment fetches that only ever fed the old
-  // client-side history are gone. POs are still needed here for the
-  // master-rate comparison and the Pending Order column, and Bills for
-  // App.Utils.getPendingByItem's billed-so-far lookup.
-  async ensureLedgerSourceDataLoaded() {
-    const fetches = [];
-    if (App.State.globalPOs.length === 0) {
-      fetches.push(Api.call('getPOData').then(res => { if (res?.success) App.State.globalPOs = Array.isArray(res.data) ? res.data : []; }));
-    }
-    if (App.State.globalBills.length === 0) {
-      fetches.push(Api.call('getBillData').then(res => { if (res?.success) App.State.globalBills = Array.isArray(res.data) ? res.data : []; }));
-    }
-    // getLedgerData's own vendor-rate lookup reads globalVendors -- unlike
-    // the fetches above (kept as direct Api.call for historical reasons,
-    // see this file's header comment), App.Vendor now has its own
-    // ensureLoaded, so just reuse it here instead of hand-rolling another
-    // fetch-if-empty block.
-    if (App.Vendor) fetches.push(App.Vendor.ensureLoaded());
-    if (fetches.length) await Promise.all(fetches);
+  // What the ledger's comparison table is made of, besides the items: POs
+  // for the latest rate and the Pending Order column, Bills for what was
+  // billed of them, and the vendors' own rates. The history comes from the
+  // server (loadItemLedgers). Read again for each ledger opened or printed,
+  // so that it shows what other computers entered meanwhile.
+  loadLedgerSourceData() {
+    return Promise.all([
+      App.PO && App.PO.loadData(),
+      App.Bill && App.Bill.loadData(),
+      App.Vendor && App.Vendor.ensureLoaded()
+    ]);
   },
 
-  // Fetches (and caches) the server-computed ledger for each named item.
+  // The server-computed ledger of each named item, as it is now.
   // getLedgerData stays synchronous so the bulk print/PDF paths can keep
   // rendering many items in a loop -- they just await this first, same as
-  // openLedgerModal does.
-  //
-  // `force` refetches even if cached. Opening a single ledger always
-  // forces, because a lot completed (or a bill saved) in another tab since
-  // the last open would otherwise render stale history against a Current
-  // Stock figure that has already moved -- the cache exists for the bulk
-  // paths, which need each name fetched once per batch, not for
-  // cross-session reuse.
-  async ensureItemLedgerLoaded(names, { force = false } = {}) {
-    const wanted = [...new Set(
-      (Array.isArray(names) ? names : [names])
-        .map(n => String(n || '').trim())
-        .filter(n => n && (force || !App.State.itemLedgers[n.toLowerCase()]))
-    )];
-    if (!wanted.length) return;
+  // openLedgerModal does. Never one kept from before: a lot completed since
+  // would leave its history out beside a Current Stock that has moved.
+  async loadItemLedgers(names) {
+    const wanted = [...new Set(names.map(n => String(n || '').trim()).filter(Boolean))];
 
     await Promise.all(wanted.map(name =>
       Api.call('getItemLedgerData', name)
         .then(res => {
-          if (res?.success && res.data) App.State.itemLedgers[name.toLowerCase()] = res.data;
+          if (!res?.success) throw new Error(res?.message);
+          App.State.itemLedgers[name.toLowerCase()] = res.data;
         })
-        .catch(() => { /* Ignored -- the history table renders its own empty state. */ })
+        .catch(err => {
+          delete App.State.itemLedgers[name.toLowerCase()];
+          App.Utils.showToast(`The history of ${name} couldn't be loaded. ${err.message || ''}`.trim(), true);
+        })
     ));
   },
 
@@ -748,8 +725,8 @@ App.Item = {
     if (titleEl) titleEl.innerText = `Item Ledger & Comparison: ${name}`;
 
     await Promise.all([
-      this.ensureLedgerSourceDataLoaded(),
-      this.ensureItemLedgerLoaded(name, { force: true })
+      this.loadLedgerSourceData(),
+      this.loadItemLedgers([name])
     ]);
 
     const { compHtml, histHtml, stockHtml } = this.getLedgerData(name);
@@ -879,8 +856,8 @@ App.Item = {
     const names = [...new Set(items.map(i => i.name))];
 
     await Promise.all([
-      this.ensureLedgerSourceDataLoaded(),
-      this.ensureItemLedgerLoaded(names)
+      this.loadLedgerSourceData(),
+      this.loadItemLedgers(names)
     ]);
 
     App.Print.triggerBulk(names, name => this.buildItemLedgerPrintPageHtml(name), 'Item_Ledgers_Selected');
@@ -903,8 +880,8 @@ App.Item = {
     if (!names.length) return;
 
     await Promise.all([
-      this.ensureLedgerSourceDataLoaded(),
-      this.ensureItemLedgerLoaded(names)
+      this.loadLedgerSourceData(),
+      this.loadItemLedgers(names)
     ]);
 
     await App.Print.downloadMany(
@@ -919,6 +896,7 @@ App.Item = {
   openCreateModal() {
     document.getElementById('itemForm')?.reset();
     document.getElementById('originalItemName').value = '';
+    App.Utils.keepVersion('itemForm', null);
     document.getElementById('originalItemSize').value = '';
     this.setPhotoPreview('');
     document.getElementById('itemFormTitle').innerText = 'Register New Master Item';
@@ -962,6 +940,7 @@ App.Item = {
 
     document.getElementById('itemForm')?.reset();
     document.getElementById('originalItemName').value = item.name || '';
+    App.Utils.keepVersion('itemForm', item);
     document.getElementById('originalItemSize').value = item.size || '';
     this.setPhotoPreview(item.image || '');
     document.getElementById('itemFormTitle').innerText = 'Edit Master Item';
@@ -2082,7 +2061,7 @@ App.Item = {
     return `
     <tr>
       <td><input type="text"   class="form-control item-vendor-name" list="vendorList" value="${escapeHtml(vendor.vendor || '')}" placeholder="e.g. Avon Cycles"${rate !== '' ? ' required' : ''}></td>
-      <td><input type="number" class="form-control item-vendor-rate" step="0.01"        value="${escapeHtml(rate)}" placeholder="0.00" min="0">${hint}</td>
+      <td><input type="number" class="form-control item-vendor-rate" step="any"         value="${escapeHtml(rate)}" placeholder="0.00" min="0">${hint}</td>
       <td><button type="button" class="btn btn-outline-danger btn-sm" data-action="remove-row">✕</button></td>
     </tr>`;
   },
@@ -2106,23 +2085,83 @@ App.Item = {
     );
   },
 
+  // Lists the items that may be one item under two names, for ticking. A
+  // name alone can't settle it: "Bolt M6" and "Bolt M6x2" look alike and are
+  // two items, so a look-alike comes unticked. Only what is ticked is merged.
   async mergeDuplicates() {
+    const btn = document.getElementById('btnMergeDuplicates');
+    try {
+      if (btn) { btn.disabled = true; btn.innerHTML = '<i class="bi bi-magic"></i> Looking…'; }
+      const res = await Api.call('getDuplicateItems');
+      if (!res?.success) {
+        App.Utils.showToast(res?.message || 'Could not look for duplicates.', true);
+        return;
+      }
+      this._duplicatePairs = res.data || [];
+      if (this._duplicatePairs.length === 0) {
+        App.Utils.showToast(res.message || 'No duplicates found. Item Master is already clean.');
+        return;
+      }
+
+      const itemHtml = item => `
+        <div class="fw-bold">${escapeHtml(item.name)}</div>
+        <small class="text-muted">${item.currentStock === null || item.currentStock === undefined
+          ? 'Not on the Stock page'
+          : `${escapeHtml(formatQty(item.currentStock))} ${escapeHtml(item.baseUnit)} on hand`}</small>`;
+      document.getElementById('mergeDuplicatesBody').innerHTML = this._duplicatePairs.map((pair, i) => `
+        <tr>
+          <td class="text-center">
+            <input type="checkbox" class="form-check-input merge-duplicate-chk" data-pair="${i}" ${pair.sameName ? 'checked' : ''}
+              aria-label="Merge ${escapeHtml(pair.remove.name)} into ${escapeHtml(pair.keep.name)}" onchange="App.Item.onDuplicateTick()">
+          </td>
+          <td>${itemHtml(pair.remove)}</td>
+          <td>${itemHtml(pair.keep)}</td>
+          <td>${escapeHtml(pair.keep.size) || '<span class="text-muted">No size</span>'}</td>
+        </tr>
+      `).join('');
+      this.onDuplicateTick();
+      safeModalShow('mergeDuplicatesModal');
+    } catch (err) {
+      App.Utils.showToast(err.message || 'Could not look for duplicates.', true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-magic"></i> Merge Duplicates'; }
+    }
+  },
+
+  _tickedDuplicates() {
+    return [...document.querySelectorAll('.merge-duplicate-chk:checked')].map(chk => this._duplicatePairs[Number(chk.dataset.pair)]);
+  },
+
+  onDuplicateTick() {
+    const count = this._tickedDuplicates().length;
+    const btn = document.getElementById('btnMergeTicked');
+    if (!btn) return;
+    btn.disabled = count === 0;
+    btn.textContent = count === 0 ? 'Merge Ticked' : `Merge ${count} Pair${count === 1 ? '' : 's'}`;
+  },
+
+  mergeTickedDuplicates() {
+    const ticked = this._tickedDuplicates();
+    if (ticked.length === 0) return;
+
+    const named = ({ id, name, size }) => ({ id, name, size });
     App.Utils.confirmAction(
-      'Scan Item Master for duplicates? This will: (1) auto-fix rows whose name is an unambiguous truncated/typo prefix of another row with the same size (renaming, merging stock, and re-pointing PO/Bill/BOM references), then (2) merge any remaining rows that share the exact same Name + Size (combining their remarks/narration/spec and vendor rates). This cannot be undone.',
+      `${ticked.map(({ keep, remove }) => `"${remove.name}" goes into "${keep.name}"${keep.size ? ` (${keep.size})` : ''}`).join('\n')}\n\nThis cannot be undone. Merge?`,
       async () => {
-        const btn = document.getElementById('btnMergeDuplicates');
         try {
-          if (btn) { btn.disabled = true; btn.innerHTML = '<i class="bi bi-magic"></i> Merging…'; }
-          const res = await Api.mutate('runScheduledItemCleanup');
+          setDisabled('btnMergeTicked', true);
+          const res = await Api.mutate('runScheduledItemCleanup',
+            ticked.map(({ keep, remove }) => ({ keep: named(keep), remove: named(remove) })));
           App.Utils.showToast(res?.message || 'Merge complete.', !res?.success);
           if (res?.success) {
+            safeModalHide('mergeDuplicatesModal');
             App.State.globalStock = [];
             await this.loadData();
           }
         } catch (err) {
           App.Utils.showToast(err.message || 'Merge failed.', true);
         } finally {
-          if (btn) { btn.disabled = false; btn.innerHTML = '<i class="bi bi-magic"></i> Merge Duplicates'; }
+          setDisabled('btnMergeTicked', false);
         }
       }
     );
@@ -2315,8 +2354,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (res?.success) {
           const thresholdInput = document.getElementById('formItemThreshold');
-          const thresholdVal = thresholdInput ? parseInt(thresholdInput.value, 10) : NaN;
-          if (!isNaN(thresholdVal) && thresholdVal >= 0) {
+          const thresholdVal = thresholdInput ? Number.parseFloat(thresholdInput.value) : Number.NaN;
+          if (!Number.isNaN(thresholdVal) && thresholdVal >= 0) {
             try {
               await Api.mutate('updateThreshold', savedName, savedSize, thresholdVal);
             } catch (_) { /* best-effort, matches source */ }
@@ -2339,8 +2378,8 @@ document.addEventListener('DOMContentLoaded', () => {
           // so re-open with the NEW values just saved, not the pre-edit
           // originalName/originalSize.
           App.Item.openEditModal(savedName, savedSize);
-        } else {
-          safeModalHide('itemModal');
+        } else if (res?.data?.recordChanged) {
+          await App.Item.loadData();
         }
         App.Utils.showToast(res?.message || 'Item saved.', !res?.success, res?.success
           ? { type: 'item', value: `${savedName}␟${savedSize}` }

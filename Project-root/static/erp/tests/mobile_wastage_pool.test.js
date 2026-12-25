@@ -98,8 +98,8 @@ async function poolLineFor(name, colour) {
   await MApp.Wastage.openForm();
   MApp.Wastage.addLine('POOL');
   MApp.Wastage.removeLine(0);
-  await choose(() => MApp.Wastage.pickPoolItem(0), name);
-  if (colour) await choose(() => MApp.Wastage.pickPoolBucket(0), colour);
+  await choose(() => MApp.PoolLines.pickItem(MApp.Wastage, 0), name);
+  if (colour) await choose(() => MApp.PoolLines.pickBucket(MApp.Wastage, 0), colour);
   return MApp.Wastage.lines[0];
 }
 
@@ -110,7 +110,7 @@ describe('a Warehouse Pool line', () => {
     await MApp.Wastage.openForm();
     MApp.Wastage.addLine('POOL');
 
-    const done = MApp.Wastage.pickPoolItem(1);
+    const done = MApp.PoolLines.pickItem(MApp.Wastage, 1);
     await Promise.resolve();
     const labels = pickerLabels();
     pick('Fitted Rim 20');
@@ -132,7 +132,7 @@ describe('a Warehouse Pool line', () => {
     const line = await poolLineFor('Painted Frame 20');
     expect(line.picked).toBe(false);
 
-    const done = MApp.Wastage.pickPoolBucket(0);
+    const done = MApp.PoolLines.pickBucket(MApp.Wastage, 0);
     await Promise.resolve();
     const labels = pickerLabels();
     pick('Red-White');

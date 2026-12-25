@@ -225,4 +225,100 @@ describe('MApp.Sheet history integration', () => {
     expect(isOpen('sheet-entity-form')).toBe(false);
     expect(MApp.Sheet._stack).toHaveLength(0);
   });
+
+  // Waits for the Back steps close() asked for, the way the browser lands them.
+  const landed = async () => {
+    const waiting = () => MApp.Sheet._pendingBack > 0 || MApp.Sheet._moreBack > 0;
+    for (let i = 0; i < 40 && waiting(); i += 1) await settle();
+    await settle();
+    expect(waiting()).toBe(false);
+  };
+
+  test('a list opened as its form closes has a Back step of its own', async () => {
+    // Home > Receive Bill > Save: the form closes and the bill list opens in
+    // the same tick. The list's step was added while the browser was still
+    // taking the form's back, and went with it: X or Back on the list then
+    // left the app.
+    window.history.pushState({ sentinel: 'home' }, '');
+    MApp.Sheet.open('sheet-entity-form');
+    MApp.Sheet.close('sheet-entity-form');
+    MApp.Sheet.open('sheet-log-lot');
+    expect(isOpen('sheet-log-lot')).toBe(true); // on screen at once, whatever the history does
+
+    await landed();
+    expect(window.history.state).toEqual({ mappSheet: 'sheet-log-lot' });
+
+    await goBack();
+    expect(isOpen('sheet-log-lot')).toBe(false);
+    expect(window.history.state).toEqual({ sentinel: 'home' });
+  });
+
+  test('a list opened after two sheets close in one go still gets its step', async () => {
+    window.history.pushState({ sentinel: 'home' }, '');
+    MApp.Sheet.open('sheet-entity-form');
+    MApp.Sheet.open('mapp-picker-sheet');
+    MApp.Sheet.close('mapp-picker-sheet');
+    MApp.Sheet.close('sheet-entity-form');
+    MApp.Sheet.open('sheet-log-lot');
+
+    await landed();
+    expect(window.history.state).toEqual({ mappSheet: 'sheet-log-lot' });
+    MApp.Sheet.close('sheet-log-lot');
+    await landed();
+    expect(window.history.state).toEqual({ sentinel: 'home' });
+  });
+
+  test('a sheet closed again before its step was added takes no step back', async () => {
+    window.history.pushState({ sentinel: 'home' }, '');
+    MApp.Sheet.open('sheet-entity-form');
+    MApp.Sheet.close('sheet-entity-form');
+    MApp.Sheet.open('sheet-log-lot');
+    MApp.Sheet.close('sheet-log-lot');
+
+    await landed();
+    expect(window.history.state).toEqual({ sentinel: 'home' });
+  });
+
+  test('a sheet closed while another one\'s step is being taken back is taken back after it', async () => {
+    window.history.pushState({ sentinel: 'home' }, '');
+    MApp.Sheet.open('sheet-entity-form');
+    MApp.Sheet.open('mapp-picker-sheet');
+    MApp.Sheet.close('mapp-picker-sheet');
+    await Promise.resolve(); // the browser has been asked for the picker's step
+    MApp.Sheet.close('sheet-entity-form');
+
+    await landed();
+    expect(window.history.state).toEqual({ sentinel: 'home' });
+  });
+
+  test('a sheet the browser gave no step to does not take the page before it away', async () => {
+    // Safari refuses pushState after 100 calls in 30 seconds.
+    const push = jest.spyOn(window.history, 'pushState').mockImplementation(() => { throw new Error('SecurityError'); });
+    const back = jest.spyOn(window.history, 'back');
+    const go = jest.spyOn(window.history, 'go');
+    MApp.Sheet.open('sheet-log-lot');
+    MApp.Sheet.close('sheet-log-lot');
+    await settle();
+
+    expect(isOpen('sheet-log-lot')).toBe(false);
+    expect(back).not.toHaveBeenCalled();
+    expect(go).not.toHaveBeenCalled();
+    push.mockRestore();
+    back.mockRestore();
+    go.mockRestore();
+  });
+
+  test('a screen reached from a sheet stays: search, then Stock', async () => {
+    // The global search closes itself and then shows the tab. Its Back step
+    // took the new tab's address with it, and the app fell back to the tab
+    // the search was opened from.
+    window.history.pushState(null, '', '#home');
+    MApp.Shell.current = 'home';
+    MApp.Sheet.open('sheet-log-lot');
+    MApp.Sheet.close('sheet-log-lot');
+    MApp.Shell.syncHash('stock');
+
+    await landed();
+    expect(window.location.hash).toBe('#stock');
+  });
 });

@@ -87,7 +87,8 @@ ENTRY_KINDS = (
 # Each line that moves stock, in base units, with what its moment is worked
 # out from. Written out here rather than shared with stock_service: see the
 # module docstring. A Labor line or a Ledger only line has affects_stock
-# FALSE; a wastage line off the Warehouse Pool is the pool's, not Stock's.
+# FALSE; a return or wastage line off the Warehouse Pool is the pool's, not
+# Stock's.
 _ENTRY_SQL = (
     (
         "bills",
@@ -104,7 +105,7 @@ _ENTRY_SQL = (
         SELECT h.id AS doc, l.item_name, COALESCE(l.size, '') AS size, l.base_qty AS qty,
                h.return_date AS day, h.return_date::timestamptz AS midnight, h.created_at
           FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
-         WHERE h.deleted_at IS NULL
+         WHERE h.deleted_at IS NULL AND l.source_type <> 'POOL'
         """,
     ),
     (
@@ -142,15 +143,20 @@ def _unit_maps(ctx) -> tuple:
     return maps
 
 
-def _to_base(ctx, qty, unit, name, size) -> float:
-    """`qty` in the item's Base Unit. Blank means it already is, and a unit
-    that cannot be converted stays as entered -- both as Stock reads them."""
+def _to_base(ctx, qty, unit, name, size, pool=False) -> float:
+    """`qty` in the item's Base Unit, or in pieces for a `pool` one. Blank
+    means it already is, and a unit that cannot be converted stays as entered
+    -- both as Stock and the pool read them."""
     qty = float(qty or 0)
     unit = str(unit or "").strip()
     if not unit:
         return qty
     item_units, units = _unit_maps(ctx)
-    info = items_service.lookup_item_unit_info(item_units, name, size)
+    info = (
+        items_service.pool_unit_info(item_units, units, name)
+        if pool
+        else items_service.lookup_item_unit_info(item_units, name, size)
+    )
     try:
         return units_service.convert_qty_to_base_unit(qty, unit, info, units)
     except ValueError:
@@ -184,8 +190,8 @@ def _lot_moment(lot, completed: bool):
     its own date, the work was still going on with its parts on the shelf,
     so a count taken earlier that day did not see them gone, and the lot
     takes effect at the click. Marked on a later day, the click is paperwork
-    after the work and the date stands. The received part of a lot still
-    open keeps the date.
+    after the work and the date stands. A receipt is a click of its own for
+    what came back with it.
 
     Stock took the click on 2026-11-08 while this kept the date alone, and on
     the 2026-11-23 backup 19 items read as integrity errors (BB-AXLE 2-C by
@@ -201,27 +207,58 @@ def _lot_moment(lot, completed: bool):
     return lot["midnight"]
 
 
+def _lot_parts(ctx, lot) -> list:
+    """(moment, qty of a component) for each part of a lot that used up its
+    materials at a moment of its own, the second as a function of the
+    component. A lot nobody received against has one part, once Completed. One
+    received in parts has each receipt entered on the lot's own date, and then
+    the rest together: all that is left of a Completed lot, or what came back
+    later of one still open."""
+    completed = lot_receipts.is_completed(lot["status"])
+    moment = _lot_moment(lot, completed)
+    receipts = ctx.receipts_by_lot.get(lot["id"])
+
+    def all_of(comp) -> float:
+        return lot_receipts._num(comp.get("qty"))
+
+    if not receipts:
+        return [(moment, all_of)] if completed else []
+    shape = lot_receipts.LotShape(lot["color_breakdown"], lot["qty"])
+
+    def came_with(some):
+        amounts = lot_receipts.received_amounts(some)
+        return lambda comp: shape.component_qty(comp, all_of(comp), amounts)
+
+    on_the_day, later = [], []
+    for receipt in receipts:
+        day = receipt["date"]
+        entered_that_day = receipt["createdAt"].date() == day
+        timed = entered_that_day and day <= lot["production_date"]
+        (on_the_day if timed else later).append(receipt)
+    before = came_with(on_the_day)
+    return [(r["createdAt"], came_with([r])) for r in on_the_day] + [
+        (
+            moment,
+            (lambda comp: all_of(comp) - before(comp))
+            if completed
+            else came_with(later),
+        )
+    ]
+
+
 def _lot_lines(ctx) -> list:
     """Each ITEM component a lot has used up, in base units: all of a
-    Completed lot's, and the received part of one received in part."""
+    Completed lot's, and the received part of one received in part. `parts`
+    are the (moment, qty) it is made of."""
     lines = getattr(ctx, "_lot_lines_cache", None)
     if lines is not None:
         return lines
     lines = []
     for lot in ctx.lots:
-        completed = lot_receipts.is_completed(lot["status"])
-        receipts = ctx.receipts_by_lot.get(lot["id"])
-        if not completed and not receipts:
-            continue
         components = lot["components_consumed"]
         if not isinstance(components, list):
             continue
-        shape = None
-        received = None
-        if not completed:
-            shape = lot_receipts.LotShape(lot["color_breakdown"], lot["qty"])
-            received = lot_receipts.received_amounts(receipts)
-        moment = _lot_moment(lot, completed)
+        parts = _lot_parts(ctx, lot)
         for comp in components:
             if not isinstance(comp, dict) or _k(comp.get("sourceType")) == "pool":
                 continue
@@ -229,19 +266,21 @@ def _lot_lines(ctx) -> list:
             if not name:
                 continue
             size = str(comp.get("size") or "").strip()
-            qty = lot_receipts._num(comp.get("qty"))
-            if shape is not None:
-                qty = shape.component_qty(comp, qty, received)
-                if not qty:
-                    continue
+            used = [
+                (moment, _to_base(ctx, qty_of(comp), comp.get("unit"), name, size))
+                for moment, qty_of in parts
+            ]
+            total = sum(qty for _moment, qty in used)
+            if not total and not lot_receipts.is_completed(lot["status"]):
+                continue
             lines.append(
                 {
                     "lot": lot,
                     "name": name,
                     "size": size,
                     "key": _item_key(name, size),
-                    "baseQty": _to_base(ctx, qty, comp.get("unit"), name, size),
-                    "moment": moment,
+                    "baseQty": total,
+                    "parts": used,
                 }
             )
     ctx._lot_lines_cache = lines
@@ -275,7 +314,8 @@ def _check_stock_statement(ctx) -> list:
     cur = ctx.cur
     cur.execute(
         "SELECT item_name, COALESCE(size, '') AS size, action, old_value, new_value, "
-        "created_at FROM erp.stock_adjustments ORDER BY created_at, id"
+        "created_at FROM erp.stock_adjustments WHERE deleted_at IS NULL "
+        "ORDER BY created_at, id"
     )
     counts: dict = {}
     merges: list = []
@@ -322,8 +362,9 @@ def _check_stock_statement(ctx) -> list:
 
     for line in _lot_lines(ctx):
         tally("production", line["lot"]["id"], line["baseQty"])
-        if not held(line["key"], line["moment"]):
-            statements[line["key"]]["production"] += line["baseQty"]
+        statements[line["key"]]["production"] += sum(
+            qty for moment, qty in line["parts"] if not held(line["key"], moment)
+        )
 
     for key, r in merges:
         if not held(key, r["created_at"]):
@@ -411,7 +452,8 @@ def _check_bill_entries(ctx) -> list:
     same factor."""
     ctx.cur.execute(
         "SELECT item_name, COALESCE(size, '') AS size, created_at "
-        "FROM erp.stock_adjustments WHERE action IN ('ADJUST', 'RESET')"
+        "FROM erp.stock_adjustments "
+        "WHERE action IN ('ADJUST', 'RESET') AND deleted_at IS NULL"
     )
     counted_on: dict = {}
     for r in ctx.cur.fetchall():
@@ -784,9 +826,9 @@ def _check_lot_entries(ctx) -> list:
             if name and pool != (_k(name) in outputs):
                 wrong_source[label].append((name, pool))
             if name and pool:
-                # In the unit the pool debits: Pass 2 converts, with no size.
+                # In pieces, as the pool debits it: Pass 2 converts.
                 pool_use[name] += _to_base(
-                    ctx, comp.get("qty"), comp.get("unit"), name, ""
+                    ctx, comp.get("qty"), comp.get("unit"), name, "", pool=True
                 )
         for name, want_qty in pool_use.items():
             got = debited.get((label, _k(name)), 0.0)
@@ -1221,6 +1263,87 @@ def _check_issue_entries(ctx) -> list:
     return out
 
 
+# ── Returns and wastage: Items Stock, or the Warehouse Pool ────────────────
+
+_POOL_SOURCE_TEXT = {
+    "Wastage": ("wastage", "written off", "written off Items Stock", "note"),
+    "Return": ("returns", "sent back", "returned from Items Stock", "return"),
+}
+
+
+def _check_pool_source(ctx, kind: str, rows) -> list:
+    """A return or wastage line comes off one of two places. From the
+    Warehouse Pool it must reach the pool: every such line has to appear in
+    the pool's own replay. From Items Stock it must name something Stock
+    holds: a process's output taken off Items Stock is taken from the wrong
+    place, and leaves the pool holding goods that are gone.
+
+    `rows` have ref, day, item_name, qty, base_qty, source_type, product_tag
+    and color."""
+    area, gone, off_stock, noun = _POOL_SOURCE_TEXT[kind]
+    check = kind.lower()
+    ctx.cur.execute("SELECT item_name FROM erp.items WHERE deleted_at IS NULL")
+    in_master = {_k(r["item_name"]) for r in ctx.cur.fetchall()}
+    outputs = {_k(p.get("outputItemName")) for p in ctx.processes}
+
+    # By document, item and tag, not colour: Pass 2b finds a composite bucket
+    # whatever order its segments are spelled in, so the colour on the line
+    # need not be the bucket's own spelling.
+    reached: dict = defaultdict(float)
+    for e in ctx.all_events:
+        if e["type"] == kind:
+            key = (str(e["ref"]), e["bucketKey"][0], e["bucketKey"][1])
+            reached[key] += e["outQty"] - e["inQty"]
+
+    taken: dict = defaultdict(lambda: [0.0, None])
+    wrong_source: dict = defaultdict(list)
+    for r in rows:
+        name = _k(r["item_name"])
+        if _k(r["source_type"]) == "pool":
+            key = (str(r["ref"]), name, _k(r["product_tag"]))
+            taken[key][0] += float(r["base_qty"] or 0) or float(r["qty"] or 0)
+            taken[key][1] = r
+        elif name in outputs and name not in in_master:
+            wrong_source[r["ref"]].append(r)
+
+    out = []
+    for key, (qty, r) in taken.items():
+        got = reached.get(key, 0.0)
+        if abs(got - qty) <= _STOCK_TOLERANCE:
+            continue
+        out.append(
+            _finding(
+                f"{check}_not_in_pool",
+                "integrity",
+                area,
+                f"{kind} {r['ref']}: {r['item_name']} did not reach the Warehouse Pool",
+                f"{_fmt(qty)} {gone}, {r['color'] or 'no colour'}, but the pool took off "
+                f"{_fmt(got)}.",
+                item=r["item_name"],
+                colour=r["color"] or "",
+                refs=[f"{kind} {r['ref']}"],
+                qty=abs(got - qty),
+                when=r["day"],
+            )
+        )
+    for ref, lines in wrong_source.items():
+        out.append(
+            _finding(
+                f"{check}_wrong_source",
+                "entry",
+                area,
+                f"{kind} {ref}: processed goods {off_stock}",
+                f"{_listed(sorted({x['item_name'] for x in lines}))} is made by a process and "
+                f"lives in the Warehouse Pool, but this {noun} takes it off Items Stock, so "
+                "the pool still shows it.",
+                refs=[f"{kind} {ref}"],
+                qty=sum(float(x["base_qty"] or 0) for x in lines),
+                when=lines[0]["day"],
+            )
+        )
+    return out
+
+
 # ── Returns ────────────────────────────────────────────────────────────────
 
 
@@ -1230,7 +1353,11 @@ def _check_return_entries(ctx) -> list:
     price unlike that bill's misstates what the vendor owes back; no price
     at all records it as Rs 0; and with no bill named, the vendor should at
     least have billed the item. (An item the named bill never billed is the
-    ledger reconciliation's return_item_not_on_bill.)"""
+    ledger reconciliation's return_item_not_on_bill.)
+
+    Goods off the Warehouse Pool are only asked the last question when a bill
+    is named: we made them, so no vendor need ever have billed them. And they
+    have a place to come off, like wastage: _check_pool_source."""
     billed: dict = defaultdict(float)
     bill_rates: dict = defaultdict(list)
     vendor_rates: dict = defaultdict(list)
@@ -1247,19 +1374,21 @@ def _check_return_entries(ctx) -> list:
     ctx.cur.execute(
         """
         SELECT h.id, h.return_number, h.vendor, h.bill_number, h.return_date,
+               h.return_number AS ref, h.return_date AS day,
                l.item_name, COALESCE(l.size, '') AS size, l.qty, l.unit, l.price,
-               l.base_qty, l.base_rate
+               l.base_qty, l.base_rate, l.source_type, l.product_tag, l.color
           FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
          WHERE h.deleted_at IS NULL
          ORDER BY h.return_date, h.id, l.id
         """
     )
+    return_rows = ctx.cur.fetchall()
     returned: dict = defaultdict(lambda: [0.0, set(), None, None])
     no_value: dict = defaultdict(list)
     rate_differs: dict = defaultdict(list)
     never_billed: dict = defaultdict(list)
     before_bill: dict = {}
-    for r in ctx.cur.fetchall():
+    for r in return_rows:
         vendor, item = _k(r["vendor"]), _item_key(r["item_name"], r["size"])
         bill = _k(r["bill_number"])
         qty = float(r["base_qty"] or 0)
@@ -1287,10 +1416,13 @@ def _check_return_entries(ctx) -> list:
                 )
             ):
                 rate_differs[r["id"]].append((r, min(rates)))
-        elif (vendor, item) not in vendor_rates:
+        elif (vendor, item) not in vendor_rates and _k(r["source_type"]) != "pool":
             never_billed[r["id"]].append(r)
 
-    out = []
+    def came_off(r) -> str:
+        return "The Warehouse Pool" if _k(r["source_type"]) == "pool" else "Items Stock"
+
+    out = _check_pool_source(ctx, "Return", return_rows)
     for key, (qty, numbers, r, when) in returned.items():
         got = billed.get(key, 0.0)
         if got <= 0 or qty <= got + _STOCK_TOLERANCE:
@@ -1303,8 +1435,8 @@ def _check_return_entries(ctx) -> list:
                 f"More {_sized(r['item_name'], r['size'])} returned than bill "
                 f"{r['bill_number']} billed",
                 f"Return(s) {_listed(sorted(numbers))} send back {_fmt(qty)} base units against "
-                f"bill {r['bill_number']} ({r['vendor']}), which billed {_fmt(got)}. Items Stock "
-                f"took the whole {_fmt(qty)} off.",
+                f"bill {r['bill_number']} ({r['vendor']}), which billed {_fmt(got)}. "
+                f"{came_off(r)} took the whole {_fmt(qty)} off.",
                 item=r["item_name"],
                 size=r["size"],
                 refs=[f"Bill {r['bill_number']} ({r['vendor']})"]
@@ -1337,8 +1469,8 @@ def _check_return_entries(ctx) -> list:
                 "entry",
                 "returns",
                 f"Return {r['return_number']} ({r['vendor']}): {len(rows)} line(s) have no price",
-                f"{_listed(lines)}. The goods came off Items Stock, but what the vendor owes "
-                f"back for them is recorded as Rs 0.{worth}",
+                f"{_listed(lines)}. The goods left, but what the vendor owes back for them is "
+                f"recorded as Rs 0.{worth}",
                 refs=[f"Return {r['return_number']}"],
                 qty=value or len(rows),
                 when=r["return_date"],
@@ -1419,72 +1551,25 @@ def _names_a_lot(ctx, text) -> bool:
 
 
 def _check_wastage_entries(ctx) -> list:
-    """A wastage line comes off one of two places. From the Warehouse Pool
-    it must reach the pool: every such line has to appear in the pool's own
-    replay. From Items Stock it must name something Stock holds: a process's
-    output written off Items Stock takes it from the wrong place, and
-    leaves the pool holding goods that are gone. A note has no field for the
-    lot it came from, so a lot number typed into Vendor is listed together:
-    it is a reference, not a party."""
-    cur = ctx.cur
-    cur.execute(
+    """A wastage line comes off Items Stock or the Warehouse Pool
+    (_check_pool_source). A note has no field for the lot it came from, so a
+    lot number typed into Vendor is listed together: it is a reference, not a
+    party."""
+    ctx.cur.execute(
         """
-        SELECT h.wastage_id, h.wastage_date, h.vendor, l.item_name,
-               COALESCE(l.size, '') AS size,
+        SELECT h.wastage_id, h.wastage_date, h.vendor,
+               h.wastage_id AS ref, h.wastage_date AS day, l.item_name,
                l.qty, l.base_qty, l.source_type, l.product_tag, l.color
           FROM erp.wastage_lines l JOIN erp.wastage_headers h ON h.id = l.header_id
          WHERE h.deleted_at IS NULL
          ORDER BY h.wastage_date, h.id, l.id
         """
     )
-    rows = cur.fetchall()
-    cur.execute("SELECT item_name FROM erp.items WHERE deleted_at IS NULL")
-    in_master = {_k(r["item_name"]) for r in cur.fetchall()}
-    outputs = {_k(p.get("outputItemName")) for p in ctx.processes}
-
-    # By note, item and tag, not colour: Pass 2b finds a composite bucket
-    # whatever order its segments are spelled in, so the colour on the line
-    # need not be the bucket's own spelling.
-    reached: dict = defaultdict(float)
-    for e in ctx.all_events:
-        if e["type"] == "Wastage":
-            key = (str(e["ref"]), e["bucketKey"][0], e["bucketKey"][1])
-            reached[key] += e["outQty"] - e["inQty"]
-
-    taken: dict = defaultdict(lambda: [0.0, None])
-    wrong_source: dict = defaultdict(list)
-    lots_as_vendor: dict = {}
-    for r in rows:
-        if _names_a_lot(ctx, r["vendor"]):
-            lots_as_vendor[r["wastage_id"]] = r
-        name = _k(r["item_name"])
-        if _k(r["source_type"]) == "pool":
-            key = (str(r["wastage_id"]), name, _k(r["product_tag"]))
-            taken[key][0] += float(r["base_qty"] or 0) or float(r["qty"] or 0)
-            taken[key][1] = r
-        elif name in outputs and name not in in_master:
-            wrong_source[r["wastage_id"]].append(r)
-
-    out = []
-    for key, (qty, r) in taken.items():
-        got = reached.get(key, 0.0)
-        if abs(got - qty) <= _STOCK_TOLERANCE:
-            continue
-        out.append(
-            _finding(
-                "wastage_not_in_pool",
-                "integrity",
-                "wastage",
-                f"Wastage {r['wastage_id']}: {r['item_name']} did not reach the Warehouse Pool",
-                f"{_fmt(qty)} written off {r['color'] or '(no colour)'}, but the pool took off "
-                f"{_fmt(got)}.",
-                item=r["item_name"],
-                colour=r["color"] or "",
-                refs=[f"Wastage {r['wastage_id']}"],
-                qty=abs(got - qty),
-                when=r["wastage_date"],
-            )
-        )
+    rows = ctx.cur.fetchall()
+    out = _check_pool_source(ctx, "Wastage", rows)
+    lots_as_vendor = {
+        r["wastage_id"]: r for r in rows if _names_a_lot(ctx, r["vendor"])
+    }
     if lots_as_vendor:
         rows = sorted(lots_as_vendor.values(), key=lambda r: r["wastage_date"])
         out.append(
@@ -1501,22 +1586,6 @@ def _check_wastage_entries(ctx) -> list:
                 when=rows[-1]["wastage_date"],
             )
         )
-    for wastage_id, lines in wrong_source.items():
-        r = lines[0]
-        out.append(
-            _finding(
-                "wastage_wrong_source",
-                "entry",
-                "wastage",
-                f"Wastage {wastage_id}: processed goods written off Items Stock",
-                f"{_listed(sorted({x['item_name'] for x in lines}))} is made by a process and "
-                "lives in the Warehouse Pool, but this note takes it off Items Stock, so the "
-                "pool still shows it.",
-                refs=[f"Wastage {wastage_id}"],
-                qty=sum(float(x["base_qty"] or 0) for x in lines),
-                when=r["wastage_date"],
-            )
-        )
     return out
 
 
@@ -1526,40 +1595,45 @@ def _check_wastage_entries(ctx) -> list:
 _PARTY_IDS = (
     (
         "bills",
-        "SELECT 'Bill ' || h.bill_number AS ref, h.vendor AS name, m.vendor_name AS id_name, "
-        "m.deleted_at IS NOT NULL AS gone FROM erp.bill_headers h "
-        "JOIN erp.vendors m ON m.id = h.vendor_id WHERE h.deleted_at IS NULL",
+        "SELECT 'Bill ' || h.bill_number AS ref, h.vendor AS name, m.vendor_name AS id_name "
+        "FROM erp.bill_headers h "
+        "JOIN erp.vendors m ON m.id = h.vendor_id "
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
     (
         "pos",
-        "SELECT 'PO ' || h.po_number AS ref, h.vendor AS name, m.vendor_name AS id_name, "
-        "m.deleted_at IS NOT NULL AS gone FROM erp.po_headers h "
-        "JOIN erp.vendors m ON m.id = h.vendor_id WHERE h.deleted_at IS NULL",
+        "SELECT 'PO ' || h.po_number AS ref, h.vendor AS name, m.vendor_name AS id_name "
+        "FROM erp.po_headers h "
+        "JOIN erp.vendors m ON m.id = h.vendor_id "
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
     (
         "returns",
-        "SELECT 'Return ' || h.return_number AS ref, h.vendor AS name, m.vendor_name AS id_name, "
-        "m.deleted_at IS NOT NULL AS gone FROM erp.return_headers h "
-        "JOIN erp.vendors m ON m.id = h.vendor_id WHERE h.deleted_at IS NULL",
+        "SELECT 'Return ' || h.return_number AS ref, h.vendor AS name, m.vendor_name AS id_name "
+        "FROM erp.return_headers h "
+        "JOIN erp.vendors m ON m.id = h.vendor_id "
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
     (
         "contractors",
-        "SELECT h.lot_number AS ref, h.assigned_to AS name, m.contractor_name AS id_name, "
-        "m.deleted_at IS NOT NULL AS gone FROM erp.production h "
-        "JOIN erp.contractors m ON m.id = h.contractor_id WHERE h.deleted_at IS NULL",
+        "SELECT h.lot_number AS ref, h.assigned_to AS name, m.contractor_name AS id_name "
+        "FROM erp.production h "
+        "JOIN erp.contractors m ON m.id = h.contractor_id "
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
     (
         "contractors",
         "SELECT 'Payment #' || h.id AS ref, h.contractor_name AS name, "
-        "m.contractor_name AS id_name, m.deleted_at IS NOT NULL AS gone "
-        "FROM erp.contractor_payments h JOIN erp.contractors m ON m.id = h.contractor_id",
+        "m.contractor_name AS id_name "
+        "FROM erp.contractor_payments h JOIN erp.contractors m ON m.id = h.contractor_id "
+        "WHERE m.deleted_at IS NULL",
     ),
     (
         "contractors",
         "SELECT 'Dispatch ' || h.dispatch_number AS ref, h.logistics_contractor AS name, "
-        "m.contractor_name AS id_name, m.deleted_at IS NOT NULL AS gone "
+        "m.contractor_name AS id_name "
         "FROM erp.dispatch_headers h JOIN erp.contractors m ON m.id = h.contractor_id "
-        "WHERE h.deleted_at IS NULL",
+        "WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL",
     ),
 )
 
@@ -1586,34 +1660,28 @@ def _check_recorded_ids(ctx) -> list:
     """An entry names its party or item, and stores that record's id beside
     the name. Every ledger goes by the name, so the two must point at one
     record, or the entry sits under one record for the screens and another
-    for anything reading the id. An id left on a record merged away is
-    listed as information: no figure reads it."""
+    for anything reading the id. The id of a record no longer on file is
+    passed over: a merge moves the name on and nothing reads the id."""
     cur = ctx.cur
     conflicts = []
-    merged: dict = defaultdict(list)
 
-    def judge(area, ref, shown, id_shown, gone):
-        if _k(shown) == _k(id_shown):
-            return
-        if gone:
-            merged[area].append(ref)
-        else:
+    def judge(area, ref, shown, id_shown):
+        if _k(shown) != _k(id_shown):
             conflicts.append((area, ref, shown, id_shown))
 
     for area, sql in _PARTY_IDS:
         cur.execute(sql)
         for r in cur.fetchall():
-            judge(area, r["ref"], r["name"], r["id_name"], r["gone"])
+            judge(area, r["ref"], r["name"], r["id_name"])
     for area, lines, headers, ref in _LINE_TABLES:
         cur.execute(
             f"""
             SELECT {ref} AS ref, l.item_name, COALESCE(l.size, '') AS size,
-                   m.item_name AS id_name, COALESCE(m.size, '') AS id_size,
-                   m.deleted_at IS NOT NULL AS gone
+                   m.item_name AS id_name, COALESCE(m.size, '') AS id_size
               FROM {lines} l
               JOIN {headers} h ON h.id = l.header_id
               JOIN erp.items m ON m.id = l.item_id
-             WHERE h.deleted_at IS NULL
+             WHERE h.deleted_at IS NULL AND m.deleted_at IS NULL
             """
         )
         for r in cur.fetchall():
@@ -1622,7 +1690,6 @@ def _check_recorded_ids(ctx) -> list:
                 r["ref"],
                 _sized(r["item_name"], r["size"]),
                 _sized(r["id_name"], r["id_size"]),
-                r["gone"],
             )
 
     out = [
@@ -1638,20 +1705,6 @@ def _check_recorded_ids(ctx) -> list:
         )
         for area, ref, shown, id_shown in conflicts
     ]
-    for area, refs in merged.items():
-        refs = sorted(set(refs))
-        out.append(
-            _finding(
-                "entry_points_at_merged_record",
-                "info",
-                area,
-                f"{len(refs)} document(s) keep the id of a record merged away",
-                f"{_listed(refs)}: the name was updated when the record was merged, its stored "
-                "id was not. Every ledger goes by the name, so no figure moved.",
-                refs=refs,
-                qty=len(refs),
-            )
-        )
     return out
 
 
@@ -1674,7 +1727,7 @@ _DUPLICATE_SOURCES = (
         "wastage",
         """
         SELECT h.id, h.wastage_id AS number, h.wastage_date AS day, '' AS party,
-               l.item_name, COALESCE(l.size, '') AS size, l.qty
+               l.item_name, concat_ws(' ', l.size, l.color, l.product_tag) AS size, l.qty
           FROM erp.wastage_lines l JOIN erp.wastage_headers h ON h.id = l.header_id
          WHERE h.deleted_at IS NULL
         """,
@@ -1684,7 +1737,7 @@ _DUPLICATE_SOURCES = (
         "returns",
         """
         SELECT h.id, h.return_number AS number, h.return_date AS day, h.vendor AS party,
-               l.item_name, COALESCE(l.size, '') AS size, l.qty
+               l.item_name, concat_ws(' ', l.size, l.color, l.product_tag) AS size, l.qty
           FROM erp.return_lines l JOIN erp.return_headers h ON h.id = l.header_id
          WHERE h.deleted_at IS NULL
         """,

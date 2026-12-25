@@ -72,6 +72,7 @@ import re
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import items_service
 from . import rename_utils
 from .current_user import get_current_user_id
@@ -127,8 +128,13 @@ def _get_all_processes(cur) -> list:
         WHERE deleted_at IS NULL
         """
     )
+    rows = cur.fetchall()
+    # Of the process itself. Its components and Linked Processes, which the
+    # form reads as it opens, have their own: _recipe_version.
+    versions = edit_guard.versions(rows, "process_id")
     return [
         {
+            "version": versions[row["process_id"]],
             "processId": row["process_id"],
             "processName": row["process_name"],
             "sequence": row["sequence"],
@@ -141,8 +147,16 @@ def _get_all_processes(cur) -> list:
             "primaryColorAxis": row["primary_color_axis"] or "",
             "dispatchDifferentiator": row["dispatch_differentiator"] or "",
         }
-        for row in cur.fetchall()
+        for row in rows
     ]
+
+
+def _find_process(cur, process_id: str):
+    """One process as getProcessData gives it, or None."""
+    wanted = process_id.lower()
+    return next(
+        (p for p in _get_all_processes(cur) if p["processId"].lower() == wanted), None
+    )
 
 
 def _process_lookup_by_id(cur) -> dict:
@@ -220,6 +234,126 @@ def _get_process_ids_in_use(cur, process_ids: list) -> set:
     return in_use
 
 
+def _axis_label_parts(label: str, names: set) -> list:
+    """The outputs a pool colour group is named after: "Fork, Frame" is
+    ["Fork", "Frame"]. [] when it can't be read as `names` (lower-case)
+    alone. Not a plain split on the comma, which a name may hold itself.
+    """
+    if label.lower() in names:
+        return [label]
+    at = label.find(", ")
+    while at != -1:
+        if label[:at].lower() in names:
+            rest = _axis_label_parts(label[at + 2 :], names)
+            if rest:
+                return [label[:at], *rest]
+        at = label.find(", ", at + 1)
+    return []
+
+
+def _names_output(label: str, names: set, output: str) -> bool:
+    return output.lower() in (part.lower() for part in _axis_label_parts(label, names))
+
+
+def _renamed_axis_label(
+    label: str, names: set, old: str, new: str, linked: bool = False
+) -> str:
+    """A colour group's label once the output `old` is called `new`, put
+    together as _compute_color_axes_for_process will: outputs by name, or as
+    they stand in a group `linked` by Process Color Links.
+    """
+    if not _names_output(label, names, old):
+        return label
+    parts = [
+        new if part.lower() == old.lower() else part
+        for part in _axis_label_parts(label, names)
+    ]
+    if not linked:
+        parts = sorted(
+            {part.lower(): part for part in parts}.values(), key=lambda x: x.lower()
+        )
+    return ", ".join(parts)
+
+
+def _renamed_axis_key(key, names: set, old: str, new: str) -> str:
+    """_renamed_axis_label for a stored group key ("pool:fork, frame")."""
+    text = str(key or "")
+    source, _, label = text.partition(":")
+    if source not in ("pool", "merged"):
+        return text
+    renamed = _renamed_axis_label(label, names, old, new, linked=source == "merged")
+    return text if renamed == label else f"{source}:{renamed.lower()}"
+
+
+def _rename_output_in_axis_labels(cur, old: str, new: str, names: set) -> None:
+    """A process keeps its Primary Axis and Dispatch Differentiator as the
+    label of a colour group, and a group is named after the outputs in it.
+    Left on the old name, the primary falls back to the first group and
+    Ready to Dispatch stops splitting by colour. Reads the groups as they
+    stand, so it runs before the recipes and the pool are renamed.
+    """
+    columns = ("primary_color_axis", "dispatch_differentiator")
+    cur.execute(
+        "SELECT id, process_id, primary_color_axis, dispatch_differentiator "
+        "FROM erp.process_master WHERE deleted_at IS NULL"
+    )
+    processes = cur.fetchall()
+    pool_rows = _get_all_warehouse_pool_rows_for_color_axes(cur)
+    color_links = _get_all_process_color_links(cur)
+    for process in processes:
+        labels = {
+            column: process[column]
+            for column in columns
+            if _names_output(process[column] or "", names, old)
+        }
+        if not labels:
+            continue
+        axes = _compute_color_axes_for_process(
+            process["process_id"],
+            _fetch_process_components(cur, process["process_id"]),
+            pool_rows,
+            color_links,
+        )
+        source = {axis["label"].lower(): axis["source"] for axis in axes}
+        for column, label in labels.items():
+            kind = source.get(label.lower())
+            if kind == "tag":
+                continue  # typed on the recipe, not named after the output
+            cur.execute(
+                f"UPDATE erp.process_master SET {column} = %s WHERE id = %s",
+                (
+                    _renamed_axis_label(
+                        label, names, old, new, linked=kind == "merged"
+                    ),
+                    process["id"],
+                ),
+            )
+
+
+def _rename_output_in_lot_colors(breakdown: list, renamed_key) -> bool:
+    """The group each of a lot's colours was picked in, and those its
+    quantities are split over. Mutates `breakdown`; True when it changed.
+
+    A key no group answers to sorts last in the colour the lot's goods are
+    filed under (warehouse_service._compose_lot_color_key): "Red / Black"
+    would turn into "Black / Red", away from the row that was counted.
+    """
+    changed = False
+    for entry in breakdown:
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("axisKey")
+        if key and renamed_key(key) != key:
+            entry["axisKey"] = renamed_key(key)
+            changed = True
+        for cell in entry.get("splits") or []:
+            axes = cell.get("axes") if isinstance(cell, dict) else None
+            if axes and any(renamed_key(k) != k for k in axes):
+                cell["axes"] = {renamed_key(k): v for k, v in axes.items()}
+                changed = True
+    return changed
+
+
 def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) -> None:
     """Propagates a Process Master Output Item Name rename to every
     de-normalized snapshot of it, so Warehouse Pool stays keyed
@@ -227,37 +361,95 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
     """
     old = (old_name or "").strip()
     new = (new_name or "").strip()
-    if not old or not new or old.lower() == new.lower():
+    if not old or not new or old == new:
         return
+    # Rows already under the new name are another's, and give way or stay as
+    # said below -- unless only the capitals change: then they are its own.
+    other_name = old.lower() != new.lower()
+
+    # Everything a colour group's name can be made of: outputs, and in a
+    # linked group the names typed on a recipe.
+    cur.execute(
+        "SELECT output_item_name AS name FROM erp.process_master "
+        "UNION SELECT color_axis FROM erp.process_components"
+    )
+    names = {str(row["name"] or "").strip().lower() for row in cur.fetchall()}
+    names = (names | {old.lower()}) - {""}
+
+    def renamed_key(key):
+        return _renamed_axis_key(key, names, old, new)
+
+    _rename_output_in_axis_labels(cur, old, new, names)
 
     if table := config_maps.TABLE_NAMES.get("PROCESS_COMPONENTS"):
         rename_utils.rename_in_column(
             cur, table, "item_name", old, new, extra_where=" AND source_type = 'POOL'"
         )
 
+    if table := config_maps.TABLE_NAMES.get("PROCESS_COLOR_LINKS"):
+        # Two of a process's own groups, paired: the link names both.
+        cur.execute(
+            f"SELECT id, axis_a_key, axis_b_key FROM {table} "
+            "WHERE axis_a_key <> '' OR axis_b_key <> ''"
+        )
+        for row in cur.fetchall():
+            keys = (row["axis_a_key"] or "", row["axis_b_key"] or "")
+            renamed = tuple(renamed_key(key) for key in keys)
+            if renamed != keys:
+                cur.execute(
+                    f"UPDATE {table} SET axis_a_key = %s, axis_b_key = %s WHERE id = %s",
+                    (*renamed, row["id"]),
+                )
+
     if table := config_maps.TABLE_NAMES.get("WAREHOUSE_POOL_OPENING"):
         rename_utils.rename_in_column(
             cur, table, config_maps.to_snake_case("outputItemName"), old, new
         )
 
-    # Wastage written off the pool (migration 048) names its bucket by this
-    # same Output Item Name. ITEM lines are Items Master's to rename.
-    if table := config_maps.TABLE_NAMES.get("WASTAGE_LINES"):
-        rename_utils.rename_in_column(
-            cur, table, "item_name", old, new, extra_where=" AND source_type = 'POOL'"
-        )
+    # A wastage or return line that takes goods off the pool (migrations 048
+    # and 062) names its bucket by this same Output Item Name. ITEM lines are
+    # Items Master's to rename.
+    for sheet_key in ("WASTAGE_LINES", "RETURN_LINES"):
+        if table := config_maps.TABLE_NAMES.get(sheet_key):
+            rename_utils.rename_in_column(
+                cur,
+                table,
+                "item_name",
+                old,
+                new,
+                extra_where=" AND source_type = 'POOL'",
+            )
 
     # The pool item's photos (migrations 058, 060), one per colour. Where the
     # new name already has a photo of a colour, that one stays and the old
     # name's of that colour goes; the old name's other colours carry over.
-    cur.execute(
-        "DELETE FROM erp.pool_item_photos AS o WHERE lower(o.output_item_name) = lower(%s) "
-        "AND EXISTS (SELECT 1 FROM erp.pool_item_photos AS n "
-        "WHERE lower(n.output_item_name) = lower(%s) AND lower(n.color) = lower(o.color))",
-        (old, new),
-    )
+    if other_name:
+        cur.execute(
+            "DELETE FROM erp.pool_item_photos AS o WHERE lower(o.output_item_name) = lower(%s) "
+            "AND EXISTS (SELECT 1 FROM erp.pool_item_photos AS n "
+            "WHERE lower(n.output_item_name) = lower(%s) AND lower(n.color) = lower(o.color))",
+            (old, new),
+        )
     rename_utils.rename_in_column(
         cur, "erp.pool_item_photos", "output_item_name", old, new
+    )
+
+    # The operator's own "is / is not stock" answer for a row (migration 044).
+    # Left on the old name it stops applying, and a row that was only a note
+    # counts as goods again. Two active processes can't share a name, so an
+    # answer already under the new one is a leftover.
+    if other_name:
+        cur.execute(
+            "DELETE FROM erp.warehouse_pool_bucket_flags AS n "
+            "WHERE lower(n.output_item_name) = lower(%s) "
+            "AND EXISTS (SELECT 1 FROM erp.warehouse_pool_bucket_flags AS o "
+            "WHERE lower(o.output_item_name) = lower(%s) "
+            "AND lower(o.product_tag) = lower(n.product_tag) "
+            "AND lower(o.color) = lower(n.color))",
+            (new, old),
+        )
+    rename_utils.rename_in_column(
+        cur, "erp.warehouse_pool_bucket_flags", "output_item_name", old, new
     )
 
     if table := config_maps.TABLE_NAMES.get("PRODUCTION"):
@@ -267,26 +459,64 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
         # Debit side: any OTHER lot's components_consumed JSON that consumed
         # this item as a POOL-sourced component. A structured rewrite, not
         # a plain column rename -- rename_utils has nothing for a value
-        # nested inside a JSON array.
+        # nested inside a JSON array. The colour groups those lots picked
+        # from are named after it as well.
+        #
+        # A saved Production Sheet (custom_components) doesn't say which of
+        # its rows are goods: those are, whose name the lot consumes from the
+        # pool alone. Left on the old name, the row printed it and lost its
+        # stock and photo on the inspection -- which follows its rows.
+        # Local import: inspection_service imports this module.
+        from . import inspection_service
+
+        def names_old(comp):
+            return str(comp.get("itemName") or "").strip().lower() == old.lower()
+
         cur.execute(
-            f"SELECT id, components_consumed FROM {table} WHERE deleted_at IS NULL AND components_consumed IS NOT NULL"
+            f"SELECT id, components_consumed, custom_components, color_breakdown "
+            f"FROM {table} WHERE deleted_at IS NULL"
         )
-        for row in cur.fetchall():
-            components = row["components_consumed"] or []
-            changed = False
-            for comp in components:
-                if not isinstance(comp, dict):
-                    continue
-                if (
-                    str(comp.get("sourceType") or "").strip().upper() == "POOL"
-                    and str(comp.get("itemName") or "").strip().lower() == old.lower()
-                ):
+        lots = cur.fetchall()
+        inspections = inspection_service.SheetRenames(cur)
+        for row in lots:
+            components = [
+                c for c in row["components_consumed"] or [] if isinstance(c, dict)
+            ]
+            goods = [
+                c
+                for c in components
+                if names_old(c)
+                and str(c.get("sourceType") or "").strip().upper() == "POOL"
+            ]
+            if goods:
+                inspections.before(row)
+                if len(goods) == sum(1 for c in components if names_old(c)):
+                    goods += [
+                        c
+                        for c in row["custom_components"] or []
+                        if isinstance(c, dict) and names_old(c)
+                    ]
+                for comp in goods:
                     comp["itemName"] = new
-                    changed = True
-            if changed:
                 cur.execute(
-                    f"UPDATE {table} SET components_consumed = %s WHERE id = %s",
-                    (json.dumps(components), row["id"]),
+                    f"UPDATE {table} SET components_consumed = %s, custom_components = %s "
+                    "WHERE id = %s",
+                    (
+                        json.dumps(row["components_consumed"]),
+                        json.dumps(row["custom_components"])
+                        if row["custom_components"] is not None
+                        else None,
+                        row["id"],
+                    ),
+                )
+                inspections.after(
+                    row["id"], row["custom_components"], row["components_consumed"]
+                )
+            breakdown = row["color_breakdown"] or []
+            if _rename_output_in_lot_colors(breakdown, renamed_key):
+                cur.execute(
+                    f"UPDATE {table} SET color_breakdown = %s WHERE id = %s",
+                    (json.dumps(breakdown), row["id"]),
                 )
 
     # Dispatch: an UNTAGGED final-stage lot is dispatched under its Output
@@ -358,6 +588,24 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
                     (updated_name, row["id"]),
                 )
 
+            # A plan-board card names it the same way. Left behind, it can't be
+            # changed or dispatched, and its goods can be planned twice.
+            if plan_table := config_maps.TABLE_NAMES.get("DISPATCH_PLAN_LINES"):
+                cur.execute(
+                    f"""
+                    UPDATE {plan_table} SET
+                        product_id = %(new)s,
+                        product_name = CASE
+                            WHEN lower(product_name) = lower(%(old)s)
+                                OR starts_with(lower(product_name), lower(%(old)s) || ' / ')
+                            THEN %(new)s || substr(product_name, length(%(old)s) + 1)
+                            ELSE product_name
+                        END
+                    WHERE lower(product_id) = lower(%(old)s)
+                    """,
+                    {"old": old, "new": new},
+                )
+
     # erp.warehouse_pool itself is a materialized cache, entirely rewritten
     # by _recalculate_warehouse_pool() from the rows just renamed above --
     # renaming the source rows alone leaves the cached bucket keyed under
@@ -369,6 +617,11 @@ def _rename_pool_output_item_name_everywhere(cur, old_name: str, new_name: str) 
     # would be circular.
     from . import warehouse_service
 
+    # The rebuild takes the order of a lot's colours from the pool as it still
+    # stands (get_axis_order_by_process), so that has to know the new name.
+    rename_utils.rename_in_column(
+        cur, "erp.warehouse_pool", "output_item_name", old, new
+    )
     warehouse_service._recalculate_warehouse_pool(cur)
 
 
@@ -686,7 +939,8 @@ def save_process(conn, cur, form_data):
     old_process_name = ""
     if is_edit:
         cur.execute(
-            "SELECT id, output_item_name, process_name FROM erp.process_master WHERE lower(process_id) = lower(%s) AND deleted_at IS NULL",
+            "SELECT id, output_item_name, process_name FROM erp.process_master "
+            "WHERE lower(process_id) = lower(%s) AND deleted_at IS NULL FOR UPDATE",
             (process_id_input,),
         )
         existing_row = cur.fetchone()
@@ -695,6 +949,21 @@ def save_process(conn, cur, form_data):
         existing_id = existing_row["id"]
         old_output_item_name = existing_row["output_item_name"] or ""
         old_process_name = existing_row["process_name"] or ""
+        for sent, load in (
+            ("expectedVersion", lambda: [_find_process(cur, process_id_input)]),
+            (
+                "expectedRecipeVersion",
+                lambda: [{"version": _recipe_version(cur, process_id_input)}],
+            ),
+        ):
+            edit_guard.refuse_if_changed(
+                cur,
+                "erp.process_master",
+                existing_id,
+                {"expectedVersion": form_data.get(sent)},
+                load,
+                f'Process "{old_process_name}"',
+            )
 
     # Duplicate Lot Prefix -- across EVERY non-deleted process, active or
     # not (excludes the row being edited).
@@ -805,8 +1074,7 @@ def save_process(conn, cur, form_data):
         # completed lots would keep crediting the pool under the stale name
         # while new recipes look up the new name and see zero stock.
         output_item_name_changed = (
-            bool(old_output_item_name)
-            and old_output_item_name.lower() != output_item_name.lower()
+            bool(old_output_item_name) and old_output_item_name != output_item_name
         )
         if output_item_name_changed:
             _rename_pool_output_item_name_everywhere(
@@ -830,14 +1098,7 @@ def save_process(conn, cur, form_data):
     # Read this process's own just-written row back so the client can
     # patch it into an already-loaded list in place instead of a full
     # reload.
-    fresh_process = next(
-        (
-            p
-            for p in _get_all_processes(cur)
-            if p["processId"].lower() == result_process_id.lower()
-        ),
-        None,
-    )
+    fresh_process = _find_process(cur, result_process_id)
 
     return build_response(
         True, {"processId": result_process_id, "process": fresh_process}, message
@@ -991,13 +1252,30 @@ def _fetch_process_components(cur, process_id="") -> list:
     ]
 
 
+def _recipe_version(cur, process_id: str) -> str:
+    """edit_guard's, of one process's components and Linked Processes: what
+    its form reads as it opens, and replaces whole when it saves.
+
+    The links in no particular order: a save from the process at the other end
+    writes them again, and that alone changes nothing here."""
+    links = sorted(
+        repr([v for k, v in link.items() if k != "otherProcessName"])
+        for link in _fetch_process_color_links(cur, process_id)
+    )
+    return edit_guard.version_of([_fetch_process_components(cur, process_id), links])
+
+
 @rpc_method("getProcessComponentsData")
 def get_process_components_data(process_id=""):
     with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
         _conn,
         cur,
     ):
-        return build_response(True, _fetch_process_components(cur, process_id))
+        result = build_response(True, _fetch_process_components(cur, process_id))
+        if str(process_id or "").strip():
+            # For the form to send back (save_process, expectedRecipeVersion).
+            result["version"] = _recipe_version(cur, process_id)
+    return result
 
 
 @rpc_method("refreshProcessComponentsFromItemsMaster", mutation=True)
@@ -1306,8 +1584,12 @@ def save_item_process_mappings(conn, cur, item_name, size="", mappings=None):
                 "processName": proc["processName"],
                 "inRecipe": in_recipe,
                 "qtyPerUnit": qty_per_unit,
-                "unit": str(m.get("unit") or "").strip(),
-                "remarks": str(m.get("remarks") or "").strip()[:500],
+                # None = not sent, which leaves what the recipe says. A
+                # phone page from before the phone sent these still doesn't.
+                "unit": str(m["unit"] or "").strip() if "unit" in m else None,
+                "remarks": str(m["remarks"] or "").strip()[:500]
+                if "remarks" in m
+                else None,
             }
         )
 
@@ -1361,7 +1643,13 @@ def save_item_process_mappings(conn, cur, item_name, size="", mappings=None):
         existing_id = existing_row_by_master_id.get(m["masterId"])
         if m["inRecipe"] and existing_id:
             cur.execute(
-                "UPDATE erp.process_components SET qty_per_unit = %s, remarks = %s, unit = %s WHERE id = %s",
+                """
+                UPDATE erp.process_components
+                SET qty_per_unit = %s,
+                    remarks = COALESCE(%s, remarks),
+                    unit = COALESCE(%s, unit)
+                WHERE id = %s
+                """,
                 (m["qtyPerUnit"], m["remarks"], m["unit"], existing_id),
             )
             updated += 1
@@ -1378,11 +1666,11 @@ def save_item_process_mappings(conn, cur, item_name, size="", mappings=None):
                     clean_size,
                     "",
                     m["qtyPerUnit"],
-                    m["remarks"],
+                    m["remarks"] or "",
                     "ITEM",
                     _COLOR_GROUP_COMMON,
                     "",
-                    m["unit"],
+                    m["unit"] or "",
                     item_id,
                 ),
             )
@@ -1461,76 +1749,81 @@ def save_item_process_mappings(conn, cur, item_name, size="", mappings=None):
 # ─────────────────────────────────────────────────────────────────────────
 
 
-@rpc_method("getProcessColorLinksData")
-def get_process_color_links_data(process_id):
+def _fetch_process_color_links(cur, process_id: str) -> list:
+    """One process's Linked Processes, on the CALLER'S cursor."""
     target = str(process_id or "").strip()
     if not target:
-        return build_response(True, [])
+        return []
 
+    cur.execute(
+        "SELECT id, process_id, process_name FROM erp.process_master WHERE deleted_at IS NULL"
+    )
+    by_db_id = {row["id"]: row for row in cur.fetchall()}
+    target_id = next(
+        (
+            db_id
+            for db_id, row in by_db_id.items()
+            if (row["process_id"] or "").lower() == target.lower()
+        ),
+        None,
+    )
+
+    records = []
+    if target_id is not None:
+        cur.execute(
+            """
+            SELECT process_a_id, color_a, process_b_id, color_b, axis_a_key, axis_b_key
+            FROM erp.process_color_links WHERE process_a_id = %s OR process_b_id = %s
+            """,
+            (target_id, target_id),
+        )
+        for link in cur.fetchall():
+            # process_color_links has no deleted_at of its own (a
+            # preference row with no independent lifecycle, same as
+            # process_components) and ON DELETE CASCADE only fires on a
+            # hard delete -- delete_process only soft-deletes
+            # process_master, so a link whose other side is gone is
+            # skipped here rather than relying on the FK to have
+            # removed it already (same "invisible via the parent's
+            # deleted_at" treatment po_lines/bill_lines get).
+            if link["process_a_id"] == target_id:
+                other = by_db_id.get(link["process_b_id"])
+                if other is None:
+                    continue
+                records.append(
+                    {
+                        "otherProcessId": other["process_id"],
+                        "otherProcessName": other["process_name"],
+                        "myColor": link["color_a"],
+                        "theirColor": link["color_b"],
+                        "myAxisKey": link["axis_a_key"] or "",
+                        "theirAxisKey": link["axis_b_key"] or "",
+                    }
+                )
+            else:
+                other = by_db_id.get(link["process_a_id"])
+                if other is None:
+                    continue
+                records.append(
+                    {
+                        "otherProcessId": other["process_id"],
+                        "otherProcessName": other["process_name"],
+                        "myColor": link["color_b"],
+                        "theirColor": link["color_a"],
+                        "myAxisKey": link["axis_b_key"] or "",
+                        "theirAxisKey": link["axis_a_key"] or "",
+                    }
+                )
+    return records
+
+
+@rpc_method("getProcessColorLinksData")
+def get_process_color_links_data(process_id):
     with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
         _conn,
         cur,
     ):
-        cur.execute(
-            "SELECT id, process_id, process_name FROM erp.process_master WHERE deleted_at IS NULL"
-        )
-        by_db_id = {row["id"]: row for row in cur.fetchall()}
-        target_id = next(
-            (
-                db_id
-                for db_id, row in by_db_id.items()
-                if (row["process_id"] or "").lower() == target.lower()
-            ),
-            None,
-        )
-
-        records = []
-        if target_id is not None:
-            cur.execute(
-                """
-                SELECT process_a_id, color_a, process_b_id, color_b, axis_a_key, axis_b_key
-                FROM erp.process_color_links WHERE process_a_id = %s OR process_b_id = %s
-                """,
-                (target_id, target_id),
-            )
-            for link in cur.fetchall():
-                # process_color_links has no deleted_at of its own (a
-                # preference row with no independent lifecycle, same as
-                # process_components) and ON DELETE CASCADE only fires on a
-                # hard delete -- delete_process only soft-deletes
-                # process_master, so a link whose other side is gone is
-                # skipped here rather than relying on the FK to have
-                # removed it already (same "invisible via the parent's
-                # deleted_at" treatment po_lines/bill_lines get).
-                if link["process_a_id"] == target_id:
-                    other = by_db_id.get(link["process_b_id"])
-                    if other is None:
-                        continue
-                    records.append(
-                        {
-                            "otherProcessId": other["process_id"],
-                            "otherProcessName": other["process_name"],
-                            "myColor": link["color_a"],
-                            "theirColor": link["color_b"],
-                            "myAxisKey": link["axis_a_key"] or "",
-                            "theirAxisKey": link["axis_b_key"] or "",
-                        }
-                    )
-                else:
-                    other = by_db_id.get(link["process_a_id"])
-                    if other is None:
-                        continue
-                    records.append(
-                        {
-                            "otherProcessId": other["process_id"],
-                            "otherProcessName": other["process_name"],
-                            "myColor": link["color_b"],
-                            "theirColor": link["color_a"],
-                            "myAxisKey": link["axis_b_key"] or "",
-                            "theirAxisKey": link["axis_a_key"] or "",
-                        }
-                    )
-
+        records = _fetch_process_color_links(cur, process_id)
     return build_response(True, records)
 
 

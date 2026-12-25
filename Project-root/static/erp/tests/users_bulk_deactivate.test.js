@@ -228,3 +228,40 @@ describe('the selection never outlives what is on screen', () => {
     expect(Api.mutate).toHaveBeenCalledWith('bulkDeactivateUsers', [2]);
   });
 });
+
+// Only a Super Admin can act on an Admin's or a Super Admin's account
+// (users_service.py), so an ordinary Admin isn't shown a button for it.
+describe('the button on each row', () => {
+  const button = id => document.querySelector(`#usersTableBody [data-id="${id}"].btn-action`);
+  const cell = name => [...document.querySelectorAll('#usersTableBody tr')]
+    .find(tr => tr.textContent.includes(name)).lastElementChild.textContent.trim();
+  const OFF = [
+    { id: 7, name: 'Fay Admin Off', email: 'fay@x.test', role: 'admin', active: false, createdAt: null },
+    { id: 8, name: 'Gil Super Off', email: 'gil@x.test', role: 'super_admin', active: false, createdAt: null },
+  ];
+  const ME = { ...USERS[0], role: 'admin' };
+
+  test('an ordinary Admin has none for an Admin or a Super Admin', () => {
+    renderAs('admin', [ME, ...USERS.slice(1), ...OFF]);
+    expect(button(2).dataset.action).toBe('user-deactivate');
+    expect(button(4).dataset.action).toBe('user-reactivate');
+    for (const [id, name] of [[5, 'Dan'], [6, 'Eve'], [7, 'Fay'], [8, 'Gil']]) {
+      expect(button(id)).toBeNull();
+      expect(cell(name)).toBe('Super Admin only');
+    }
+    expect(cell('Me Myself')).toBe('This is you');
+  });
+
+  test('a Super Admin has one for everybody else', () => {
+    renderAs('super_admin', [...USERS, ...OFF]);
+    for (const id of [2, 3, 5, 6]) expect(button(id).dataset.action).toBe('user-deactivate');
+    for (const id of [4, 7, 8]) expect(button(id).dataset.action).toBe('user-reactivate');
+    expect(cell('Me Myself')).toBe('This is you');
+  });
+
+  test('with no Super Admin left, an Admin can let one back in', () => {
+    renderAs('admin', [ME, ...OFF]);
+    expect(button(7).dataset.action).toBe('user-reactivate');
+    expect(button(8).dataset.action).toBe('user-reactivate');
+  });
+});

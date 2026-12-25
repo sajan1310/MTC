@@ -2818,6 +2818,7 @@ fieldset.mb-field {
 .mb-toast-text {
   flex: 1 1 auto;
   min-width: 0;
+  white-space: pre-line; /* one line per saved entry (MApp.Outbox.flush) */
 }
 
 .mb-toast-close {

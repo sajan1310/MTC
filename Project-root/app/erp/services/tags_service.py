@@ -307,11 +307,13 @@ def _rename_color_everywhere(cur, old_name: str, new_name: str) -> None:
     if table := config_maps.TABLE_NAMES.get("WAREHOUSE_POOL_OPENING"):
         _rename_color_token_in_column(cur, table, "color", old, new)
 
-    # A wastage line written off the pool names its bucket's colour
-    # (migration 048); left stale, the write-off would miss the renamed
-    # bucket and open a phantom negative one. ITEM lines carry no colour.
-    if table := config_maps.TABLE_NAMES.get("WASTAGE_LINES"):
-        _rename_color_token_in_column(cur, table, "color", old, new)
+    # A wastage or return line that takes goods off the pool names its
+    # bucket's colour (migrations 048 and 062); left stale, it would miss the
+    # renamed bucket and open a phantom negative one. ITEM lines carry no
+    # colour.
+    for sheet_key in ("WASTAGE_LINES", "RETURN_LINES"):
+        if table := config_maps.TABLE_NAMES.get(sheet_key):
+            _rename_color_token_in_column(cur, table, "color", old, new)
 
     # A Labor line's colour decides the bucket its goods land in when the
     # bill adds to the pool. Left stale, the next save of that bill would
@@ -360,11 +362,20 @@ def _rename_color_everywhere(cur, old_name: str, new_name: str) -> None:
         # component list, whose `color` is what the printed sheet groups
         # by (production.js#_resolveSheetColorKey) -- stale there means a
         # sheet printing a color the master no longer has.
+        #
+        # A lot's inspection names its rows by colour too, and follows them.
+        # Local import: inspection_service imports production_service, which
+        # imports this module.
+        from . import inspection_service
+
         cur.execute(
             f"SELECT id, color, color_breakdown, components_consumed, custom_components "
             f"FROM {table} WHERE deleted_at IS NULL"
         )
-        for row in cur.fetchall():
+        lots = cur.fetchall()
+        inspections = inspection_service.SheetRenames(cur)
+        for row in lots:
+            inspections.before(row)
             new_color = row["color"]
             color_changed = False
             if new_color:
@@ -415,6 +426,7 @@ def _rename_color_everywhere(cur, old_name: str, new_name: str) -> None:
                         row["id"],
                     ),
                 )
+                inspections.after(row["id"], custom, consumed)
 
     # A receipt line names the lot colour it was received against
     # (migration 055), spelled as the lot's colour_breakdown spells it, and

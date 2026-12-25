@@ -797,3 +797,82 @@ def test_reactivating_an_active_user_is_refused(erp_app, erp_admin_client):
     body = resp.get_json()
     assert body["success"] is False
     assert "already active" in body["message"]
+
+
+# ── deactivate/reactivate: an account above the caller's ─────────────────
+#
+# The same "nobody above them" rule as the role changes further up: an
+# ordinary admin who could deactivate an Admin or the Super Admin would be
+# able to shut out everybody who could stop them.
+
+
+def _set_active(erp_app, user_id, active):
+    with erp_app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute(
+            "UPDATE users SET deleted_at = CASE WHEN %s THEN NULL ELSE NOW() END "
+            "WHERE user_id = %s",
+            (active, user_id),
+        )
+
+
+@pytest.mark.parametrize("role", ["admin", "super_admin"])
+def test_an_ordinary_admin_cannot_deactivate_an_admin(erp_app, erp_admin_client, role):
+    target_id = _insert_user(
+        erp_app, name="Above Me", email=_unique_email("above"), role=role
+    )
+    resp = _rpc(erp_admin_client, "deactivateUser", [target_id], mutation=True)
+    body = resp.get_json()
+    assert body["success"] is False
+    assert body["message"] == "Only a Super Admin can deactivate another Admin."
+    assert _active(erp_admin_client, target_id) is True
+
+
+@pytest.mark.parametrize("role", ["admin", "super_admin"])
+def test_a_super_admin_can_deactivate_an_admin_and_let_them_back_in(
+    erp_app, erp_super_admin_client, role
+):
+    target_id = _insert_user(
+        erp_app, name="Leaver", email=_unique_email("leaver"), role=role
+    )
+    for method, active in [("deactivateUser", False), ("reactivateUser", True)]:
+        resp = _rpc(erp_super_admin_client, method, [target_id], mutation=True)
+        assert resp.get_json()["success"] is True, resp.get_json()
+        assert _active(erp_super_admin_client, target_id) is active
+
+
+@pytest.mark.parametrize("role", ["admin", "super_admin"])
+def test_an_ordinary_admin_cannot_let_back_in_an_admin_who_was_shut_out(
+    erp_app, erp_admin_client, erp_super_admin_client, role
+):
+    target_id = _insert_user(
+        erp_app, name="Shut Out", email=_unique_email("shut-out"), role=role
+    )
+    _set_active(erp_app, target_id, False)
+    resp = _rpc(erp_admin_client, "reactivateUser", [target_id], mutation=True)
+    body = resp.get_json()
+    assert body["success"] is False
+    assert body["message"] == "Only a Super Admin can reactivate another Admin."
+    assert _active(erp_admin_client, target_id) is False
+
+
+def test_an_admin_can_let_the_owner_back_in_when_no_super_admin_is_left(
+    erp_app, erp_admin_client
+):
+    """Otherwise an owner who was deactivated could only be let back in from
+    the database."""
+    owner = _insert_user(
+        erp_app, name="Owner", email=_unique_email("owner"), role="super_admin"
+    )
+    with erp_app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute(
+            "UPDATE users SET deleted_at = NOW() "
+            "WHERE role = 'super_admin' AND deleted_at IS NULL RETURNING user_id"
+        )
+        everyone = [row[0] for row in cur.fetchall()]
+    try:
+        resp = _rpc(erp_admin_client, "reactivateUser", [owner], mutation=True)
+        assert resp.get_json()["success"] is True, resp.get_json()
+        assert _active(erp_admin_client, owner) is True
+    finally:
+        for user_id in everyone:
+            _set_active(erp_app, user_id, True)

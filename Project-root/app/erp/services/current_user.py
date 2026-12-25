@@ -7,7 +7,7 @@ from flask_login import current_user
 
 def get_current_user_id() -> int | None:
     try:
-        return int(current_user.get_id())
+        return int(current_user.id)
     except Exception:
         return None
 

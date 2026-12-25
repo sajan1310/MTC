@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import re
 
+from flask import current_app, request, session
+from flask_login import decode_cookie, login_user
+
 import database
 from .current_user import get_current_user_id
 from ..envelope import build_response
 from ..registry import rpc_method
+from ...models.user import User, account_id_of
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
@@ -62,8 +66,42 @@ def update_my_profile(conn, cur, name, email):
 
 
 @rpc_method("changeMyPassword", mutation=True)
+def change_my_password(current_password, new_password, confirm_password):
+    account, had_password = _save_my_password(
+        current_password, new_password, confirm_password
+    )
+    # Only once it is saved: the new sign-in is made with the new password.
+    _keep_this_device_signed_in(account)
+    message = "Password updated."
+    if had_password:
+        message += " Your other phones and computers will have to sign in again."
+    return build_response(True, None, message)
+
+
+def _keep_this_device_signed_in(account) -> None:
+    """Renew the sign-in the password was changed from.
+
+    Every sign-in ends with the password it was made with (User.get_id()),
+    and that would include this one: the person who has just typed the new
+    password would be thrown out by their next click. "Remember me" is
+    renewed only on a device that had it, and only for this account.
+    """
+    cookie = request.cookies.get(
+        current_app.config.get("REMEMBER_COOKIE_NAME", "remember_token")
+    )
+    remembered = decode_cookie(cookie) if cookie else None
+    login_user(
+        User(account),
+        remember=remembered is not None
+        and account_id_of(remembered) == str(account["user_id"]),
+    )
+    # Where a session from before the tag moved into the sign-in kept it.
+    session.pop("cred_fp", None)
+
+
 @database.transactional
-def change_my_password(conn, cur, current_password, new_password, confirm_password):
+def _save_my_password(conn, cur, current_password, new_password, confirm_password):
+    """The account as saved, and whether it had a password before."""
     user_id = get_current_user_id()
     if user_id is None:
         raise ValueError("Not authenticated.")
@@ -98,8 +136,15 @@ def change_my_password(conn, cur, current_password, new_password, confirm_passwo
         if not check_password_hash(existing_hash, current_password):
             raise ValueError("Current password is incorrect.")
 
+    # password_changed_at is what ends the sign-ins that carry no tag of the
+    # password (sign_in_is_current() in app/models/user.py). A first password
+    # leaves them alone: nothing has changed for a Google account's other
+    # devices, and the banner that asks for the password must not cost them
+    # their sign-in.
     cur.execute(
-        "UPDATE users SET password_hash = %s, updated_at = NOW() WHERE user_id = %s",
-        (generate_password_hash(new_password), user_id),
+        "UPDATE users SET password_hash = %s, updated_at = NOW(), "
+        "password_changed_at = CASE WHEN %s THEN NOW() ELSE password_changed_at END "
+        "WHERE user_id = %s RETURNING *",
+        (generate_password_hash(new_password), bool(existing_hash), user_id),
     )
-    return build_response(True, None, "Password updated.")
+    return cur.fetchone(), bool(existing_hash)

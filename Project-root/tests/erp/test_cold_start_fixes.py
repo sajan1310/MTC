@@ -35,6 +35,8 @@ from flask_login.utils import encode_cookie
 from app.erp import keep_warm
 from app.erp.services import bom_service, lot_receipts, production_service
 
+from .lot_prefix import lot_prefix
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -60,7 +62,7 @@ def _unique(prefix: str) -> str:
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique("Output"),
         "sequence": 1,
         "isFinalStage": False,
@@ -351,12 +353,14 @@ def test_a_connection_used_in_autocommit_goes_back_to_transactions(erp_app):
 # ── A lapsed session, recovered without a reload ───────────────────────────
 
 
-def test_csrf_token_route_gives_a_signed_in_user_a_token(erp_client):
+def test_csrf_token_route_gives_a_signed_in_user_a_token(erp_client, erp_test_user):
     resp = erp_client.get("/api/erp/csrf-token")
     assert resp.status_code == 200
     body = resp.get_json()
     assert body["success"] is True
     assert body["data"]["csrfToken"]
+    # Whose it is: a page or an offline entry of somebody else keeps off it.
+    assert body["data"]["userId"] == str(erp_test_user)
     assert resp.headers["Cache-Control"] == "no-store"
 
 

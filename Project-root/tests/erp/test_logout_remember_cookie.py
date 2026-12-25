@@ -17,6 +17,9 @@ out, and prove it no longer does.
 
 from __future__ import annotations
 
+import json
+import re
+
 import pytest
 from flask_login.utils import encode_cookie
 
@@ -58,3 +61,25 @@ def test_logout_revokes_the_remember_cookie(remembered_client):
         "still authenticated after logout -- the remember-me cookie survived, "
         "so the user was silently signed back in on the next request"
     )
+
+
+def test_the_sign_out_page_deals_with_what_the_phone_keeps(erp_client, erp_test_user):
+    """The phone app's copies of the lists are read under one person's rights
+    and outlive the session. The page that signs them out clears them, and
+    counts that person's own waiting entries (static/erp/tests/shared_phone.test.js).
+    """
+    html = erp_client.get("/auth/logout").get_data(as_text=True)
+    assert "erp/offline-cache.js" in html
+    assert f"countPendingAndFailed('{erp_test_user}')" in html
+    assert "OfflineCache.clearLists()" in html
+
+
+def test_the_phone_app_knows_who_is_signed_in(erp_client, erp_test_user):
+    html = erp_client.get("/erp/mobile").get_data(as_text=True)
+    user = json.loads(
+        re.search(r"window\.MOBILE_CURRENT_USER = (\{.*?\});</script>", html).group(1)
+    )
+    assert user["id"] == erp_test_user
+    assert user["name"] == "ERP Test User"
+    # Sends what is waiting before it goes.
+    assert "MApp.Outbox.signOut(event)" in html

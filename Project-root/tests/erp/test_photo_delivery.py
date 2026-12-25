@@ -20,6 +20,8 @@ import pytest
 
 from app.erp.services import items_service
 
+from .lot_prefix import lot_prefix
+
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
 
 
@@ -135,7 +137,7 @@ def test_a_pool_photo_has_a_small_copy_too(erp_client):
 
     process = {
         "processName": f"Painting {uuid.uuid4().hex[:8]}",
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": f"Painted Frame {uuid.uuid4().hex[:6]}",
         "sequence": 1,
         "isFinalStage": False,

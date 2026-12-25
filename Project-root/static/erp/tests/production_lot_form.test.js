@@ -36,6 +36,7 @@ function installGlobals() {
   global.$ = (sel, root = document) => root.querySelector(sel);
   global.$$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   global.formatCurrency = v => `Rs.${Number(v).toFixed(2)}`;
+  global.formatRate = global.formatCurrency;
   global.todayIso = () => '2026-01-01';
   global.parseRecordDate = () => 0;
 
@@ -58,6 +59,7 @@ function installGlobals() {
       select2DropdownParent: () => null,
       select2Matcher: () => null,
       setFormButtonsForMode: () => {},
+      keepVersion: () => {},
       renderPagination: () => {},
       showToast: () => {},
       // Table load/error states (UX-001). Real implementations live in

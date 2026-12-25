@@ -28,6 +28,64 @@ const OfflineCache = (() => {
 
   let dbPromise = null;
 
+  // ── Whose it is ──────────────────────────────────────────────────────
+  // One phone serves several people, and what it keeps outlives a sign-out.
+  // The lists were read under one person's rights: the next one, who may see
+  // no prices, had them on the phone all the same. An entry waiting to sync
+  // went out in the name of whoever signed in next.
+  let user = null;   // { id, name } once the page has said who is signed in
+  let ready = Promise.resolve();
+  const OWNER_KEY = '#owner';
+
+  // `person` is window.MOBILE_CURRENT_USER. The lists go when they were kept
+  // for anyone else, or for the same person under other rights.
+  function signedIn(person) {
+    user = { id: String(person.id), name: person.name || person.email || '' };
+    const owner = JSON.stringify({ ...person, appVersion: undefined });
+    ready = Promise.all([
+      change(STORE_NAME, store => {
+        const req = store.get(OWNER_KEY);
+        req.onsuccess = () => {
+          if (req.result?.owner === owner) return;
+          store.clear();
+          store.put({ method: OWNER_KEY, owner });
+        };
+      }),
+      // Entries from before they carried a name.
+      change(OUTBOX_STORE_NAME, store => {
+        const req = store.getAll();
+        req.onsuccess = () => req.result.filter(row => !row.userId)
+          .forEach(row => store.put({ ...row, userId: user.id, userName: user.name }));
+      })
+    ]);
+    return ready;
+  }
+
+  // At sign-out. The entries still waiting stay: they are the only copy, and
+  // go out when their owner is signed in again.
+  function clearLists() {
+    return change(STORE_NAME, store => store.clear());
+  }
+
+  // Runs `work(store)` in a transaction of its own, and says whether it was
+  // stored. A lack of room shows only when the transaction ends, long after
+  // put() or add() returned.
+  async function change(storeName, work) {
+    const db = await open();
+    if (!db) return false;
+
+    return new Promise(resolve => {
+      try {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.oncomplete = () => resolve(true);
+        tx.onabort = tx.onerror = () => resolve(false);
+        work(tx.objectStore(storeName));
+      } catch {
+        resolve(false); // best effort, or the caller says it wasn't kept
+      }
+    });
+  }
+
   function open() {
     if (dbPromise) return dbPromise;
 
@@ -68,6 +126,7 @@ const OfflineCache = (() => {
   // call added to the cache list later would need a compound key (e.g.
   // `${method}|${JSON.stringify(args)}`) -- not needed yet.
   async function get(method) {
+    await ready;
     const db = await open();
     if (!db) return null;
 
@@ -99,59 +158,32 @@ const OfflineCache = (() => {
   // string took ~150 ms (lab, 4x CPU throttling). Every response here
   // arrived as JSON, so the text is the same data.
   async function put(method, response) {
-    const db = await open();
-    if (!db) return;
-
-    try {
-      const json = JSON.stringify(response);
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put({ method, json, cachedAt: Date.now() });
-    } catch (err) {
-      // Best-effort -- a write failure here must never surface to the caller.
-    }
-  }
-
-  // ── Outbox (Phase 6 Round 3) ─────────────────────────────────────────
-  // mutationId is generated once by the caller (see api.js's
-  // Api.newMutationId) and stored here as-is -- it must be reused
-  // unchanged on replay, never regenerated, or the idempotency guarantee
-  // this whole design leans on breaks. `id` (the auto-increment primary
-  // key) is what gives listPending() its FIFO ordering for free.
-  async function outboxEnqueue(mutationId, method, args) {
-    const db = await open();
-    if (!db) return;
-
-    try {
-      const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
-      tx.objectStore(OUTBOX_STORE_NAME).add({
-        mutationId, method, args, queuedAt: Date.now(), status: 'pending', lastError: null
-      });
-    } catch (err) {
-      // Best-effort, same as put() above -- a queueing failure here just
-      // means this one action didn't get an offline fallback.
-    }
-  }
-
-  async function outboxListPending() {
-    const db = await open();
-    if (!db) return [];
-
-    return new Promise(resolve => {
-      try {
-        const tx = db.transaction(OUTBOX_STORE_NAME, 'readonly');
-        const req = tx.objectStore(OUTBOX_STORE_NAME).getAll();
-        req.onsuccess = () => resolve((req.result || []).filter(e => e.status === 'pending'));
-        req.onerror = () => resolve([]);
-      } catch (err) {
-        resolve([]);
-      }
+    await ready;
+    await change(STORE_NAME, store => {
+      store.put({ method, json: JSON.stringify(response), cachedAt: Date.now() });
     });
   }
 
-  // Phase 6 (sync-issues tray): every entry regardless of status, for a
-  // screen that lets a user actually see what's queued/stuck, not just a
-  // count. Sorted by id (insertion order) same as listPending().
-  async function outboxListAll() {
+  // ── Outbox (Phase 6 Round 3) ─────────────────────────────────────────
+  // mutationId is settled once by the caller (see api.js's
+  // Api.actionId) and stored here as-is -- it must be reused
+  // unchanged on replay, never regenerated, or the idempotency guarantee
+  // this whole design leans on breaks. `id` (the auto-increment primary
+  // key) is what gives listPending() its FIFO ordering for free.
+  //
+  // Resolves false when the entry could not be kept, so the caller doesn't
+  // report it as saved: no storage on this phone, or none left.
+  async function outboxEnqueue(mutationId, method, args) {
+    return change(OUTBOX_STORE_NAME, store => {
+      store.add({
+        mutationId, method, args, queuedAt: Date.now(), status: 'pending', lastError: null,
+        userId: user?.id, userName: user?.name
+      });
+    });
+  }
+
+  async function outboxRows() {
+    await ready;
     const db = await open();
     if (!db) return [];
 
@@ -161,22 +193,62 @@ const OfflineCache = (() => {
         const req = tx.objectStore(OUTBOX_STORE_NAME).getAll();
         req.onsuccess = () => resolve(req.result || []);
         req.onerror = () => resolve([]);
-      } catch (err) {
+      } catch {
         resolve([]);
       }
     });
   }
 
-  async function outboxMarkDone(id) {
-    const db = await open();
-    if (!db) return;
+  // Every read below is about one person's entries: those of whoever is
+  // signed in, unless told whose. The service worker has nobody, and sees all
+  // of them until it has asked the server (mobile-sw.js).
+  function isOf(row, userId) {
+    return !userId || !row.userId || row.userId === String(userId);
+  }
 
-    try {
-      const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
-      tx.objectStore(OUTBOX_STORE_NAME).delete(id);
-    } catch (err) {
-      // Best-effort.
-    }
+  const isWaiting = row => row.status === 'pending' || row.status === 'failed';
+
+  // Phase 6 (sync-issues tray): every entry regardless of status, for a
+  // screen that lets a user actually see what's queued/stuck, not just a
+  // count. In the order they were made, as every list here.
+  async function outboxListAll(userId = user?.id) {
+    return (await outboxRows()).filter(row => isOf(row, userId));
+  }
+
+  async function outboxListPending(userId) {
+    return (await outboxListAll(userId)).filter(e => e.status === 'pending');
+  }
+
+  // [name, how many] for each of the others with entries on this phone.
+  async function outboxListOthers() {
+    const others = new Map();
+    (await outboxRows()).filter(row => isWaiting(row) && !isOf(row, user?.id)).forEach(row => {
+      others.set(row.userName, (others.get(row.userName) || 0) + 1);
+    });
+    return [...others];
+  }
+
+  async function outboxMarkDone(id) {
+    await change(OUTBOX_STORE_NAME, store => { store.delete(id); });
+  }
+
+  // An entry the server saved leaves the queue. One it saved with a warning
+  // ("450 over what was ordered") keeps its row, with that message, until
+  // the operator has seen it (outboxTakeNotices): the replay may have run in
+  // the background with no page open to show it on.
+  async function outboxMarkSaved(id, message) {
+    if (!/\b(Warning|Note): /.test(message)) return outboxMarkDone(id);
+    return outboxChange(id, row => {
+      row.status = 'saved';
+      row.notice = message;
+    });
+  }
+
+  // The messages kept above, once: their rows go as they are handed over.
+  async function outboxTakeNotices() {
+    const saved = (await outboxListAll()).filter(e => e.status === 'saved');
+    await Promise.all(saved.map(e => outboxMarkDone(e.id)));
+    return saved.map(e => e.notice);
   }
 
   // Phase 6 (sync-issues tray): a user-initiated "try this one again" --
@@ -194,25 +266,31 @@ const OfflineCache = (() => {
   // whatever caused it (a missing reason, a deleted process) is fixed.
   // The caller (MApp.SyncIssues.retry()) mints a fresh one for exactly
   // this reason.
+  //
+  // An entry that failed without an answer from the app (`unanswered`: a
+  // gateway error, a lapsed session) keeps its own id. The server may have
+  // stored it before the gateway gave up, and under a new id it was stored
+  // a second time.
   async function outboxRetry(id, newMutationId) {
-    const db = await open();
-    if (!db) return;
+    return outboxChange(id, row => {
+      row.status = 'pending';
+      row.lastError = null;
+      if (newMutationId && !row.unanswered) row.mutationId = newMutationId;
+    });
+  }
 
-    try {
-      const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(OUTBOX_STORE_NAME);
+  // Changes one row, and returns once it is stored: the caller reads the
+  // queue again right after.
+  async function outboxChange(id, alter) {
+    await change(OUTBOX_STORE_NAME, store => {
       const req = store.get(id);
       req.onsuccess = () => {
         const row = req.result;
         if (!row) return;
-        row.status = 'pending';
-        row.lastError = null;
-        if (newMutationId) row.mutationId = newMutationId;
+        alter(row);
         store.put(row);
       };
-    } catch (err) {
-      // Best-effort.
-    }
+    });
   }
 
   // Phase 6 (sync-issues tray): a user-initiated "give up on this one" --
@@ -223,43 +301,16 @@ const OfflineCache = (() => {
     return outboxMarkDone(id);
   }
 
-  async function outboxMarkFailed(id, message) {
-    const db = await open();
-    if (!db) return;
-
-    try {
-      const tx = db.transaction(OUTBOX_STORE_NAME, 'readwrite');
-      const store = tx.objectStore(OUTBOX_STORE_NAME);
-      const req = store.get(id);
-      req.onsuccess = () => {
-        const row = req.result;
-        if (!row) return;
-        row.status = 'failed';
-        row.lastError = message || 'Unknown error';
-        store.put(row);
-      };
-    } catch (err) {
-      // Best-effort.
-    }
+  async function outboxMarkFailed(id, message, unanswered = false) {
+    return outboxChange(id, row => {
+      row.status = 'failed';
+      row.lastError = message || 'Unknown error';
+      row.unanswered = unanswered;
+    });
   }
 
-  async function outboxCountPendingAndFailed() {
-    const db = await open();
-    if (!db) return 0;
-
-    return new Promise(resolve => {
-      try {
-        const tx = db.transaction(OUTBOX_STORE_NAME, 'readonly');
-        const req = tx.objectStore(OUTBOX_STORE_NAME).getAll();
-        req.onsuccess = () => {
-          const rows = req.result || [];
-          resolve(rows.filter(e => e.status === 'pending' || e.status === 'failed').length);
-        };
-        req.onerror = () => resolve(0);
-      } catch (err) {
-        resolve(0);
-      }
-    });
+  async function outboxCountPendingAndFailed(userId) {
+    return (await outboxListAll(userId)).filter(isWaiting).length;
   }
 
   // Phase 6 (provisional-ID reconciliation): a lightweight "N still
@@ -269,31 +320,19 @@ const OfflineCache = (() => {
   // a failed entry is a real, already-seen rejection, not something
   // still "waiting."
   async function outboxCountPendingForMethod(method) {
-    const db = await open();
-    if (!db) return 0;
-
-    return new Promise(resolve => {
-      try {
-        const tx = db.transaction(OUTBOX_STORE_NAME, 'readonly');
-        const req = tx.objectStore(OUTBOX_STORE_NAME).getAll();
-        req.onsuccess = () => {
-          const rows = req.result || [];
-          resolve(rows.filter(e => e.status === 'pending' && e.method === method).length);
-        };
-        req.onerror = () => resolve(0);
-      } catch (err) {
-        resolve(0);
-      }
-    });
+    return (await outboxListPending()).filter(e => e.method === method).length;
   }
 
   return {
-    open, get, put,
+    open, get, put, signedIn, clearLists,
     outbox: {
       enqueue: outboxEnqueue,
       listPending: outboxListPending,
       listAll: outboxListAll,
+      listOthers: outboxListOthers,
       markDone: outboxMarkDone,
+      markSaved: outboxMarkSaved,
+      takeNotices: outboxTakeNotices,
       markFailed: outboxMarkFailed,
       retry: outboxRetry,
       discard: outboxDiscard,

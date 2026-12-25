@@ -15,6 +15,8 @@ import uuid
 
 import database
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -27,14 +29,10 @@ def _unique_name(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-def _lot_prefix() -> str:
-    return uuid.uuid4().hex[:6].upper()
-
-
 def _base_process_payload(**overrides) -> dict:
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": _lot_prefix(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Output"),
         "sequence": 1,
         "isFinalStage": False,
@@ -124,7 +122,7 @@ def test_save_process_validates_required_fields(erp_client):
 
 
 def test_save_process_lot_prefix_uniqueness_blocks_even_inactive_process(erp_client):
-    shared_prefix = _lot_prefix()
+    shared_prefix = lot_prefix()
     _save_process(erp_client, lotPrefix=shared_prefix, active=False)
 
     resp = _rpc(
@@ -723,6 +721,43 @@ def test_save_item_process_mappings_adds_updates_and_removes_in_one_call(erp_cli
     assert not any(c["itemName"] == item for c in components_c)
 
 
+def test_save_item_process_mappings_leaves_a_unit_and_remark_it_was_not_sent(
+    erp_client,
+):
+    """3 Dozen stay dozens when a screen sends the quantity alone, as the phone
+    did, and what a screen does send is stored, a blank included."""
+    item = _unique_name("MapItem")
+    _rpc(erp_client, "saveItem", [{"itemName": item}], mutation=True)
+    component = {
+        "itemName": item,
+        "qtyPerUnit": 3,
+        "unit": "Dozen",
+        "remarks": "stainless only",
+        "sourceType": "ITEM",
+        "colorGroup": "COMMON",
+    }
+    _payload, process_id = _save_process(erp_client, components=[component])
+    _payload, untouched_id = _save_process(erp_client, components=[component])
+
+    def save(**fields):
+        mapping = {"processId": process_id, "inRecipe": True, **fields}
+        body = _rpc(
+            erp_client, "saveItemProcessMappings", [item, "", [mapping]], mutation=True
+        ).get_json()
+        assert body["success"] is True, body["message"]
+        rows = {r["processId"]: r for r in body["data"]["processes"]}
+        assert _said(rows[untouched_id]) == (3, "Dozen", "stainless only")
+        return _said(rows[process_id])
+
+    def _said(row):
+        return row["qtyPerUnit"], row["unit"], row["remarks"]
+
+    assert save(qtyPerUnit=4) == (4, "Dozen", "stainless only")
+    assert save(qtyPerUnit=5, unit="Pcs") == (5, "Pcs", "stainless only")
+    assert save(qtyPerUnit=5, unit="", remarks="any") == (5, "", "any")
+    assert save(qtyPerUnit=5, unit=None, remarks="") == (5, "", "")
+
+
 def test_save_item_process_mappings_blocks_when_pool_row_already_present(erp_client):
     """Adding an ITEM row where a POOL row already holds the same
     name+size+COMMON would produce a process the process-side editor can
@@ -999,7 +1034,7 @@ def test_refresh_clears_a_narration_items_master_no_longer_sets(erp_client):
 
     proc = {
         "processName": f"NarrProc-{_uuid.uuid4().hex[:8]}",
-        "lotPrefix": _uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": f"NarrOut-{_uuid.uuid4().hex[:8]}",
         "sequence": 1,
         "isFinalStage": False,

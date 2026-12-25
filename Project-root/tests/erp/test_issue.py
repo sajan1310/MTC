@@ -6,6 +6,8 @@ import re
 import time
 import uuid
 
+from .on_file import item_on_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -105,7 +107,7 @@ def test_save_issue_stock_rejects_zero_qty(erp_client):
 
 def test_save_issue_stock_computes_base_qty_rate_and_value(erp_client):
     _settle()
-    item = _unique_name("IssueItem")
+    item = item_on_file(erp_client, "IssueItem", "M")
     issued_to = _unique_name("Contractor")
 
     resp = _rpc(
@@ -151,7 +153,7 @@ def test_save_issue_stock_matches_issued_to_against_vendor_master(erp_client):
     vendor = _unique_name("MatchedVendor")
     _rpc(erp_client, "saveVendor", [{"vendorName": vendor}], mutation=True)
 
-    item = _unique_name("VendorMatchIssueItem")
+    item = item_on_file(erp_client, "VendorMatchIssueItem")
     resp = _rpc(
         erp_client,
         "saveIssueStock",
@@ -175,7 +177,7 @@ def test_save_issue_stock_matches_issued_to_against_vendor_master(erp_client):
 
 def test_save_issue_stock_drops_blank_name_item_from_mixed_batch(erp_client):
     _settle()
-    valid_item = _unique_name("ValidIssueItem")
+    valid_item = item_on_file(erp_client, "ValidIssueItem")
     resp = _rpc(
         erp_client,
         "saveIssueStock",
@@ -203,8 +205,8 @@ def test_save_issue_stock_drops_blank_name_item_from_mixed_batch(erp_client):
 
 def test_delete_issue_bulk(erp_client):
     _settle()
-    a_item = _unique_name("BulkIssueA")
-    b_item = _unique_name("BulkIssueB")
+    a_item = item_on_file(erp_client, "BulkIssueA")
+    b_item = item_on_file(erp_client, "BulkIssueB")
 
     save_a = _rpc(
         erp_client,
@@ -252,8 +254,8 @@ def test_save_issue_stock_edits_existing_record_in_place(erp_client):
     issueId must not change on edit; header fields and item lines do.
     """
     _settle()
-    original_item = _unique_name("EditIssueOriginal")
-    updated_item = _unique_name("EditIssueUpdated")
+    original_item = item_on_file(erp_client, "EditIssueOriginal")
+    updated_item = item_on_file(erp_client, "EditIssueUpdated")
 
     created = _rpc(
         erp_client,
@@ -376,7 +378,7 @@ def test_unit_rename_cascades_into_issue_lines(erp_client):
         mutation=True,
     )
 
-    item = _unique_name("UnitCascadeIssueItem")
+    item = item_on_file(erp_client, "UnitCascadeIssueItem")
     save = _rpc(
         erp_client,
         "saveIssueStock",

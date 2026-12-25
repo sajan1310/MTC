@@ -533,6 +533,7 @@ const PrintTemplates = {
       esc: d.escapeHtml || (typeof escapeHtml === 'function' ? escapeHtml : String),
       num: d.toNumber || (v => Number(v) || 0),
       money: d.formatCurrency || (v => String(Number(v) || 0)),
+      rate: d.formatRate || d.formatCurrency || (v => String(Number(v) || 0)),
       nameCase: d.formatNameCase || (v => String(v == null ? '' : v)),
       sameText: d.sameText || ((a, b) =>
         String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase()),
@@ -552,7 +553,7 @@ const PrintTemplates = {
   // checkboxes) wants every time.
   poDocument(po, deps, options) {
     const p = po || {};
-    const { esc, num, money, nameCase, brand } = this._deps(deps);
+    const { esc, num, money, rate, nameCase, brand } = this._deps(deps);
     const opt = options || {};
     const includeRates = opt.includeRates !== false;
     const includeTotal = opt.includeTotal !== false;
@@ -616,7 +617,7 @@ const PrintTemplates = {
         <td style="${tdBase}text-align:center;font-weight:600;">${esc(String(qty))} ${esc(item.unit || 'Pcs')}</td>`;
 
       if (includeRates) {
-        row += `<td style="${tdBase}text-align:right;">${money(price)}</td>`;
+        row += `<td style="${tdBase}text-align:right;">${rate(price)}</td>`;
         if (includeTotal) {
           const lineTotal = qty * price;
           grandTotal += lineTotal;
@@ -643,7 +644,7 @@ const PrintTemplates = {
   // ── Vendor Bill ──────────────────────────────────────────────────────
   billDocument(bill, deps) {
     const b = bill || {};
-    const { esc, num, money, nameCase } = this._deps(deps);
+    const { esc, num, money, rate, nameCase } = this._deps(deps);
 
     this._setText('print-bill-number', b.billNumber || '');
     this._setText('print-bill-date', b.billDate || '');
@@ -671,7 +672,7 @@ const PrintTemplates = {
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;color:#555;">${esc(item.narration || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;">${esc(item.size || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;font-weight:600;">${esc(String(num(item.qty)))} ${esc(item.unit || 'Pcs')}</td>
-        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${money(item.price)}</td>
+        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${rate(item.price)}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${esc(String(item.gstRatePct == null ? 0 : item.gstRatePct))}%</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;color:#6F42C1;-webkit-print-color-adjust:exact;print-color-adjust:exact;">${money(item.lineTotal)}</td>
       </tr>`;
@@ -838,23 +839,30 @@ const PrintTemplates = {
     </div>`;
   },
 
+  // Which of a processed item's buckets a line took goods from: its colour,
+  // and its product if tagged. A line of Items Stock has neither.
+  poolBucket(item) {
+    return [item.color, item.productTag].filter(Boolean).join(' · ');
+  },
+
   // ── Goods Return Note ────────────────────────────────────────────────
   returnNote(ret, deps) {
-    const { esc, num, nameCase } = this._deps(deps);
+    const { esc, num, rate, nameCase } = this._deps(deps);
     const brandHeader = (deps && deps.brandHeaderHtml) || (() => '');
     const BRAND = '#FD7E14';
 
     const bodyHtml = (ret.items || []).map((item, idx) => {
       const rowBg = idx % 2 === 0 ? '#ffffff' : '#FFF6EE';
       const rowStyle = `background-color:${rowBg};-webkit-print-color-adjust:exact;print-color-adjust:exact;page-break-inside:avoid;break-inside:avoid;`;
+      const bucket = this.poolBucket(item);
       return `
       <tr style="${rowStyle}">
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;color:#999;font-weight:600;">${idx + 1}</td>
-        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;font-weight:600;">${esc(item.name || '')}</td>
+        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;font-weight:600;">${esc(item.name || '')}${bucket ? ` (${esc(bucket)})` : ''}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;color:#555;">${esc(item.narration || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;">${esc(item.size || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:center;font-weight:600;">${esc(String(num(item.qty)))} ${esc(item.unit || 'Pcs')}</td>
-        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${formatCurrency(item.price)}</td>
+        <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;">${rate(item.price)}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:left;color:#555;">${esc(item.reason || '')}</td>
         <td style="padding:7px 6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;color:${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">${formatCurrency(item.lineTotal)}</td>
       </tr>`;
@@ -963,8 +971,8 @@ const PrintTemplates = {
       if (it.sourceType !== 'POOL') {
         return `${esc(it.name || '')}${it.size ? ` <em>(${esc(it.size)})</em>` : ''}`;
       }
-      const detail = [it.color, it.productTag].filter(Boolean).join(' · ');
-      return `${esc(it.name || '')}${detail ? ` <em>(${esc(detail)})</em>` : ''}`
+      const bucket = this.poolBucket(it);
+      return `${esc(it.name || '')}${bucket ? ` <em>(${esc(bucket)})</em>` : ''}`
         + '<br><small style="color:#666;">Warehouse Pool</small>';
     };
     const itemRows = (w.items || []).map(it => `
@@ -1110,7 +1118,7 @@ const PrintTemplates = {
   // load -- partials/print.html defines the handful they need, scoped to
   // .print-container, so the same markup prints on both shells.
   itemLedgerSections(name, src, deps) {
-    const { esc, num, money } = this._deps(deps);
+    const { esc, num, money, rate } = this._deps(deps);
     const getPendingByItem = (deps && deps.getPendingByItem) || (() => ({}));
     src = src || {};
     const nameLower = name.toLowerCase();
@@ -1174,8 +1182,8 @@ const PrintTemplates = {
     compList.forEach(entry => {
       const vendorInfo = (src.vendors || []).find(vendor => vendor.name.toLowerCase() === entry.vendor.toLowerCase());
       const contact = vendorInfo ? (vendorInfo.contact || vendorInfo.address || '-') : '-';
-      const mRateText = entry.masterRate !== null ? money(entry.masterRate) : '-';
-      const pRateText = entry.latestPoRate !== null ? money(entry.latestPoRate) : '-';
+      const mRateText = entry.masterRate !== null ? rate(entry.masterRate) : '-';
+      const pRateText = entry.latestPoRate !== null ? rate(entry.latestPoRate) : '-';
 
       compHtml += `<tr>
         <td><strong>${esc(entry.size)}</strong></td>
@@ -1196,7 +1204,7 @@ const PrintTemplates = {
     // base-unit quantities, and reconstructed Production consumption from
     // the BOM recipe (an estimate that missed every non-final-stage lot,
     // since only final-stage lots carry a productId to match a BOM by).
-    // Populated by ensureItemLedgerLoaded(), which every caller of this
+    // Populated by loadItemLedgers(), which every caller of this
     // function awaits first.
     const ledger = src.itemLedgers[nameLower];
     const historyList = (ledger && ledger.entries) || [];
@@ -1314,7 +1322,7 @@ const PrintTemplates = {
         <td><strong class="text-dark">${esc(entry.ref || '-')}</strong></td>
         <td><strong class="text-primary">${esc(entry.party || '-')}</strong></td>
         <td><small class="text-muted">${esc(entry.narration || '-')}</small>${countNote}</td>
-        <td class="text-end">${entry.price !== null && entry.price !== undefined ? money(entry.price) : '-'}</td>
+        <td class="text-end">${entry.price !== null && entry.price !== undefined ? rate(entry.price) : '-'}</td>
         <td class="text-center text-primary fw-bold">${fmtQty(entry.orderQty)}</td>
         <td class="text-center text-success fw-bold">${fmtQty(entry.incomingQty)}${entry.incomingQty ? enteredNote : ''}</td>
         <td class="text-center text-danger fw-bold">${fmtQty(entry.outgoingQty)}${entry.outgoingQty ? enteredNote : ''}</td>
@@ -1468,11 +1476,13 @@ const PrintTemplates = {
         const key = parts.join('|');
         let entry = index.get(key);
         if (!entry) {
-          entry = { total: 0, byBill: new Map(), parts };
+          entry = { total: 0, rounding: 0, byBill: new Map(), parts };
           index.set(key, entry);
         }
         const qty = this._baseUnits(bItem);
         entry.total += qty;
+        // One in the fourth decimal of the unit the line is in.
+        entry.rounding += 0.0001 * qty / (Number(bItem.qty) || qty || 1);
         entry.byBill.set(billNumber, (entry.byBill.get(billNumber) || 0) + qty);
       });
     });
@@ -1498,9 +1508,10 @@ const PrintTemplates = {
       }
       const into = resolved.get(target);
       if (!into) {
-        resolved.set(target, { total: entry.total, byBill: new Map(entry.byBill), parts: entry.parts });
+        resolved.set(target, { ...entry, byBill: new Map(entry.byBill) });
       } else {
         into.total += entry.total;
+        into.rounding += entry.rounding;
         entry.byBill.forEach((q, bill) => into.byBill.set(bill, (into.byBill.get(bill) || 0) + q));
       }
     }
@@ -1538,21 +1549,28 @@ const PrintTemplates = {
   // in order, each up to what it ordered, and the last of them takes
   // whatever is left, an overage included: po_service._billed_base_by_line's
   // rule. Handing each line the whole total marked PO 1269's second
-  // RIM---BLACK line received by the bill for its first.
+  // RIM---BLACK line received by the bill for its first. And as there, a
+  // bill within its own rounding of what was ordered is a bill for it.
   billedByLine(index, po) {
     const part = v => String(v == null ? '' : v).trim().toLowerCase();
     const items = po.items || [];
-    const keys = items.map(line => [part(line.name), part(line.size), part(line.narration)].join('|'));
+    const keys = items.map(line => [part(po.poNumber), part(line.name), part(line.size), part(line.narration)].join('|'));
     const left = new Map();
-    keys.forEach(key => left.set(key, (left.get(key) || 0) + 1));
-    const given = new Map();
+    const ordered = new Map();
+    keys.forEach((key, n) => {
+      left.set(key, (left.get(key) || 0) + 1);
+      ordered.set(key, (ordered.get(key) || 0) + this._baseUnits(items[n]));
+    });
+    const available = new Map();
+    ordered.forEach((qty, key) => {
+      const billed = index.get(key) || { total: 0, rounding: 0 };
+      available.set(key, Math.abs(billed.total - qty) <= billed.rounding ? qty : billed.total);
+    });
     return items.map((line, n) => {
       const key = keys[n];
       left.set(key, left.get(key) - 1);
-      const available = this.billedQty(index, po.poNumber, line.name, line.size, line.narration) -
-        (given.get(key) || 0);
-      const take = Math.max(left.get(key) === 0 ? available : Math.min(available, this._baseUnits(line)), 0);
-      given.set(key, (given.get(key) || 0) + take);
+      const take = Math.max(left.get(key) === 0 ? available.get(key) : Math.min(available.get(key), this._baseUnits(line)), 0);
+      available.set(key, available.get(key) - take);
       return take;
     });
   },
@@ -1592,7 +1610,7 @@ const PrintTemplates = {
   // Desktop prints one or many; the phone had the recipes on screen and no
   // way to put one on paper.
   bomCostSheet(bom, deps) {
-    const { esc, num, money, brand: _brand } = this._deps(deps);
+    const { esc, num, money, rate, brand: _brand } = this._deps(deps);
     const qty = (deps && deps.formatQty) || (v => String(v == null ? '' : v));
     const brandHeader = (deps && deps.brandHeaderHtml) || (() => '');
     const BRAND = '#6610f2';
@@ -1619,7 +1637,7 @@ const PrintTemplates = {
       <td style="padding:6px;border:1px solid #e5e5e5;color:#555;">${esc(c.narration || '-')}</td>
       <td style="padding:6px;border:1px solid #e5e5e5;">${esc(c.vendor || 'Custom')}</td>
       <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;">${Number(num(c.qtyPerProduct).toFixed(4))}</td>
-      <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;">${money(c.rate)}</td>
+      <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;">${rate(c.rate)}</td>
       <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${money(c.lineCost)}</td>
     </tr>`;
       });
@@ -1648,7 +1666,7 @@ const PrintTemplates = {
     (bom.additionalCosts || []).forEach(cost => {
       costsRows += `<tr>
     <td style="padding:6px;border:1px solid #e5e5e5;">${esc(cost.description)}</td>
-    <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${money(cost.rate)}</td>
+    <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${rate(cost.rate)}</td>
   </tr>`;
     });
     const costsSectionHtml = (bom.additionalCosts && bom.additionalCosts.length > 0) ? `
@@ -1721,11 +1739,11 @@ const PrintTemplates = {
 </div>`;
   },
   // ── Vendor ledger ────────────────────────────────────────────────────
-  // What came in from this vendor and what went back: POs, bills, returns
-  // and issues merged into one dated run with a running quantity, plus
-  // what is still outstanding per item. Assembled from four collections,
-  // which is why the phone -- where all four were reachable -- still had
-  // no vendor ledger.
+  // What came in from this vendor and what went back: POs, bills, returns,
+  // issues and wastage merged into one dated run with a running quantity,
+  // plus what is still outstanding per item. Assembled from five
+  // collections, which is why the phone -- where all of them were reachable
+  // -- still had no vendor ledger.
   vendorLedger(vendorName, src, deps) {
     const { esc, num, sameText } = this._deps(deps);
     src = src || {};
@@ -1733,6 +1751,16 @@ const PrintTemplates = {
     const vendorBills = src.bills.filter(b => sameText(b.vendor, vendorName));
     const vendorReturns = (src.returns || []).filter(r => sameText(r.vendor, vendorName));
     const vendorIssues = (src.issues || []).filter(iss => sameText(iss.vendor, vendorName));
+    const vendorWastage = (src.wastage || []).filter(w => sameText(w.vendor, vendorName));
+
+    // The figures are added up in each item's base unit, so they can be: a
+    // Gross in and 27 pieces out leave 117, where counting the Gross as 1
+    // read -26. The summary keeps the unit each line was entered in.
+    const round = v => Math.round(v * 10000) / 10000;
+    const inBaseUnits = items => round((items || []).reduce((sum, i) => sum + this._baseUnits(i), 0));
+    const summary = items => (items || []).map(i => (i && typeof i === 'object'
+      ? `${i.name} (${[this.poolBucket(i), `${i.qty} ${i.unit || 'Pcs'}`].filter(Boolean).join(', ')})`
+      : String(i))).join(', ');
 
     let ledger = [];
     vendorPOs.forEach(po => {
@@ -1741,8 +1769,8 @@ const PrintTemplates = {
         dateStr: po.poDate,
         type: 'PO Issued',
         ref: `PO-${po.poNumber}`,
-        items: po.items.map(i => `${i.name} (${String(i.qty)})`).join(', '),
-        orderQty: po.items.reduce((sum, i) => sum + num(i.qty), 0),
+        items: summary(po.items),
+        orderQty: inBaseUnits(po.items),
         incomingQty: 0,
         outgoingQty: 0,
         value: po.grandTotal,
@@ -1751,22 +1779,14 @@ const PrintTemplates = {
     });
 
     vendorBills.forEach(b => {
-      const itemsStr = b.items.length
-        ? (typeof b.items[0] === 'object'
-          ? b.items.map(i => `${i.name} (${String(i.qty)})`).join(', ')
-          : b.items.map(s => String(s)).join(', '))
-        : '';
-      const billQty = typeof b.items[0] === 'object'
-        ? b.items.reduce((sum, i) => sum + num(i.qty), 0)
-        : 0;
       ledger.push({
         dateObj: parseRecordDate(b.billDateRaw, b.billDate),
         dateStr: b.billDate,
         type: 'Bill Received',
         ref: b.billNumber,
-        items: itemsStr,
+        items: summary(b.items),
         orderQty: 0,
-        incomingQty: billQty,
+        incomingQty: inBaseUnits(b.items),
         outgoingQty: 0,
         value: b.totalAmount,
         badgeClass: 'bg-success'
@@ -1774,35 +1794,49 @@ const PrintTemplates = {
     });
 
     vendorReturns.forEach(r => {
-      const itemsStr = (r.items || []).map(i => `${i.name} (${String(i.qty)})`).join(', ');
-      const returnQty = (r.items || []).reduce((sum, i) => sum + num(i.qty), 0);
       ledger.push({
         dateObj: parseRecordDate(r.returnDateRaw, r.returnDate),
         dateStr: r.returnDate,
         type: 'Goods Returned',
         ref: r.returnNumber,
-        items: itemsStr,
+        items: summary(r.items),
         orderQty: 0,
         incomingQty: 0,
-        outgoingQty: returnQty,
+        outgoingQty: inBaseUnits(r.items),
         value: r.totalAmount,
         badgeClass: 'bg-danger'
       });
     });
 
     vendorIssues.forEach(iss => {
-      const itemsStr = (iss.items || []).map(i => `${i.name} (${String(i.qty)})`).join(', ');
       ledger.push({
         dateObj: parseRecordDate(iss.dateRaw, iss.date),
         dateStr: iss.date,
         type: 'Stock Issued',
         ref: iss.issueId,
-        items: itemsStr,
+        items: summary(iss.items),
         orderQty: 0,
         incomingQty: 0,
-        outgoingQty: num(iss.totalQty),
+        outgoingQty: inBaseUnits(iss.items),
         value: num(iss.totalValue) || 0,
         badgeClass: 'bg-warning text-dark'
+      });
+    });
+
+    // Goods written off against this vendor. They left the stock as a return
+    // does, so they count out; a wastage entry records no amount.
+    vendorWastage.forEach(w => {
+      ledger.push({
+        dateObj: parseRecordDate(w.dateRaw, w.date),
+        dateStr: w.date,
+        type: 'Wastage',
+        ref: w.wastageId,
+        items: summary(w.items),
+        orderQty: 0,
+        incomingQty: 0,
+        outgoingQty: inBaseUnits(w.items),
+        value: null,
+        badgeClass: 'bg-danger'
       });
     });
 
@@ -1821,7 +1855,7 @@ const PrintTemplates = {
     // reports null rather than the carried-forward figure. Counting a PO
     // here would double every order: once when placed, once when received.
     // This mirrors countsTowardStock in get_item_ledger_data.
-    const KINDS = ['PO Issued', 'Bill Received', 'Goods Returned', 'Stock Issued'];
+    const KINDS = ['PO Issued', 'Bill Received', 'Goods Returned', 'Stock Issued', 'Wastage'];
     ledger.reverse();
     ledger.sort((a, b) => a.dateObj - b.dateObj || KINDS.indexOf(a.type) - KINDS.indexOf(b.type));
     let runningQty = 0;
@@ -1885,7 +1919,6 @@ const PrintTemplates = {
       });
     });
 
-    const round = v => Math.round(v * 10000) / 10000;
     const pendingList = Object.values(itemMap)
       .map(item => ({
         ...item,
@@ -1921,7 +1954,7 @@ const PrintTemplates = {
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.incomingQty || '-'}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${entry.outgoingQty || '-'}</td>
         <td style="padding:6px;border:1px solid #e5e5e5;text-align:center;font-weight:700;">${balance}</td>
-        <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${money(entry.value)}</td>
+        <td style="padding:6px;border:1px solid #e5e5e5;text-align:right;font-weight:700;">${entry.value === null ? '-' : money(entry.value)}</td>
       </tr>`;
     });
     const ledgerRows = ledgerHtml || '<tr><td colspan="9" style="padding:10px;text-align:center;color:#999;">No transaction history found.</td></tr>';
@@ -1991,7 +2024,7 @@ const PrintTemplates = {
       </div>
 
       <div style="margin-bottom:20px;">
-        <h6 style="color:${BRAND};font-size:11px;font-weight:700;margin:0 0 8px 0;text-transform:uppercase;letter-spacing:0.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact;">Ledger Transaction History</h6>
+        <h6 style="color:${BRAND};font-size:11px;font-weight:700;margin:0 0 8px 0;text-transform:uppercase;letter-spacing:0.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact;">Ledger Transaction History<span style="font-weight:400;color:#666;text-transform:none;letter-spacing:0;"> &nbsp;quantities in each item's base unit</span></h6>
         <table style="width:100%;border-collapse:collapse;font-size:11px;">
           <thead>
             <tr style="background-color:${BRAND};color:#fff;font-weight:700;-webkit-print-color-adjust:exact;print-color-adjust:exact;">
@@ -2034,8 +2067,6 @@ const PrintTemplates = {
   clientLedgerSections(clientName, src, deps) {
     const { esc, sameText } = this._deps(deps);
     const qty = (deps && deps.formatQty) || (v => String(v == null ? '' : v));
-    const piStatus = (deps && deps.piDisplayStatus)
-      || (o => ({ label: String((o && o.status) || '-'), badgeClass: 'bg-secondary' }));
     src = src || {};
 
     const orders = (src.orders || []).filter(o => sameText(o.clientName, clientName));
@@ -2046,7 +2077,7 @@ const PrintTemplates = {
         .map(l => `${esc(l.productName)} <span class="text-muted">x${qty(l.qty)}</span>`)
         .join('<br>');
       const totalQty = (o.lines || []).reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
-      const { label, badgeClass } = piStatus(o);
+      const { label, badgeClass } = this.orderStatus(o, src.dispatches);
       return `<tr>
           <td><span class="badge bg-dark shadow-sm">${esc(o.orderNumber)}</span></td>
           <td>${esc(o.orderDate)}</td>
@@ -2092,13 +2123,51 @@ const PrintTemplates = {
     };
   },
 
+  // An order's lines with what has left against each. Product by product: ten
+  // of another product sent under its number don't make up for ten that are
+  // still here. Two lines of one product are filled in turn.
+  orderProgress(order, dispatches) {
+    const key = v => String(v == null ? '' : v).trim().toLowerCase();
+    const left = new Map();
+    (dispatches || []).forEach(d => {
+      if (key(d.orderNumber) !== key(order.orderNumber)) return;
+      const product = key(d.productId);
+      left.set(product, (left.get(product) || 0) + (Number(d.qty) || 0));
+    });
+    return (order.lines || []).map(line => {
+      const product = key(line.productId);
+      const orderedQty = Number(line.qty) || 0;
+      const dispatchedQty = Math.min(orderedQty, left.get(product) || 0);
+      left.set(product, (left.get(product) || 0) - dispatchedQty);
+      return { line, orderedQty, dispatchedQty, pendingQty: orderedQty - dispatchedQty };
+    });
+  },
+
+  // The status an order is shown with, in both shells: its own while it is
+  // an Estimate or Cancelled, and from then on how far it has got.
+  // `dispatches` is every dispatch, not one client's.
+  orderStatus(order, dispatches) {
+    if (order.status === 'Cancelled') return { label: 'Cancelled', badgeClass: 'bg-danger' };
+    if (order.status === 'Estimate') return { label: 'Estimate', badgeClass: 'bg-secondary' };
+
+    const progress = this.orderProgress(order, dispatches);
+    if (progress.length > 0 && progress.every(p => p.pendingQty <= 0.0001)) {
+      return { label: 'Dispatched', badgeClass: 'bg-success' };
+    }
+    if (progress.some(p => p.dispatchedQty > 0)) {
+      return { label: 'Partially Dispatched', badgeClass: 'bg-info' };
+    }
+    if (progress.some(p => p.line.productionPushed)) {
+      return { label: 'In Production', badgeClass: 'bg-primary' };
+    }
+    return { label: 'Order Confirmed', badgeClass: 'bg-warning text-dark' };
+  },
+
   // One row per confirmed order line still awaiting dispatch. `clientName`
   // null means every client, which is what the global Pending Orders view
   // asks for.
   pendingOrderLines(clientName, src, deps) {
     const { sameText } = this._deps(deps);
-    const piStatus = (deps && deps.piDisplayStatus)
-      || (o => ({ label: String((o && o.status) || '-'), badgeClass: 'bg-secondary' }));
     src = src || {};
     const result = [];
 
@@ -2106,15 +2175,9 @@ const PrintTemplates = {
       if (o.status !== 'Order Confirmed') return;
       if (clientName && !sameText(o.clientName, clientName)) return;
 
-      const { label, badgeClass } = piStatus(o);
+      const { label, badgeClass } = this.orderStatus(o, src.dispatches);
 
-      (o.lines || []).forEach(line => {
-        const orderedQty = Number(line.qty) || 0;
-        const dispatchedQty = (src.dispatches || [])
-          .filter(d => d.orderNumber === o.orderNumber &&
-            String(d.productId).toLowerCase() === String(line.productId).toLowerCase())
-          .reduce((sum, d) => sum + (Number(d.qty) || 0), 0);
-        const pendingQty = orderedQty - dispatchedQty;
+      this.orderProgress(o, src.dispatches).forEach(({ line, orderedQty, dispatchedQty, pendingQty }) => {
         if (pendingQty <= 0.0001) return;
 
         result.push({

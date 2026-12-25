@@ -17,15 +17,62 @@
 // "Empty" cards (added via the board's own "+ New Client..." form before
 // any product has been dropped on them) have no backing plan line yet, so
 // they can't come from grouping App.State.globalDispatchPlans -- tracked
-// in _pendingEmptyCards here, purely client-side, until their first drop
-// makes them real.
+// in _pendingEmptyCards here (client name -> the transport typed on the
+// card), purely client-side, until their first drop makes them real.
 App.DispatchPlan = {
-  _pendingEmptyCards: new Set(),
+  _pendingEmptyCards: new Map(),
+  _saves: new Set(),
+  _lastSave: null,
 
   async loadData() {
-    const res = await Api.call('getDispatchPlans');
-    if (res.success) App.State.globalDispatchPlans = res.data;
-    else App.Utils.showToast(res.message, true);
+    try {
+      const res = await Api.call('getDispatchPlans');
+      if (res.success) App.State.globalDispatchPlans = res.data;
+      else App.Utils.showToast(res.message, true);
+    } catch (err) {
+      App.Utils.showToast(err.message || 'Failed to load the Dispatch Plan', true);
+    }
+  },
+
+  // Every change made on the board is saved through here. `work` sends it and
+  // returns the server's answers. Says what went wrong, and answers whether
+  // all of it is saved: if not, the board puts back what is.
+  //
+  // `change` says what it is. The same one straight after is not sent again
+  // before the first is back: Enter in a box saves it, and so does leaving
+  // the box. With another in between it is: 2, then 4, then 2 again.
+  _save(change, work) {
+    const key = JSON.stringify(change);
+    if (this._lastSave?.key === key) return this._lastSave.run;
+    const run = this._settle(work).finally(() => {
+      this._saves.delete(run);
+      if (this._lastSave?.run === run) this._lastSave = null;
+    });
+    this._saves.add(run);
+    this._lastSave = { key, run };
+    return run;
+  },
+
+  async _settle(work) {
+    let refusals;
+    try {
+      refusals = (await work()).filter(res => !res.success).map(res => res.message);
+    } catch (err) {
+      // No answer. Reading the board again would fail as well, and cover the
+      // message that says what to do.
+      App.Utils.showToast(err.message || 'Could not save the change.', true);
+      return false;
+    }
+    new Set(refusals).forEach(message => App.Utils.showToast(message, true));
+    await this._reload();
+    return !refusals.length;
+  },
+
+  // A box just left, or Enter just pressed in it, is still being saved when
+  // the next button is clicked. False when that change was not saved after
+  // all: the message about it is up, and what follows would use the old value.
+  async _changesSaved() {
+    return !(await Promise.all(this._saves)).includes(false);
   },
 
   // Called once after loadData()/loadReadyData() both resolve (see
@@ -98,8 +145,8 @@ App.DispatchPlan = {
           fulfilled: line.fulfilled,
         });
       });
-    this._pendingEmptyCards.forEach(name => {
-      if (!byClient.has(name)) byClient.set(name, { transport: '', lines: [] });
+    this._pendingEmptyCards.forEach((transport, name) => {
+      if (!byClient.has(name)) byClient.set(name, { transport, lines: [] });
     });
     return Array.from(byClient.entries())
       .sort((a, b) => a[0].localeCompare(b[0]))
@@ -138,95 +185,91 @@ App.DispatchPlan = {
     // its siblings already carry a value.
     const existingLine = (App.State.globalDispatchPlans || [])
       .find(l => l.planDate === date && l.clientName === clientName);
-    const transport = existingLine ? existingLine.transport : '';
-    for (const drop of drops) {
-      const ready = readyByProduct.get(drop.poolItemId);
-      const productName = ready ? ready.productName : drop.poolItemId;
-      const res = await Api.mutate('saveDispatchPlanLine', {
-        planDate: date,
-        clientName,
-        productId: drop.poolItemId,
-        productName,
-        qty: drop.qty,
-        sortOrder: 0,
-        transport,
-      });
-      if (!res.success) App.Utils.showToast(res.message, true);
-    }
-    this._pendingEmptyCards.delete(clientName);
-    await this._reload();
+    const transport = existingLine ? existingLine.transport : (this._pendingEmptyCards.get(clientName) || '');
+    await this._save([date, clientName, drops], async () => {
+      const answers = [];
+      for (const drop of drops) {
+        const ready = readyByProduct.get(drop.poolItemId);
+        const res = await Api.mutate('saveDispatchPlanLine', {
+          planDate: date,
+          clientName,
+          productId: drop.poolItemId,
+          productName: ready ? ready.productName : drop.poolItemId,
+          qty: drop.qty,
+          sortOrder: 0,
+          transport,
+        });
+        answers.push(res);
+        // Off the list of empty cards only once it has a line.
+        if (res.success) this._pendingEmptyCards.delete(clientName);
+      }
+      return answers;
+    });
   },
 
-  _lineSavePayload(line, overrides) {
-    return Object.assign({
-      lineId: line.lineId,
-      planDate: line.planDate,
-      clientName: line.clientName,
-      productId: line.productId,
-      productName: line.productName,
-      qty: line.qty,
-      sortOrder: line.sortOrder,
-      rate: line.rate,
-      remarks: line.remarks,
-      transport: line.transport,
-    }, overrides);
+  // Only what was changed goes out, and the server leaves the rest of the
+  // line as it is saved. Sending the whole line as this page last read it
+  // undid the change made just before, and anybody else's.
+  _changeLines(lines, change) {
+    const payloads = lines.map(line => ({ lineId: line.lineId, ...change }));
+    return this._save(payloads, () => Promise.all(
+      payloads.map(payload => Api.mutate('saveDispatchPlanLine', payload))
+    ));
   },
 
-  // Shared by every single-field edit below (qty/rate/remarks) --
-  // saveDispatchPlanLine is a full UPDATE, not a partial patch, so every
-  // call must resend every column via _lineSavePayload or an edit to ONE
-  // field (e.g. qty) would silently reset the others (e.g. rate) to their
-  // defaults.
-  async _saveLineField(lineId, overrides) {
+  async _changeLine(lineId, change) {
     const line = (App.State.globalDispatchPlans || []).find(l => l.lineId === lineId);
-    if (!line) return;
-    const res = await Api.mutate('saveDispatchPlanLine', this._lineSavePayload(line, overrides));
-    if (!res.success) App.Utils.showToast(res.message, true);
-    await this._reload();
+    return line ? this._changeLines([line], change) : false;
   },
 
-  async _handleQtyChange(lineId, qty) {
-    await this._saveLineField(lineId, { qty });
+  _handleQtyChange(lineId, qty) {
+    return this._changeLine(lineId, { qty });
   },
 
-  async _handleRateChange(lineId, rate) {
-    await this._saveLineField(lineId, { rate });
+  _handleRateChange(lineId, rate) {
+    return this._changeLine(lineId, { rate });
   },
 
-  async _handleRemarksChange(lineId, remarks) {
-    await this._saveLineField(lineId, { remarks });
+  _handleRemarksChange(lineId, remarks) {
+    return this._changeLine(lineId, { remarks });
   },
 
   // Transport is ONE shared field per card, denormalized across every one
   // of its lines (see migration 029) -- editing it updates all of them
-  // together. No-op on a pending/empty card: there's nothing to persist
-  // a value onto yet, it'll be picked up by _handleDrop's own inherit
-  // logic once the card's first line actually exists.
+  // together. An empty card has nothing to save it on yet: it is kept here,
+  // and goes out with the card's first line (_handleDrop).
   async _handleTransportChange(clientName, transport) {
     const date = App.State.dispatchPlanDate;
     const lines = (App.State.globalDispatchPlans || [])
-      .filter(l => l.planDate === date && l.clientName === clientName && !l.fulfilled);
-    if (!lines.length) return;
-    const results = await Promise.all(
-      lines.map(line => Api.mutate('saveDispatchPlanLine', this._lineSavePayload(line, { transport })))
-    );
-    const failed = results.find(r => !r.success);
-    if (failed) App.Utils.showToast(failed.message, true);
-    await this._reload();
+      .filter(l => l.planDate === date && l.clientName === clientName);
+    const open = lines.filter(l => !l.fulfilled);
+    if (open.length) return this._changeLines(open, { transport });
+    if (lines.length) {
+      App.Utils.showToast('Everything on this card has been dispatched, so its transport can no longer be changed here.', true);
+      return false;
+    }
+    this._pendingEmptyCards.set(clientName, transport);
+    this.render();
+    return true;
+  },
+
+  _removeLines(lineIds) {
+    return this._save(lineIds, () => Promise.all(
+      lineIds.map(lineId => Api.mutate('deleteDispatchPlanLine', lineId))
+    ));
   },
 
   async _handleRemoveLine(lineId) {
-    const res = await Api.mutate('deleteDispatchPlanLine', lineId);
-    if (!res.success) App.Utils.showToast(res.message, true);
-    await this._reload();
+    await this._removeLines([lineId]);
   },
 
   _handleAddCard(title) {
-    this._pendingEmptyCards.add(title);
+    if (!this._pendingEmptyCards.has(title)) this._pendingEmptyCards.set(title, '');
     this.render();
   },
 
-  _handleConvertCard(clientName) {
+  async _handleConvertCard(clientName) {
+    if (this._saves.size && !await this._changesSaved()) return;
     const date = App.State.dispatchPlanDate;
     const lines = (App.State.globalDispatchPlans || [])
       .filter(l => l.planDate === date && l.clientName === clientName && !l.fulfilled);
@@ -236,7 +279,7 @@ App.DispatchPlan = {
     // renders undefined/null as a blank, optional field (matching the real
     // bill's own placeholder="optional"); an explicit 0 would render as a
     // literal "0" in every line the operator never bothered pricing.
-    const modalLines = lines.map(l => ({ productId: l.productId, qty: l.qty, rate: l.rate || undefined }));
+    const modalLines = lines.map(l => ({ productId: l.productId, productName: l.productName, qty: l.qty, rate: l.rate || undefined }));
     const transport = lines[0].transport || '';
     // The real bill has ONE Remarks field (header-level); the plan has one
     // PER LINE. A single line's remarks carries over as-is; more than one
@@ -269,11 +312,8 @@ App.DispatchPlan = {
     App.Utils.confirmAction(
       `Remove ${App.Utils.formatNameCase(clientName)}'s plan card? This clears ${openLines.length} item(s) not yet dispatched.`,
       async () => {
-        const results = await Promise.all(openLines.map(line => Api.mutate('deleteDispatchPlanLine', line.lineId)));
-        const failed = results.find(r => !r.success);
-        if (failed) App.Utils.showToast(failed.message, true);
         this._pendingEmptyCards.delete(clientName);
-        await this._reload();
+        await this._removeLines(openLines.map(line => line.lineId));
       }
     );
   },
@@ -295,11 +335,12 @@ App.DispatchPlan = {
   // innerHTML directly instead of going through App.Print.renderBulkPages
   // (that helper forces a page-break after every record, which is the
   // wrong shape for one combined document).
-  printPlan() {
+  async printPlan() {
     if (typeof App.Print === 'undefined') {
       App.Utils.notPortedYet('Printing');
       return;
     }
+    if (this._saves.size && !await this._changesSaved()) return;
     const body = document.getElementById('print-bulk-body');
     if (!body) return;
 

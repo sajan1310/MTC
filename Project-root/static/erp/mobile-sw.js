@@ -331,7 +331,24 @@
 // colour under "Other" can be put in the frame section, kits are never a
 // lot's quantity, and the Vendor Ledger's running balance follows the order
 // of its rows. mobile.js and print-templates.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v127';
+// v128: an edit keeps what its form doesn't show, could not load or no longer
+// offers (a Labor Job bill stays one, a dispatch keeps its rates), and a save
+// over a record someone else has changed since is refused. A save sent again
+// after a lost reply is stored once. A filled-in size goes with the item it
+// was filled in for. mobile.js, api.js and offline-cache.js carry it.
+// v129: an item's "Used in Processes" sends back only what was changed, with
+// the unit and the remarks it has. The Users list shows no button for what only
+// a Super Admin may do, and changing the password says what happens to the
+// person's other devices. mobile.js carries it.
+// v130: a shared phone sends waiting entries only in the name of who made them.
+// Offline returns, lots and dispatches count from when they were made. What
+// the server warns about is shown until it is read, a half-filled line is
+// named, a dispatch lists the client's orders, goods can be returned from the
+// Warehouse Pool, and a pool count that agrees can be recorded. mobile.js,
+// offline-cache.js and print-templates.js carry it.
+// v131: the Vendor Ledger lists wastage logged against the vendor. mobile.js
+// and print-templates.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v131';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so
@@ -520,8 +537,15 @@ self.addEventListener('sync', event => {
   }
 });
 
+// A phone is shared: only the entries of whoever is signed in now are sent
+// (Api.session), and the others wait for their owner. Asking also gives this
+// worker a token. The one the page handed over is gone once the browser has
+// stopped the worker, which it does within a minute of the app being closed.
 async function flushOutboxInBackground() {
-  const pending = await OfflineCache.outbox.listPending();
+  if ((await OfflineCache.outbox.listPending()).length === 0) return;
+  const session = await Api.session();
+  if (!session) return;
+  const pending = await OfflineCache.outbox.listPending(session.userId);
   // Entries the server answered, either way -- see the notice below.
   let settled = 0;
   for (const entry of pending) {
@@ -529,20 +553,20 @@ async function flushOutboxInBackground() {
     try {
       res = await Api.mutateWithId(entry.method, entry.mutationId, ...entry.args);
     } catch (err) {
-      if (err && err.isNetworkError) {
-        // Still offline -- stop here, leave the rest pending for the
-        // next sync event (the browser will retry with backoff).
+      if (err && (err.isNetworkError || err.isAuthError)) {
+        // Still offline, or signed out by now -- stop here, leave the rest
+        // pending for the next sync event or the next start of the app.
         break;
       }
-      // A real HTTP-level failure (e.g. a CSRF token that went stale
-      // while this page was closed) -- not safe to retry blindly.
-      await OfflineCache.outbox.markFailed(entry.id, err.message);
+      // A real HTTP-level failure -- not safe to retry blindly. Marked
+      // unanswered, so that a Retry carries the same mutation id.
+      await OfflineCache.outbox.markFailed(entry.id, err.message, true);
       settled += 1;
       continue;
     }
 
     if (res && res.success) {
-      await OfflineCache.outbox.markDone(entry.id);
+      await OfflineCache.outbox.markSaved(entry.id, res.message);
     } else {
       await OfflineCache.outbox.markFailed(entry.id, res && res.message);
     }

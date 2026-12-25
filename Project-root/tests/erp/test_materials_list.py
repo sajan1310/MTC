@@ -279,6 +279,26 @@ def test_rows_in_other_units_are_added_in_the_base_unit(erp_app, erp_client, nam
     ) == [(1.5, kilo), (30, "Pcs")]
 
 
+def test_a_pool_item_is_in_pieces_whatever_its_base_unit(erp_app, erp_client, names):
+    n = names
+    dozen = f"Dozen-{uuid.uuid4().hex[:6]}"
+    unit = {"unitName": dozen, "family": "Count", "factorToBase": 12}
+    _ok(_rpc(erp_client, "saveUnit", [unit], mutation=True))
+    _item(erp_client, n["frame"], base_unit=dozen)
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(n["frame"], 36, source="POOL", unit="Pcs"),
+            _component(n["frame"], 2, source="POOL", unit=dozen),
+            _component(n["frame"], 1, source="POOL"),
+        ],
+    )
+    assert _lines(_list(erp_client, n["contractor"])["pool"]) == {
+        (n["frame"], "", "", ""): (61, "Pcs")
+    }
+
+
 def test_a_different_specification_is_a_different_line(erp_app, erp_client, names):
     n = names
     _item(erp_client, n["spoke"], "26 inch")

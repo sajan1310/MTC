@@ -15,9 +15,11 @@ from __future__ import annotations
 import time
 import uuid
 
+import psycopg2.errors
 from flask import current_app, jsonify, request
 from flask_login import current_user, login_required
 
+import database
 from app.middleware.request_id import get_request_id
 
 from . import erp_rpc_bp
@@ -33,6 +35,7 @@ from .services.financials import (
 from .services.roles_service import (
     TAB_BY_SERVICE_MODULE,
     get_effective_tab_level,
+    may_save_shared,
     page_needs_read,
 )
 
@@ -42,6 +45,34 @@ from .services.roles_service import (
 # Anything else reaching this handler is a bug, not a validation message,
 # and must not be shown to the user verbatim -- see the except block below.
 _DOMAIN_ERROR_TYPES = (ValueError, RuntimeError)
+
+# What the database says to one of two saves made at the same instant: the
+# other one stored the same number or name first, or each was waiting for what
+# the other had locked.
+_LOST_A_RACE = (psycopg2.errors.UniqueViolation, psycopg2.errors.DeadlockDetected)
+_RACE_ATTEMPTS = 3
+
+
+def _run(spec: RpcSpec, args: list):
+    """Call the method, again if another save got in first.
+
+    Every check of the form "is this number taken?" had just been passed, so
+    all that was known was a constraint's name, and the person read "Something
+    went wrong on our end". Run again, the same checks see the other save and
+    give their own answer, or the save simply goes through. Only while nothing
+    of it has been stored, and with the form as it was sent: a method may
+    change the one it is given.
+    """
+    for attempt in range(1, _RACE_ATTEMPTS + 1):
+        stored = database.commit_count()
+        try:
+            return spec.func(*args)
+        except _LOST_A_RACE:
+            if attempt == _RACE_ATTEMPTS or database.commit_count() != stored:
+                raise
+            current_app.logger.info("%s lost a race; running it again", spec.name)
+            args = (request.get_json(cache=False) or {}).get("args") or []
+    raise AssertionError("unreachable")
 
 
 def _deny(spec: RpcSpec, reason: str, message: str):
@@ -121,11 +152,25 @@ def call(method: str):
     # unconditionally, so the check below can never fire for them; this
     # early role-name comparison just skips the extra DB lookup for the
     # common case). A module absent from TAB_BY_SERVICE_MODULE (Units,
-    # Company Settings, this user's own Profile, ...) is cross-cutting and
-    # always allowed, same as today.
+    # Company Settings, this user's own Profile, ...) belongs to no one page:
+    # its reads are open to every role, and its saves are asked about one by
+    # one (roles_service.SHARED_SAVES). A method that names its own roles=
+    # has been checked above.
     if current_user.role not in ("user", "admin", "super_admin"):
         tab = TAB_BY_SERVICE_MODULE.get(spec.module)
-        if tab is not None:
+        if tab is None:
+            if (
+                spec.mutation
+                and spec.roles is None
+                and not may_save_shared(current_user.role, method)
+            ):
+                return _deny(
+                    spec,
+                    f"Custom role '{current_user.role}' is not 'editor' on a tab "
+                    f"that may call {method}",
+                    f"Not authorized to call {method}.",
+                )
+        else:
             level = get_effective_tab_level(current_user.role, tab)
             if level is None:
                 # No grant on this tab. The one way through is a read that a
@@ -199,7 +244,10 @@ def call(method: str):
             ), 409
 
         if cached is not None:
-            return jsonify(_for_viewer(method, cached, prices)), 200
+            replay = jsonify(_for_viewer(method, cached, prices))
+            # So that the screen can say nothing was done twice (api.js).
+            replay.headers["X-Mutation-Replayed"] = "1"
+            return replay, 200
 
     payload = request.get_json(silent=True) or {}
     args = payload.get("args") or []
@@ -218,11 +266,14 @@ def call(method: str):
     started_at = time.perf_counter()
     try:
         try:
-            result = spec.func(*args)
+            result = _run(spec, args)
         except _DOMAIN_ERROR_TYPES as exc:
             # Expected, user-correctable (bad input, business-rule violation) --
             # safe to show verbatim, same behaviour as before this change.
             result = build_response(False, None, str(exc))
+            # What the screen needs to act on the refusal, when the error says
+            # (edit_guard.RecordChanged). build_response blanks a refusal's data.
+            result["data"] = getattr(exc, "data", None)
         except Exception:  # noqa: BLE001 -- see _DOMAIN_ERROR_TYPES above
             # Anything else is a bug, not a validation message: str(exc) here
             # could be a raw psycopg2/AttributeError/KeyError message exposing

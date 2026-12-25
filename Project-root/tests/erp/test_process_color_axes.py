@@ -15,6 +15,8 @@ import psycopg2.extras
 import database
 from app.erp.services import process_service
 
+from .lot_prefix import lot_prefix
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -30,7 +32,7 @@ def _unique_name(prefix: str) -> str:
 def _save_process(client, **overrides):
     payload = {
         "processName": _unique_name("Process"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique_name("Output"),
         "sequence": 1,
         "isFinalStage": False,
@@ -871,7 +873,7 @@ def test_save_process_requires_explicit_primary_axis_when_two_or_more_axes_exist
         [
             {
                 "processName": _unique_name("Process"),
-                "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                "lotPrefix": lot_prefix(),
                 "outputItemName": _unique_name("Output"),
                 "sequence": 1,
                 "isFinalStage": False,
@@ -947,7 +949,7 @@ def test_preview_axes_answer_for_a_new_process_as_save_process_will(erp_client):
         [
             {
                 "processName": _unique_name("Process"),
-                "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                "lotPrefix": lot_prefix(),
                 "outputItemName": _unique_name("Output"),
                 "sequence": 1,
                 "primaryColorAxis": "",
@@ -1315,7 +1317,7 @@ def test_duplicate_component_message_labels_common_case_insensitively(erp_client
         [
             {
                 "processName": _unique_name("Process"),
-                "lotPrefix": uuid.uuid4().hex[:6].upper(),
+                "lotPrefix": lot_prefix(),
                 "outputItemName": _unique_name("Output"),
                 "sequence": 1,
                 "isFinalStage": False,

@@ -218,19 +218,16 @@ def test_trigger_backup_is_admin_only(erp_client):
     assert resp.get_json()["success"] is False
 
 
-def test_run_scheduled_item_cleanup_is_admin_only(erp_client, erp_admin_client):
-    denied = erp_client.post(
-        "/api/erp/rpc/runScheduledItemCleanup",
-        json={"args": []},
-        headers={"X-Mutation-Id": str(uuid.uuid4())},
-    )
+@pytest.mark.parametrize("method", ["getDuplicateItems", "runScheduledItemCleanup"])
+def test_merge_duplicates_is_admin_only(erp_client, erp_admin_client, method):
+    call = {
+        "json": {"args": [[]] if method == "runScheduledItemCleanup" else []},
+        "headers": {"X-Mutation-Id": str(uuid.uuid4())},
+    }
+    denied = erp_client.post(f"/api/erp/rpc/{method}", **call)
     assert denied.status_code == 403
 
-    allowed = erp_admin_client.post(
-        "/api/erp/rpc/runScheduledItemCleanup",
-        json={"args": []},
-        headers={"X-Mutation-Id": str(uuid.uuid4())},
-    )
+    allowed = erp_admin_client.post(f"/api/erp/rpc/{method}", **call)
     assert allowed.status_code == 200
     assert allowed.get_json()["success"] is True
 

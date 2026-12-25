@@ -25,6 +25,9 @@ from app.erp.services import (
     warehouse_service,
 )
 
+from .lot_prefix import lot_prefix
+from .on_file import item_on_file, take_off_file
+
 
 def _rpc(client, method, args=None, mutation=False):
     headers = {"X-Mutation-Id": str(uuid.uuid4())} if mutation else {}
@@ -46,7 +49,7 @@ def _unique(prefix: str) -> str:
 def _process(client, **overrides):
     payload = {
         "processName": _unique("AuditProcess"),
-        "lotPrefix": uuid.uuid4().hex[:6].upper(),
+        "lotPrefix": lot_prefix(),
         "outputItemName": _unique("AuditOutput"),
         "sequence": 1,
         "isFinalStage": False,
@@ -1279,8 +1282,9 @@ def test_returns_are_checked_against_their_bill(erp_admin_client):
 
 def test_wastage_must_land_where_it_was_written_off(erp_admin_client):
     client = erp_admin_client
-    proc, proc_id = _process(client)
-    output = proc["outputItemName"]
+    # Written off as an item of that name, which has since been taken away.
+    output = item_on_file(client, "AuditOutput")
+    proc, proc_id = _process(client, outputItemName=output)
     _ok(
         _rpc(
             client,
@@ -1296,6 +1300,7 @@ def test_wastage_must_land_where_it_was_written_off(erp_admin_client):
             mutation=True,
         )
     )
+    take_off_file(output)
     [f] = [x for x in _findings("wastage_wrong_source") if output in x["detail"]]
     assert f["area"] == "wastage"
 
@@ -1481,8 +1486,6 @@ def test_a_stored_id_must_point_at_what_the_entry_names(erp_admin_client):
             "UPDATE erp.items SET deleted_at = NOW() WHERE item_name = %s", (other,)
         )
     assert _mentioning("entry_points_at_other_record", bill) == []
-    [f] = _mentioning("entry_points_at_merged_record", bill)
-    assert f["kind"] == "info"
 
 
 def test_every_ledger_must_show_every_entry_exactly_once(erp_admin_client, monkeypatch):
@@ -2313,6 +2316,8 @@ def test_a_write_off_on_a_reordered_composite_colour_still_reached_the_pool(
                     {
                         "wastage_id": "WST-X",
                         "wastage_date": date(2026, 1, 1),
+                        "ref": "WST-X",
+                        "day": date(2026, 1, 1),
                         "vendor": "",
                         "item_name": "Frame",
                         "size": "",

@@ -117,7 +117,8 @@ REQUIRED_TABLES = (
 )
 
 # Retention. Deliberately generous at the daily end -- these files are small
-# relative to the cost of not having one.
+# relative to the cost of not having one. RETAIN_DAILY counts twice: that many
+# days with one snapshot each, and the newest that many files.
 RETAIN_DAILY = int(os.getenv("BACKUP_RETAIN_DAILY", "7"))
 RETAIN_WEEKLY = int(os.getenv("BACKUP_RETAIN_WEEKLY", "4"))
 RETAIN_MONTHLY = int(os.getenv("BACKUP_RETAIN_MONTHLY", "12"))
@@ -555,6 +556,13 @@ def prune_snapshots(backup_dir: str) -> list[str]:
     bound -- on a machine whose disk filling up is itself a way to lose the
     database.
 
+    The last RETAIN_DAILY days keep their newest snapshot. Counting files
+    alone, "Back up now" pressed seven times in one day, or a run of power
+    cuts (inverter-watch.sh takes one each), deleted the nightly snapshots of
+    the days before. The newest RETAIN_DAILY files stay as well: the one
+    taken by hand before a risky change is not the day's newest once the
+    nightly one has run.
+
     Also reaps abandoned ``.partial`` files, which the retention rules below
     cannot see (they match on the final name) and which no error path can
     clean up when the process was killed outright.
@@ -564,8 +572,14 @@ def prune_snapshots(backup_dir: str) -> list[str]:
     snapshots = _snapshot_files(backup_dir)
     keep: set[Path] = set()
 
-    for when, path in snapshots[:RETAIN_DAILY]:
+    for _when, path in snapshots[:RETAIN_DAILY]:
         keep.add(path)
+
+    seen_days: set[dt.date] = set()
+    for when, path in snapshots:
+        if when.date() not in seen_days and len(seen_days) < RETAIN_DAILY:
+            seen_days.add(when.date())
+            keep.add(path)
 
     seen_weeks: set[tuple[int, int]] = set()
     for when, path in snapshots:

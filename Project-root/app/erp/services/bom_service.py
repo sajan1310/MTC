@@ -56,6 +56,7 @@ import uuid
 import psycopg2.extras
 
 import database
+from . import edit_guard
 from . import items_service
 from . import process_service
 from .current_user import get_current_user_id
@@ -429,7 +430,14 @@ def _load_bom_list(cur, only_product_id=None) -> list:
         cost_query += " ORDER BY bc.id"
 
         cur.execute(cost_query, cost_params)
-        for row in cur.fetchall():
+        cost_rows = cur.fetchall()
+        # The form doesn't send the product's place in the list (reorderBOM).
+        versions = edit_guard.versions(
+            [*rows, *cost_rows], "product_id", without=("sequence",)
+        )
+        for product_id, product in product_map.items():
+            product["version"] = versions[product_id]
+        for row in cost_rows:
             product = product_map.get(row["product_id"])
             description = row["description"]
             if product is None or not description:
@@ -592,13 +600,22 @@ def save_bom(conn, cur, form_data, token=None):
 
     if is_edit:
         cur.execute(
-            "SELECT id, sequence FROM erp.bom_products WHERE lower(product_id) = lower(%s) AND deleted_at IS NULL",
+            "SELECT id, sequence, product_name FROM erp.bom_products "
+            "WHERE lower(product_id) = lower(%s) AND deleted_at IS NULL FOR UPDATE",
             (product_id_input,),
         )
         existing = cur.fetchone()
         if existing is None:
             raise ValueError(f'Product BOM with ID "{product_id_input}" not found.')
         header_id = existing["id"]
+        edit_guard.refuse_if_changed(
+            cur,
+            "erp.bom_products",
+            header_id,
+            form_data,
+            lambda: _load_bom_list(cur, only_product_id=product_id_input),
+            f'The BOM for "{existing["product_name"]}"',
+        )
         sequence = existing["sequence"]
         product_id = product_id_input
 
