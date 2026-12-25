@@ -111,7 +111,7 @@ App.Contractor = {
       const balanceDue = ledger ? ledger.balanceDue : 0;
       const balanceClass = balanceDue > 0 ? 'text-danger' : (balanceDue < 0 ? 'text-success' : 'text-dark');
       const checkedAttr = App.Selection.isSelected(App.State.selectedContractors, c.contractorName) ? 'checked' : '';
-      html += `<tr>
+      html += `<tr data-contractor-name="${escapeHtml(c.contractorName)}">
     <td class="text-center">
       <input type="checkbox" class="form-check-input contractor-select-chk" data-key="${escapeHtml(c.contractorName)}" ${checkedAttr} onchange="App.Contractor.onRowSelectChange()">
     </td>
@@ -120,8 +120,8 @@ App.Contractor = {
     <td class="text-center">${ledger ? escapeHtml(String(ledger.lotCount)) : '0'}</td>
     <td class="text-end fw-bold ${balanceClass}">${formatCurrency(balanceDue)}</td>
     <td class="text-center">
-      <button class="btn btn-sm btn-outline-primary btn-action mb-1" onclick="App.Contractor.openProfileModal('${escapeHtml(c.contractorName)}')">Profile / Rate Card</button>
-      <button class="btn btn-sm btn-danger btn-action" onclick="App.Contractor.delete('${escapeHtml(c.contractorName)}')">Delete</button>
+      <button class="btn btn-sm btn-outline-primary btn-action mb-1" onclick="App.Contractor.openProfileModal(this.closest('tr').dataset.contractorName)">Profile / Rate Card</button>
+      <button class="btn btn-sm btn-danger btn-action" onclick="App.Contractor.delete(this.closest('tr').dataset.contractorName)">Delete</button>
     </td>
   </tr>`;
     });
@@ -795,7 +795,8 @@ App.Contractor = {
           ? `<input type="checkbox" class="form-check-input payment-select-chk" data-key="${e.rowIdx}" ${App.Selection.isSelected(App.State.selectedContractorPayments, String(e.rowIdx)) ? 'checked' : ''} onchange="App.Contractor.onPaymentRowSelectChange()">`
           : '';
         const deleteBtn = e.type === 'Payment'
-          ? `<button class="btn btn-sm btn-outline-danger" onclick="App.Contractor.deletePayment(${e.rowIdx}, '${escapeHtml(contractorName)}', ${e.rawAmount}, '${escapeHtml(e.date)}')">✕</button>`
+          ? `<button class="btn btn-sm btn-outline-danger" data-contractor-name="${escapeHtml(contractorName)}" data-date="${escapeHtml(e.date)}"
+               onclick="App.Contractor.deletePayment(${e.rowIdx}, this.dataset.contractorName, ${e.rawAmount}, this.dataset.date)">✕</button>`
           : '';
         return `<tr>
       <td class="text-center">${checkboxCell}</td>

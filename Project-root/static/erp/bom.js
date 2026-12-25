@@ -321,16 +321,16 @@ App.BOM = {
       componentsCell = `
       <div class="bom-preview-collapsed">
         ${visibleHtml}
-        <br><a href="#" class="text-primary small fw-bold mt-1 d-inline-block" onclick="event.preventDefault();App.BOM.toggleComponents('${key}',true)">&#9660; Show ${remaining} more</a>
+        <br><a href="#" class="text-primary small fw-bold mt-1 d-inline-block" onclick="event.preventDefault();App.BOM.toggleComponents(this.closest('tr').dataset.bomKey,true)">&#9660; Show ${remaining} more</a>
       </div>
       <div class="bom-preview-expanded" style="display:none">
         ${allHtml}
-        <br><a href="#" class="text-muted small fw-bold mt-1 d-inline-block" onclick="event.preventDefault();App.BOM.toggleComponents('${key}',false)">&#9650; Show less</a>
+        <br><a href="#" class="text-muted small fw-bold mt-1 d-inline-block" onclick="event.preventDefault();App.BOM.toggleComponents(this.closest('tr').dataset.bomKey,false)">&#9650; Show less</a>
       </div>`;
     }
 
     const rowAttrs = dragEnabled
-      ? `draggable="true" ondragstart="App.BOM.onDragStart(event,'${escapeHtml(bom.productId)}')" ondragover="App.BOM.onDragOver(event)" ondrop="App.BOM.onDrop(event,'${escapeHtml(bom.productId)}')" ondragend="App.BOM.onDragEnd(event)"`
+      ? `draggable="true" ondragstart="App.BOM.onDragStart(event,this.dataset.bomKey)" ondragover="App.BOM.onDragOver(event)" ondrop="App.BOM.onDrop(event,this.dataset.bomKey)" ondragend="App.BOM.onDragEnd(event)"`
       : '';
     const handleCell = dragEnabled
       ? '<td class="text-center text-muted" style="cursor:grab;"><i class="bi bi-grip-vertical"></i></td>'
@@ -350,7 +350,7 @@ App.BOM = {
     <td class="text-center">
       <button class="btn btn-sm btn-outline-primary btn-action w-100 mb-1" onclick="App.BOM.openEditModal('${idx}')">Edit BOM</button>
       <button class="btn btn-sm btn-outline-dark btn-action w-100 mb-1" onclick="App.BOM.openDuplicateModal('${idx}')">Duplicate BOM</button>
-      <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.BOM.delete('${escapeHtml(bom.productId)}')">Delete</button>
+      <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.BOM.delete(this.closest('tr').dataset.bomKey)">Delete</button>
     </td>
   </tr>`;
   },

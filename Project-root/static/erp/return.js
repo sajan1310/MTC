@@ -721,7 +721,7 @@ App.Wastage = {
         : '<span class="text-muted">—</span>';
 
       return `
-      <tr>
+      <tr data-wastage-key="${escapeHtml(key)}">
         <td class="text-center">
           <input type="checkbox" class="form-check-input wastage-select-chk" data-key="${escapeHtml(key)}" ${checkedAttr} onchange="App.Wastage.onRowSelectChange()">
         </td>
@@ -732,9 +732,9 @@ App.Wastage = {
         <td class="text-center fw-bold">${escapeHtml(String(w.totalQty ?? 0))}</td>
         <td>
           <button class="btn btn-sm btn-outline-primary w-100 mb-1"
-                  onclick="App.Wastage.openEditModal('${escapeHtml(key)}')">Edit</button>
+                  onclick="App.Wastage.openEditModal(this.closest('tr').dataset.wastageKey)">Edit</button>
           <button class="btn btn-sm btn-danger w-100"
-                  onclick="App.Wastage.deleteSingle('${escapeHtml(key)}')">Delete</button>
+                  onclick="App.Wastage.deleteSingle(this.closest('tr').dataset.wastageKey)">Delete</button>
         </td>
       </tr>`;
     }).join('');

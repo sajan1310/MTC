@@ -157,7 +157,7 @@ App.Issue = {
         : '<span class="text-muted">—</span>';
 
       return `
-      <tr>
+      <tr data-issue-key="${escapeHtml(key)}">
         <td class="text-center">
           <input type="checkbox" class="form-check-input issue-select-chk" data-key="${escapeHtml(key)}" ${checkedAttr} onchange="App.Issue.onRowSelectChange()">
         </td>
@@ -169,15 +169,15 @@ App.Issue = {
         <td class="text-center fw-bold">${escapeHtml(String(iss.totalQty ?? 0))}</td>
         <td class="text-center">
           <button class="btn btn-sm btn-outline-primary w-100 mb-1"
-                  onclick="App.Issue.openEditModal('${escapeHtml(key)}')">Edit</button>
+                  onclick="App.Issue.openEditModal(this.closest('tr').dataset.issueKey)">Edit</button>
           <button class="btn btn-sm btn-outline-dark w-100 mb-1"
-                  onclick="App.Issue.print('${escapeHtml(key)}')">Print</button>
+                  onclick="App.Issue.print(this.closest('tr').dataset.issueKey)">Print</button>
           <button class="btn btn-sm btn-outline-success w-100 mb-1"
-                  onclick="App.Issue.downloadPDF('${escapeHtml(key)}', this)">Download PDF</button>
+                  onclick="App.Issue.downloadPDF(this.closest('tr').dataset.issueKey, this)">Download PDF</button>
           <button class="btn btn-sm btn-outline-secondary w-100 mb-1"
-                  onclick="App.Issue.share('${escapeHtml(key)}', this)">Share</button>
+                  onclick="App.Issue.share(this.closest('tr').dataset.issueKey, this)">Share</button>
           <button class="btn btn-sm btn-danger w-100"
-                  onclick="App.Issue.deleteSingle('${escapeHtml(key)}')">Delete</button>
+                  onclick="App.Issue.deleteSingle(this.closest('tr').dataset.issueKey)">Delete</button>
         </td>
       </tr>`;
     }).join('');

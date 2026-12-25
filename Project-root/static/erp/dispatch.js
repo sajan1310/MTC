@@ -138,7 +138,7 @@ App.Dispatch = {
       const breakdown = r.colorBreakdown || [];
       const hasColorInfo = breakdown.length > 1 || (breakdown.length === 1 && breakdown[0].color);
       const colorsCell = hasColorInfo
-        ? `<button type="button" class="btn btn-sm btn-outline-dark" onclick="App.Dispatch.openColorBreakdown('${escapeHtml(r.key || r.productId)}')">
+        ? `<button type="button" class="btn btn-sm btn-outline-dark" data-ready-key="${escapeHtml(r.key || r.productId)}" onclick="App.Dispatch.openColorBreakdown(this.dataset.readyKey)">
              <i class="bi bi-palette me-1"></i>${breakdown.length}
            </button>`
         : '<span class="text-muted">&#8211;</span>';
@@ -150,7 +150,7 @@ App.Dispatch = {
         <td class="text-center ${readyClass}">${App.Production.formatQty(r.readyQty)}${this.wastedNote(r.wastedQty)}</td>
         <td class="text-center">${colorsCell}</td>
         <td class="text-center">
-          <button class="btn btn-sm btn-success btn-action" ${r.readyQty > 0 ? '' : 'disabled'} onclick="App.Dispatch.openCreateDispatchModal('${escapeHtml(r.productId)}')">Dispatch</button>
+          <button class="btn btn-sm btn-success btn-action" ${r.readyQty > 0 ? '' : 'disabled'} data-product-id="${escapeHtml(r.productId)}" onclick="App.Dispatch.openCreateDispatchModal(this.dataset.productId)">Dispatch</button>
         </td>
       </tr>`;
     });
@@ -400,9 +400,9 @@ App.Dispatch = {
         <td><small>${b.invoiceNumber ? `Inv: ${escapeHtml(b.invoiceNumber)}` : '<span class="text-muted">No Invoice #</span>'}${b.grNumber ? `<br>GR: ${escapeHtml(b.grNumber)}` : ''}</small></td>
         <td class="text-end">${b.totalLogisticsCost ? `${formatCurrency(b.totalLogisticsCost)}<br><small class="text-muted">${escapeHtml(App.Utils.formatNameCase(b.logisticsContractor))}</small>` : '<span class="text-muted">&mdash;</span>'}</td>
         <td class="text-center">
-          <button class="btn btn-sm btn-outline-dark btn-action w-100 mb-1" onclick="App.Dispatch.print('${escapeHtml(key)}')">Print Challan</button>
-          <button class="btn btn-sm btn-outline-primary btn-action w-100 mb-1" onclick="App.Dispatch.openEditDispatchModal('${escapeHtml(key)}')">Edit</button>
-          <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.Dispatch.delete('${escapeHtml(key)}', ${items.length}, ${b.totalQty})">Delete</button>
+          <button class="btn btn-sm btn-outline-dark btn-action w-100 mb-1" onclick="App.Dispatch.print(this.closest('tr').dataset.rowKey)">Print Challan</button>
+          <button class="btn btn-sm btn-outline-primary btn-action w-100 mb-1" onclick="App.Dispatch.openEditDispatchModal(this.closest('tr').dataset.rowKey)">Edit</button>
+          <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.Dispatch.delete(this.closest('tr').dataset.rowKey, ${items.length}, ${b.totalQty})">Delete</button>
         </td>
       </tr>`;
   },

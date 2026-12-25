@@ -3413,7 +3413,7 @@ App.Production = {
   _buildColorGroupHeader(groupKey, label) {
     return `
       <div class="d-flex align-items-center gap-2 mt-2 mb-1" style="flex: 1 0 100%;">
-        <input type="checkbox" class="form-check-input" data-group-master="${escapeHtml(groupKey)}" onchange="App.Production.toggleColorGroup(this, '${escapeHtml(groupKey)}')" title="Select all colors in this group">
+        <input type="checkbox" class="form-check-input" data-group-master="${escapeHtml(groupKey)}" onchange="App.Production.toggleColorGroup(this, this.dataset.groupMaster)" title="Select all colors in this group">
         <span class="text-muted small fw-bold">${escapeHtml(label)}</span>
       </div>`;
   },
@@ -3451,7 +3451,7 @@ App.Production = {
     if (axis.kitsOnly) return this._buildColorGroupHeader(axis.key, this.KITS_GROUP_LABEL);
     return `
       <div class="d-flex align-items-center gap-2 mt-2 mb-1" style="flex: 1 0 100%;">
-        <input type="checkbox" class="form-check-input" data-group-master="${escapeHtml(axis.key)}" onchange="App.Production.toggleColorGroup(this, '${escapeHtml(axis.key)}')" title="Select all colors in this group">
+        <input type="checkbox" class="form-check-input" data-group-master="${escapeHtml(axis.key)}" onchange="App.Production.toggleColorGroup(this, this.dataset.groupMaster)" title="Select all colors in this group">
         <span class="text-muted small fw-bold axis-group-label" data-axis-label="${escapeHtml(axis.label)}">${escapeHtml(this._axisGroupHeadingText(axis.label, isPrimary))}</span>
         <label class="form-check form-check-inline mb-0 ms-2 small text-muted" title="This group's checked quantities become the lot's total output quantity">
           <input type="radio" class="form-check-input" name="productionPrimaryAxisPick" value="${escapeHtml(axis.key)}" data-axis-label="${escapeHtml(axis.label)}"

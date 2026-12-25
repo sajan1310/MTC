@@ -441,12 +441,12 @@ App.Users = {
       return;
     }
     tbody.innerHTML = roles.map(r => `
-      <tr>
+      <tr data-role-key="${escapeHtml(r.roleKey)}">
         <td>${escapeHtml(r.roleName)}</td>
         <td class="text-center">${r.userCount}</td>
         <td class="text-center">
-          <button type="button" class="btn btn-sm btn-outline-primary btn-action" onclick="App.Users.editRole('${escapeHtml(r.roleKey)}')">Edit</button>
-          <button type="button" class="btn btn-sm btn-outline-danger btn-action" onclick="App.Users.deleteRole('${escapeHtml(r.roleKey)}')">Delete</button>
+          <button type="button" class="btn btn-sm btn-outline-primary btn-action" onclick="App.Users.editRole(this.closest('tr').dataset.roleKey)">Edit</button>
+          <button type="button" class="btn btn-sm btn-outline-danger btn-action" onclick="App.Users.deleteRole(this.closest('tr').dataset.roleKey)">Delete</button>
         </td>
       </tr>`).join('');
   },

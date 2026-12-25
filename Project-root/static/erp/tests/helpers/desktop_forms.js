@@ -35,7 +35,7 @@ function run(file) {
 // Each module wires its form up on DOMContentLoaded, long gone here: those
 // handlers are caught and run -- core.js's own, which starts the whole app,
 // is not.
-function loadDesktop() {
+function loadDesktop(moreScripts) {
   const ready = [];
   let modules = false;
   const spy = jest.spyOn(document, 'addEventListener').mockImplementation((type, fn, opts) => {
@@ -45,7 +45,7 @@ function loadDesktop() {
   try {
     ['api.js', 'print-templates.js', 'core.js'].forEach(run);
     modules = true;
-    SCRIPTS.forEach(run);
+    [...SCRIPTS, ...moreScripts].forEach(run);
   } finally {
     spy.mockRestore();
   }
@@ -107,14 +107,15 @@ const FORMS = [
     a => [a.Process, 'loadData']]
 ];
 
-// The page, once per test file.
-function mountDesktop() {
-  document.body.innerHTML = PAGES.map(f => fs.readFileSync(path.join(PARTIALS, `${f}.html`), 'utf8')).join('')
+// The page, once per test file; with pages and scripts that have no form of
+// the kind above, if a test needs them.
+function mountDesktop({ pages = [], scripts = [] } = {}) {
+  document.body.innerHTML = [...PAGES, ...pages].map(f => fs.readFileSync(path.join(PARTIALS, `${f}.html`), 'utf8')).join('')
     + '<div id="systemToast"><div id="toastMessage"></div></div>';
   window.HTMLElement.prototype.scrollIntoView = () => {};
   run('vendor/jquery-3.6.0.min.js');
   run('vendor/select2-4.1.0.min.js');
-  loadDesktop();
+  loadDesktop(scripts);
 }
 
 // Before each test: empty lists but for one of each thing a form picks from,

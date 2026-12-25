@@ -430,7 +430,7 @@ App.Client = {
         <td class="text-center">
           <button class="btn btn-sm btn-outline-dark btn-action w-100 mb-1" onclick="App.Client.printOrder('${idx}')">Print</button>
           <button class="btn btn-sm btn-outline-primary btn-action w-100 mb-1" onclick="App.Client.openEditOrderModal('${idx}')">Edit</button>
-          <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.Client.deleteOrder('${escapeHtml(o.orderNumber)}')">Delete</button>
+          <button class="btn btn-sm btn-danger btn-action w-100" onclick="App.Client.deleteOrder(this.closest('tr').dataset.orderKey)">Delete</button>
         </td>
       </tr>`;
   },

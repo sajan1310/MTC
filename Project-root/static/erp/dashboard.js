@@ -587,7 +587,7 @@ App.Dashboard = {
       const chip = (area, text, cls) => {
         const on = this._auditArea === area;
         return `<button type="button" class="btn btn-sm py-0 px-2 ${on ? 'btn-dark' : `btn-outline-${cls}`}" ` +
-          `aria-pressed="${on}" onclick="App.Dashboard.filterAuditArea('${escapeHtml(area)}')">${text}</button>`;
+          `aria-pressed="${on}" data-area="${escapeHtml(area)}" onclick="App.Dashboard.filterAuditArea(this.dataset.area)">${text}</button>`;
       };
       coverageEl.innerHTML = coverage.length
         ? '<span class="text-muted me-1">Checked:</span>' + chip('', 'All modules', 'secondary') +
@@ -666,7 +666,7 @@ App.Dashboard = {
           <div class="table-responsive mt-1"><table class="table table-sm small align-middle mb-1">
             <thead><tr><th>Ledger</th><th>Checked</th><th>Each entry must land on</th><th class="text-end">Landing findings</th><th class="text-end">Wrong figures</th></tr></thead>
             <tbody>${ledgers.map(l => `
-              <tr role="button" onclick="App.Dashboard.filterAuditArea('${escapeHtml(l.area)}')">
+              <tr role="button" data-area="${escapeHtml(l.area)}" onclick="App.Dashboard.filterAuditArea(this.dataset.area)">
                 <td class="fw-semibold">${escapeHtml(l.label)}</td>
                 <td>${escapeHtml(l.checked)}</td>
                 <td class="text-body-secondary">${escapeHtml(l.lands)}</td>

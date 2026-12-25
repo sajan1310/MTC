@@ -142,14 +142,14 @@ App.Item = {
     tbody.innerHTML = orphans.length === 0
       ? '<tr><td colspan="5" class="text-center text-success fw-bold p-4">No orphaned items. Stock and Item Master are in sync.</td></tr>'
       : orphans.map((item, idx) => `
-        <tr>
+        <tr data-name="${escapeHtml(item.name || '')}" data-size="${escapeHtml(item.size || '')}">
           <td class="text-center"><input type="checkbox" class="form-check-input sync-review-chk" data-key="${escapeHtml(this.orphanKey(item))}" onchange="App.Item.onSyncReviewSelectChange()"></td>
           <td>${escapeHtml(item.name || '')}</td>
           <td>${escapeHtml(item.size || '')}</td>
           <td><input type="number" class="form-control form-control-sm" id="syncReviewQty${idx}" value="0" min="0" step="any"></td>
           <td class="text-center">
-            <button class="btn btn-success btn-sm fw-bold me-1" onclick="App.Item.keepOrphan('${escapeHtml(item.name || '')}', '${escapeHtml(item.size || '')}', ${idx})"><i class="bi bi-check-lg"></i> Keep</button>
-            <button class="btn btn-danger btn-sm fw-bold" onclick="App.Item.discardOrphan('${escapeHtml(item.name || '')}', '${escapeHtml(item.size || '')}')"><i class="bi bi-trash"></i> Discard</button>
+            <button class="btn btn-success btn-sm fw-bold me-1" onclick="App.Item.keepOrphan(this.closest('tr').dataset.name, this.closest('tr').dataset.size, ${idx})"><i class="bi bi-check-lg"></i> Keep</button>
+            <button class="btn btn-danger btn-sm fw-bold" onclick="App.Item.discardOrphan(this.closest('tr').dataset.name, this.closest('tr').dataset.size)"><i class="bi bi-trash"></i> Discard</button>
           </td>
         </tr>
       `).join('');

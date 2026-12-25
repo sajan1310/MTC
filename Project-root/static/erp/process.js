@@ -497,7 +497,7 @@ App.Process = {
             const leadCells = '<td></td>'.repeat(level + 1);
             const colspan = 10 - level;
             const indentClass = level === 0 ? 'fw-bold py-2' : `fw-semibold py-1 ps-${Math.min(level + 3, 5)} small`;
-            html += `<tr class="table-light process-group-header" style="cursor:pointer;" onclick="App.Process.toggleGroup('${escapeHtml(groupKey)}')">
+            html += `<tr class="table-light process-group-header" style="cursor:pointer;" data-group-key="${escapeHtml(groupKey)}" onclick="App.Process.toggleGroup(this.dataset.groupKey)">
       ${leadCells}<td colspan="${colspan}" class="text-secondary ${indentClass}"><i class="bi ${chevron} me-2"></i>${escapeHtml(value)}</td>
     </tr>`;
           }
@@ -521,7 +521,7 @@ App.Process = {
     const idx = App.State.globalProcesses.indexOf(p);
     const checked = App.Selection.isSelected(App.State.selectedProcesses, p.processId) ? 'checked' : '';
     const rowAttrs = dragEnabled
-      ? `draggable="true" ondragstart="App.Process.onDragStart(event,'${escapeHtml(p.processId)}')" ondragover="App.Process.onDragOver(event)" ondrop="App.Process.onDrop(event,'${escapeHtml(p.processId)}')" ondragend="App.Process.onDragEnd(event)"`
+      ? `draggable="true" ondragstart="App.Process.onDragStart(event,this.dataset.processKey)" ondragover="App.Process.onDragOver(event)" ondrop="App.Process.onDrop(event,this.dataset.processKey)" ondragend="App.Process.onDragEnd(event)"`
       : '';
     const handleCell = dragEnabled
       ? '<td class="text-center text-muted" style="cursor:grab;"><i class="bi bi-grip-vertical"></i></td>'
@@ -540,7 +540,7 @@ App.Process = {
     <td class="text-center">
       <button class="btn btn-sm btn-outline-primary btn-action mb-1" onclick="App.Process.openEditModal('${idx}')">Edit</button>
       <button class="btn btn-sm btn-outline-dark btn-action mb-1" onclick="App.Process.openDuplicateModal('${idx}')">Duplicate</button>
-      <button class="btn btn-sm btn-danger btn-action" onclick="App.Process.delete('${escapeHtml(p.processId)}')">Delete</button>
+      <button class="btn btn-sm btn-danger btn-action" onclick="App.Process.delete(this.closest('tr').dataset.processKey)">Delete</button>
     </td>
   </tr>`;
   },
@@ -1096,7 +1096,7 @@ App.Process = {
     }
     if (empty) empty.style.display = 'none';
     container.innerHTML = list.map(p => `
-      <button type="button" class="list-group-item list-group-item-action" onclick="App.Process.chooseImportCandidate('${escapeHtml(p.processId)}')">
+      <button type="button" class="list-group-item list-group-item-action" data-process-id="${escapeHtml(p.processId)}" onclick="App.Process.chooseImportCandidate(this.dataset.processId)">
         <div class="d-flex justify-content-between align-items-center gap-2">
           <span class="fw-bold">${escapeHtml(p.processName)}</span>
           <span class="badge bg-secondary">${escapeHtml(p.processType || 'General')}</span>

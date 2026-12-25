@@ -99,7 +99,7 @@ App.Print = {
   // in both static print templates (via injectLogo) and JS-built HTML strings.
   brandHeaderHtml(BRAND) {
     if (App.companyLogo) {
-      return `<img src="${App.companyLogo}" style="max-height:60px;max-width:220px;object-fit:contain;display:block;margin:0 auto;-webkit-print-color-adjust:exact;print-color-adjust:exact;">`;
+      return `<img src="${escapeHtml(App.companyLogo)}" style="max-height:60px;max-width:220px;object-fit:contain;display:block;margin:0 auto;-webkit-print-color-adjust:exact;print-color-adjust:exact;">`;
     }
     return `<div style="font-size:32px;font-weight:800;color:${BRAND};letter-spacing:2px;text-transform:uppercase;font-family:'Segoe UI',Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">Maharaja Bikes</div>`;
   },
@@ -109,7 +109,7 @@ App.Print = {
   injectLogo() {
     document.querySelectorAll('.print-brand-text').forEach(el => {
       if (App.companyLogo) {
-        el.innerHTML = `<img src="${App.companyLogo}" style="max-height:60px;max-width:220px;object-fit:contain;-webkit-print-color-adjust:exact;print-color-adjust:exact;">`;
+        el.innerHTML = `<img src="${escapeHtml(App.companyLogo)}" style="max-height:60px;max-width:220px;object-fit:contain;-webkit-print-color-adjust:exact;print-color-adjust:exact;">`;
       } else {
         el.textContent = 'Maharaja Bikes';
       }

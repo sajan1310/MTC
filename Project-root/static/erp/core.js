@@ -998,14 +998,14 @@ const App = {
         ? '<i class="bi bi-box-arrow-up-right notif-item-go" title="Go to record"></i>'
         : (item.isError ? '<i class="bi bi-info-circle notif-item-go" title="View details"></i>' : '');
       return `
-            <div class="notif-item notif-item-clickable${errorClass}${unreadClass}" onclick="App.Notify.openItem('${escapeHtml(item.id)}')" role="button" tabindex="0">
+            <div class="notif-item notif-item-clickable${errorClass}${unreadClass}" data-notif-id="${escapeHtml(item.id)}" onclick="App.Notify.openItem(this.dataset.notifId)" role="button" tabindex="0">
               <div class="notif-item-dot"></div>
               <div class="notif-item-body">
                 <div class="notif-item-msg">${escapeHtml(item.message)}</div>
                 <div class="notif-item-time">${timeStr}</div>
               </div>
               ${goHint}
-              <button type="button" class="notif-item-remove" title="Dismiss notification" onclick="App.Notify.remove('${escapeHtml(item.id)}', event)">&times;</button>
+              <button type="button" class="notif-item-remove" title="Dismiss notification" onclick="App.Notify.remove(this.closest('.notif-item').dataset.notifId, event)">&times;</button>
             </div>
           `;
     },
