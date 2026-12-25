@@ -340,7 +340,13 @@
 // the unit and the remarks it has. The Users list shows no button for what only
 // a Super Admin may do, and changing the password says what happens to the
 // person's other devices. mobile.js carries it.
-const CACHE_NAME = 'erp-mobile-shell-v129';
+// v130: a shared phone sends waiting entries only in the name of who made them.
+// Offline returns, lots and dispatches count from when they were made. What
+// the server warns about is shown until it is read, a half-filled line is
+// named, a dispatch lists the client's orders, goods can be returned from the
+// Warehouse Pool, and a pool count that agrees can be recorded. mobile.js,
+// offline-cache.js and print-templates.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v130';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

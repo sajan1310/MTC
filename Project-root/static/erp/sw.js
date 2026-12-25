@@ -664,7 +664,13 @@
 // vendor bill save the rate the app fills in. Buttons work for a name with an
 // apostrophe or quotes in it. core.js, stock.js, bill.js and most of the tab
 // scripts are precached.
-const CACHE_NAME = 'erp-shell-v140';
+// v141: goods can be returned to a vendor from the Warehouse Pool, and a
+// return, wastage or issue names a real item. The Vendor Ledger adds up in one
+// unit and is read fresh. The stock import needs a Size column and lists the
+// rows it can't read; Import Process converts units. A pool count that agrees
+// can be recorded, and a new goods line on a bill starts at 18 % GST.
+// return.js, print-templates.js and most of the tab scripts are precached.
+const CACHE_NAME = 'erp-shell-v141';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',
