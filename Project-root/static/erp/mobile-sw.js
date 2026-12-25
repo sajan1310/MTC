@@ -346,7 +346,9 @@
 // named, a dispatch lists the client's orders, goods can be returned from the
 // Warehouse Pool, and a pool count that agrees can be recorded. mobile.js,
 // offline-cache.js and print-templates.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v130';
+// v131: the Vendor Ledger lists wastage logged against the vendor. mobile.js
+// and print-templates.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v131';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

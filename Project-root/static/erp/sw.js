@@ -670,7 +670,10 @@
 // rows it can't read; Import Process converts units. A pool count that agrees
 // can be recorded, and a new goods line on a bill starts at 18 % GST.
 // return.js, print-templates.js and most of the tab scripts are precached.
-const CACHE_NAME = 'erp-shell-v141';
+// v142: the Vendor Ledger lists wastage logged against the vendor. A saved
+// recipe opens with the rates and narrations it was saved with, today's rate
+// beside them. vendors.js, bom.js and print-templates.js are precached.
+const CACHE_NAME = 'erp-shell-v142';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',
