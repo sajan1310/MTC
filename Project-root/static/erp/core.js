@@ -699,7 +699,7 @@ const App = {
       production: {
         tab: 'productionTab',
         async goto(value) {
-          await App.Production.loadData();
+          await App.Production.loadData({ quiet: true });
           const idx = App.State.globalProduction.findIndex(p => String(p.rowIdx) === String(value));
           if (idx > -1) App.Production.openEditModal(idx);
         }
@@ -3289,7 +3289,7 @@ const App = {
       } else if (id === 'contractorsTab' && typeof App.Contractor !== 'undefined') {
         loadPromise = App.Contractor.loadData();
       } else if (id === 'productionTab' && typeof App.Production !== 'undefined') {
-        loadPromise = App.Production.loadData();
+        loadPromise = App.Production.loadData({ quiet: true });
       } else if (id === 'clientsTab' && typeof App.Client !== 'undefined') {
         loadPromise = App.Client.enterTab();
       } else if (id === 'dispatchTab' && typeof App.Dispatch !== 'undefined') {

@@ -115,7 +115,7 @@ function mount() {
   const api = jest.fn(async (method, ...args) => {
     const def = DATA[args[0]] || {};
     const data = {
-      getProductionData: LOTS,
+      getProductionList: LOTS,
       getProcessData: PROCESSES,
       getModels: [{ name: 'Kalpi' }],
       getProcessTypes: [{ name: 'Painting' }, { name: 'Assembly' }, { name: 'Cutting' }],
@@ -676,7 +676,7 @@ describe('reusing the sheet', () => {
     MApp.Api.call = fail;
     // As the real callCached does offline: the lot list comes back from
     // the copy IndexedDB kept, and everything live fails.
-    MApp.Api.callCached = jest.fn(async method => (method === 'getProductionData'
+    MApp.Api.callCached = jest.fn(async method => (method === 'getProductionList'
       ? { success: true, data: LOTS, _offlineCachedAt: '2026-09-26T09:00:00Z' }
       : fail()));
   }

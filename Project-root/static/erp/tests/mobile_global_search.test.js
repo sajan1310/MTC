@@ -62,7 +62,7 @@ describe('MApp.GlobalSearch', () => {
 
     MApp.Api.callCached = jest.fn(async method => ({
       success: true,
-      data: { getStockData: STOCK, getProductionData: LOTS, getDispatchData: DISPATCHES }[method] || [],
+      data: { getStockData: STOCK, getProductionList: LOTS, getDispatchData: DISPATCHES }[method] || [],
     }));
   });
 

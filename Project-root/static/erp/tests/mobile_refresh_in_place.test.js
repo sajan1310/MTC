@@ -153,18 +153,32 @@ describe('the Production list after a change', () => {
     expect(toasts()).toContain("Couldn't refresh the list. It may be out of date.");
   });
 
-  test('a screen opened afresh still starts over, and a failed first load shows its Retry', async () => {
+  test('a screen opened afresh still starts over, on the list from last time', async () => {
     await workingThrough();
     box().value = ''; // a fresh tab clones a fresh, empty box
 
     const fresh = MApp.Production.load();
-    expect(listEl().querySelector('.mb-skel')).not.toBeNull();
-    lotsQueue[1].resolve({ success: false, message: 'Server busy' });
-    await fresh;
-
-    expect(listEl().querySelector('.mb-state-error')).not.toBeNull();
+    // From the top, every lot, no search and no filter -- at once, and not
+    // behind skeletons while the new list comes (2026-12-26).
+    expect(listEl().querySelector('.mb-skel')).toBeNull();
+    expect(cards()).toHaveLength(MApp.Paging.DEFAULT_SIZE);
+    expect(MApp.Production.filtered).toHaveLength(130);
     expect(MApp.Production.searchTerm).toBe('');
     expect(MApp.Production._pendingOnly).toBe(false);
+
+    lotsQueue[1].resolve({ success: false, message: 'Server busy' });
+    await fresh;
+    expect(cards()).toHaveLength(MApp.Paging.DEFAULT_SIZE);
+    expect(toasts()).toContain("Couldn't refresh the list. It may be out of date.");
+  });
+
+  test('a failed first load shows its Retry', async () => {
+    global.OfflineCache.get = async () => null;
+    const first = MApp.Production.load();
+    expect(listEl().querySelector('.mb-skel')).not.toBeNull();
+    lotsQueue[0].resolve({ success: false, message: 'Server busy' });
+    await first;
+    expect(listEl().querySelector('.mb-state-error')).not.toBeNull();
   });
 });
 

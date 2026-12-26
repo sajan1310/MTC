@@ -68,7 +68,7 @@ MApp.Api.callCached = async function (method) {
 
 // ── Writing the offline copy, out of the way of taps ────────────────
 // Storing a response blocks the main thread while IndexedDB copies it. For
-// getProductionData (7.5 MB by November 2026) that was 250-410 ms on a
+// the Production list (7.5 MB by November 2026) that was 250-410 ms on a
 // budget phone (lab, 4x CPU), and it ran the moment the list arrived --
 // right after the tap that opened Production -- so a search typed then
 // waited for it: the phone's worst INP, 400-660 ms. Three things now:
@@ -535,7 +535,7 @@ MApp.Util = {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   },
 
-  // dateRaw is an ISO timestamp string (see getProductionData/getDispatchData)
+  // dateRaw is an ISO timestamp string (see getProductionList/getDispatchData)
   formatDateDisplay(dateRaw) {
     if (!dateRaw) return '—';
     const d = new Date(dateRaw);
@@ -1717,6 +1717,9 @@ MApp.SearchBox = {
       notes.push(`${names} isn't a field — searched the text instead`);
     }
 
+    // A newer list is on its way under this one (MApp.Production.load).
+    const updating = meta && meta.updating ? 'Updating…' : '';
+
     let text = '';
     if (total != null && shown < total) {
       // No "refine your search" any more -- MApp.Paging puts a Show-more
@@ -1727,8 +1730,8 @@ MApp.SearchBox = {
       text = shown === 1 ? '1 match' : `${shown} matches`;
     }
 
-    if (!text && !notes.length) { el.hidden = true; el.textContent = ''; return; }
-    el.textContent = notes.length ? [text, ...notes].filter(Boolean).join(' · ') : text;
+    if (!text && !notes.length && !updating) { el.hidden = true; el.textContent = ''; return; }
+    el.textContent = [text, ...notes, updating].filter(Boolean).join(' · ');
     el.classList.toggle('mb-search-count-note', notes.length > 0);
     el.hidden = false;
   }
@@ -6841,6 +6844,8 @@ MApp.Production = {
   items: [],
   bomProducts: null,
   _pendingOnly: false,
+  // True while the list on screen is the one from last time (_showHeld).
+  _updating: false,
   // The inspection chip picked (filterInspection): '' for every lot.
   _inspFilter: '',
 
@@ -6868,6 +6873,11 @@ MApp.Production = {
   // (MApp.Util.keepScroll); a status change no longer sends the storekeeper
   // back to the top of the lots. Without it the screen starts over, as it
   // should when it opens.
+  //
+  // Opened, the screen shows the list this phone already has at once, and
+  // says "Updating…" until the new one takes its place. It used to be
+  // skeletons for as long as the server took, 4.5 s on an ordinary day and
+  // over 16 one time in ten (2026-12-26).
   async load(opts) {
     const keep = !!(opts && opts.keep);
     const listEl = document.getElementById('production-list');
@@ -6894,18 +6904,35 @@ MApp.Production = {
     // Round 1's Stock fix. On failure the list still renders (falling
     // back to raw processId instead of a friendly name) and opening
     // Log Lot still degrades exactly as it already did offline.
-    const procPromise = MApp.Api.call('getProcessData').catch(() => null);
+    // Kept for next time all the same: the list shown at once needs the
+    // processes' names.
+    const procPromise = MApp.Api.call('getProcessData').then(res => {
+      if (res && res.success) MApp.OfflineWrites.store('getProcessData', res);
+      return res;
+    }).catch(() => null);
+
+    let landed = false;
+    const lotsPromise = MApp.Api.callCached('getProductionList');
+    if (!keep) this._showHeld(listEl, () => landed || stale()).catch(() => {});
 
     try {
-      const lotsRes = await MApp.Api.callCached('getProductionData');
+      const lotsRes = await lotsPromise;
       if (stale()) return;
       if (!lotsRes || !lotsRes.success) {
-        MApp.Util.loadFailed(listEl, lotsRes && lotsRes.message, () => this.load(), keep);
+        landed = true;
+        this._loadFailed(listEl, lotsRes && lotsRes.message, keep);
         return;
       }
 
       const procRes = await procPromise;
       if (stale()) return;
+      // Not under a finger: a redraw ends a selection (MApp.Select.enable).
+      while (MApp.Select.isActive(this.SELECT.key)) {
+        await new Promise(resolve => { setTimeout(resolve, 400); });
+        if (stale()) return;
+      }
+      landed = true;
+      this._updating = false;
       this.lots = lotsRes.data || [];
       // A failed read keeps the processes already loaded rather than
       // emptying them. load() runs after every lot is logged, so offline
@@ -6920,17 +6947,169 @@ MApp.Production = {
       this._pendingSyncCount = await OfflineCache.outbox.countPendingForMethod('saveProduction');
       if (stale()) return;
 
-      // Indexed after processById is built -- the Process field resolves
-      // through it, so indexing earlier would bake in raw processIds.
-      this.entries = MApp.Search.index(this.lots, this.SEARCH);
-      MApp.SearchBox.attach('production-search', term => this.onSearch(term));
-
-      const restoreScroll = MApp.Util.keepScroll(listEl);
-      MApp.SearchBox.timed('production-search', () => this.render());
-      restoreScroll();
+      this._drawList(listEl);
+      if (!this._offlineCachedAt) this._keepWholeLotsSoon();
     } catch (err) {
       if (stale()) return;
-      MApp.Util.loadFailed(listEl, err && err.message, () => this.load(), keep);
+      landed = true;
+      this._loadFailed(listEl, err && err.message, keep);
+    }
+  },
+
+  _drawList(listEl) {
+    // Indexed after processById is built -- the Process field resolves
+    // through it, so indexing earlier would bake in raw processIds.
+    this.entries = MApp.Search.index(this.lots, this.SEARCH);
+    MApp.SearchBox.attach('production-search', term => this.onSearch(term));
+
+    const restoreScroll = MApp.Util.keepScroll(listEl);
+    MApp.SearchBox.timed('production-search', () => this.render());
+    restoreScroll();
+  },
+
+  // The list as this phone last had it: the one in memory, or the copy it
+  // keeps for when there is no signal. Nothing at all the first time.
+  // `over` says that the new list has come, or another load has started.
+  async _showHeld(listEl, over) {
+    let { lots } = this;
+    if (lots.length === 0) {
+      const [list, processes] = await Promise.all([
+        OfflineCache.get('getProductionList'),
+        this.allProcesses.length === 0 ? OfflineCache.get('getProcessData') : null
+      ]);
+      if (over()) return;
+      lots = (list && list.response && list.response.data) || [];
+      // For the names only. allProcesses stays empty, so that a form opened
+      // now still asks for the processes as they are.
+      const names = (processes && processes.response && processes.response.data) || [];
+      names.forEach(p => { if (!this.processById[p.processId]) this.processById[p.processId] = p; });
+    }
+    if (lots.length === 0) return;
+    this.lots = lots;
+    this._offlineCachedAt = null;
+    this._updating = true;
+    this._drawList(listEl);
+  },
+
+  // A load that failed over a list already on screen leaves it there and
+  // says so; with nothing to show, the error and its Retry.
+  _loadFailed(listEl, message, keep) {
+    const shown = this._updating;
+    this._updating = false;
+    MApp.Util.loadFailed(listEl, message, () => this.load(), keep || shown);
+    if (shown) this.render();
+  },
+
+  // ── Whole lots ───────────────────────────────────────────────────────
+  // getProductionList leaves out what only an opened lot needs -- its
+  // materials, its saved sheet and its edit version -- and marks each lot
+  // `brief`. Whatever reads them, the edit form and the production sheets,
+  // calls fillIn first.
+  LOTS_PER_CALL: 100,
+  WHOLE_FIELDS: ['componentsConsumed', 'customComponents', 'sheetRemarks', 'version'],
+
+  // Makes the brief ones among `lots` whole, in place. Throws when it can't:
+  // a form or a sheet made from half a lot must never open.
+  async fillIn(lots) {
+    let brief = (lots || []).filter(l => l && l.brief);
+    if (brief.length === 0) return;
+
+    const kept = await this._keptLots();
+    brief = brief.filter(l => {
+      const copy = kept[l.rowIdx];
+      if (!copy || copy.stamp !== l.stamp) return true;
+      this.WHOLE_FIELDS.forEach(f => { l[f] = copy[f]; });
+      l.brief = false;
+      return false;
+    });
+
+    for (let i = 0; i < brief.length; i += this.LOTS_PER_CALL) {
+      const some = brief.slice(i, i + this.LOTS_PER_CALL);
+      let res;
+      try {
+        res = await MApp.Api.call('getProductionLots', some.map(l => l.rowIdx));
+      } catch (err) {
+        if (!err || !err.isNetworkError) throw err;
+        throw new Error('No connection, and this phone keeps the materials of open and recent lots only. Try again when you are back online.', { cause: err });
+      }
+      if (!res || !res.success) throw new Error((res && res.message) || 'The server did not send the lot.');
+      const whole = new Map((res.data || []).map(r => [String(r.rowIdx), r]));
+      const gone = some.filter(l => !whole.has(String(l.rowIdx)));
+      if (gone.length) {
+        this.load({ keep: true });
+        throw new Error(`Lot ${gone.map(l => l.lotNumber).join(', ')} is not there any more.`);
+      }
+      // All of it: materials as they are now under a quantity as it was
+      // would be saved as if nobody had changed the lot in between.
+      some.forEach(l => Object.assign(l, whole.get(String(l.rowIdx))));
+    }
+  },
+
+  // The whole lots kept on this phone, so that the ones being worked on open
+  // at once, and open with no signal, as every lot did while the list
+  // carried all of them: each open lot, and those of the last 30 days.
+  // { rowIdx: { stamp, ...WHOLE_FIELDS } }
+  KEEP_DAYS: 30,
+  KEEP_MAX: 500,
+  _kept: null,
+  _keeping: false,
+
+  async _keptLots() {
+    if (!this._kept) {
+      const row = await OfflineCache.get('getProductionLots');
+      this._kept = (row && row.response && row.response.lots) || {};
+    }
+    return this._kept;
+  },
+
+  _keepWholeLotsSoon() {
+    const run = () => { this._keepWholeLots(); };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 10000 });
+    else setTimeout(run, 1000);
+  },
+
+  // Asks only for those that changed since they were kept, which after the
+  // first time is one or two.
+  async _keepWholeLots() {
+    if (this._keeping) return;
+    this._keeping = true;
+    try {
+      const since = new Date(Date.now() - this.KEEP_DAYS * 86400000).toISOString().slice(0, 10);
+      const wanted = this.lots
+        .filter(l => l.brief && (this._isOpenStatus(l.status) || String(l.dateRaw || '').slice(0, 10) >= since))
+        .slice(0, this.KEEP_MAX);
+      if (wanted.length === 0) return;
+
+      const kept = await this._keptLots();
+      const next = {};
+      const ask = [];
+      wanted.forEach(l => {
+        const copy = kept[l.rowIdx];
+        if (copy && copy.stamp === l.stamp) next[l.rowIdx] = copy;
+        else ask.push(l);
+      });
+      if (ask.length === 0 && Object.keys(kept).length === wanted.length) return;
+
+      for (let i = 0; i < ask.length; i += this.LOTS_PER_CALL) {
+        const some = ask.slice(i, i + this.LOTS_PER_CALL);
+        const res = await MApp.Api.call('getProductionLots', some.map(l => l.rowIdx));
+        if (!res || !res.success) break;
+        const stamps = new Map(some.map(l => [String(l.rowIdx), l.stamp]));
+        (res.data || []).forEach(r => {
+          // Changed since the list was read: the next list will ask for it.
+          if (r.stamp !== stamps.get(String(r.rowIdx))) return;
+          next[r.rowIdx] = { stamp: r.stamp };
+          this.WHOLE_FIELDS.forEach(f => { next[r.rowIdx][f] = r[f]; });
+        });
+      }
+      this._kept = next;
+      await OfflineCache.put('getProductionLots', { lots: next });
+      // The list kept until 2026-12-26: every lot in full, 13 MB of it.
+      await OfflineCache.remove('getProductionData');
+    } catch {
+      // Best effort: a lot not kept is asked for when it is opened.
+    } finally {
+      this._keeping = false;
     }
   },
 
@@ -7006,7 +7185,7 @@ MApp.Production = {
 
     const page = MApp.Paging.take('production', lots, () => this.render());
     const shown = page.rows;
-    MApp.SearchBox.setCount('production-search', page.shown, page.total, page.meta);
+    MApp.SearchBox.setCount('production-search', page.shown, page.total, { ...page.meta, updating: this._updating });
 
     if (lots.length === 0) {
       listEl.innerHTML = banner;
@@ -7214,7 +7393,7 @@ MApp.Production = {
   // Where each lot's inspection stands, as a tag under its status (asked
   // 2026-12-12; desktop's App.Production.INSPECTION_TAGS says the same).
   // The stage is inspection_service.stage()'s word, sent by
-  // getProductionData as inspectionStage. "All checked" -- every item
+  // getProductionList as inspectionStage. "All checked" -- every item
   // ticked, not yet cleared -- reads as partially complete: the inspection
   // is not done until the lot is cleared. A Cancelled lot never inspected
   // has no stage and no tag, and so does a list from an offline copy saved
@@ -7644,13 +7823,6 @@ MApp.Production = {
     const stale = MApp.Util.openGuard(this);
     this.editingLot = lot;
     this._resetFormState();
-    this.selection.processId = lot.processId;
-    this.selection.productId = lot.productId || '';
-    this.selection.productName = lot.productName || '';
-    this.selectedStatus = lot.status || 'Pending';
-    this.selectedAssignedTo = lot.assignedTo || '';
-    this.selectedExtraChargeType = lot.extraChargeType || '';
-    this.selectedExtraChargeAmount = MApp.Util.toNumber(lot.extraChargeAmount);
 
     const titleEl = document.querySelector('#sheet-log-lot h2');
     if (titleEl) titleEl.textContent = 'Edit Lot';
@@ -7662,8 +7834,17 @@ MApp.Production = {
     if (saveBtn) saveBtn.disabled = true;
 
     try {
-      await this._ensureRefData();
+      await Promise.all([this._ensureRefData(), this.fillIn([lot])]);
       if (stale()) return;
+      // Read only now: fillIn may have brought the lot as somebody has just
+      // changed it, and the form has to show what it will save over.
+      this.selection.processId = lot.processId;
+      this.selection.productId = lot.productId || '';
+      this.selection.productName = lot.productName || '';
+      this.selectedStatus = lot.status || 'Pending';
+      this.selectedAssignedTo = lot.assignedTo || '';
+      this.selectedExtraChargeType = lot.extraChargeType || '';
+      this.selectedExtraChargeAmount = MApp.Util.toNumber(lot.extraChargeAmount);
       const process = this.processById[lot.processId] || this.allProcesses.find(p => p.processId === lot.processId) || null;
       this.selection.process = process;
       // selection.size/model/type are the cascade FILTER and nothing else
@@ -16690,7 +16871,7 @@ MApp.GlobalSearch = {
       term: r => r.name
     },
     {
-      id: 'production', label: 'Production', method: 'getProductionData', tab: 'production', needs: 'productionTab',
+      id: 'production', label: 'Production', method: 'getProductionList', tab: 'production', needs: 'productionTab',
       searchInput: 'production-search',
       spec: { fields: [
         { key: 'lotNumber', weight: 10, label: 'Lot' },
@@ -20352,8 +20533,27 @@ MApp.ProductionSheet = {
     return String(c.color || '').trim();
   },
 
-  open(lot) {
+  async open(lot) {
     if (!lot) return;
+    const stale = MApp.Util.openGuard(this);
+    if (lot.brief) {
+      // On screen at once, with nothing to save yet: save() needs a lot.
+      this.lot = null;
+      this.rows = [];
+      this._head(lot);
+      const body = document.getElementById('production-sheet-body');
+      if (body) MApp.Util.renderSkeleton(body, 4);
+      MApp.Sheet.open('sheet-production-sheet');
+      try {
+        await MApp.Production.fillIn([lot]);
+      } catch (err) {
+        if (stale()) return;
+        MApp.Toast.error(err.message || 'Could not load this sheet.');
+        this.close();
+        return;
+      }
+      if (stale() || !MApp.Sheet.isOpen('sheet-production-sheet')) return;
+    }
     this.lot = lot;
     this.rows = this._rowsFor(lot);
     this.remarks = lot.sheetRemarks || '';
@@ -20361,17 +20561,21 @@ MApp.ProductionSheet = {
     // Print options re-tick them all for each lot.
     this._excluded = new Set();
 
+    this._head(lot);
+    const remarksEl = document.getElementById('production-sheet-remarks');
+    if (remarksEl) remarksEl.value = this.remarks;
+
+    this.render();
+    if (!MApp.Sheet.isOpen('sheet-production-sheet')) MApp.Sheet.open('sheet-production-sheet');
+  },
+
+  _head(lot) {
     const titleEl = document.getElementById('production-sheet-title');
     if (titleEl) titleEl.textContent = `Sheet — ${lot.lotNumber}`;
     const subEl = document.getElementById('production-sheet-sub');
     if (subEl) {
       subEl.textContent = `${lot.productName || lot.outputItemName || lot.processId || ''} · ${MApp.Util.formatQty(lot.qty)} unit(s)`;
     }
-    const remarksEl = document.getElementById('production-sheet-remarks');
-    if (remarksEl) remarksEl.value = this.remarks;
-
-    this.render();
-    MApp.Sheet.open('sheet-production-sheet');
   },
 
   // ── Printing: desktop's Production Sheet ─────────────────────────────
@@ -20522,6 +20726,7 @@ MApp.ProductionSheet = {
   },
 
   async printSheet() {
+    if (!this.lot) return; // still loading (open)
     const lot = this.lot || {};
     this._readQtys();
     MApp.Toast.show('Preparing the sheet…');
@@ -20600,6 +20805,12 @@ MApp.ProductionSheet = {
     }
 
     MApp.Toast.show(`Preparing ${list.length} sheet${list.length === 1 ? '' : 's'}…`);
+    try {
+      await MApp.Production.fillIn(list);
+    } catch (err) {
+      MApp.Toast.error(err.message || 'Could not load these lots.');
+      return;
+    }
     const lookups = await this._lookups();
     const landscape = () => MApp.Prefs.get(this.PREF_LANDSCAPE, false);
 
@@ -20765,6 +20976,7 @@ MApp.ProductionSheet = {
   },
 
   async addRow() {
+    if (!this.lot) return; // still loading (open)
     this._readQtys();
     const items = await this._items();
     if (!items.length) {
@@ -20807,6 +21019,7 @@ MApp.ProductionSheet = {
   // Back to what the lot actually consumed. The customization is only
   // discarded once this is saved, so this is a local reset, not a write.
   reset() {
+    if (!this.lot) return; // still loading (open)
     if (!window.confirm('Discard this sheet’s changes and go back to what the lot consumed? Nothing is saved until you tap Save.')) return;
     this.rows = (this.lot.componentsConsumed || []).map(c => ({
       itemName: c.itemName || '',
