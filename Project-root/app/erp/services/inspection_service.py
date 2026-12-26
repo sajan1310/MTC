@@ -417,26 +417,34 @@ def _photo_key(item) -> tuple:
 
 
 def _recorded_components(components_consumed) -> tuple[dict, dict]:
-    """The lot's recorded components by item|size|colour and by item|size,
-    first one wins: a saved sheet's rows carry no source or bucket, so each
-    row borrows them from the component it came from."""
+    """The lot's recorded components: every one by item|size|colour, in
+    order, and the first by item|size. A saved sheet's rows carry no source
+    or bucket, so each row borrows them from the component it came from."""
     exact: dict = {}
     loose: dict = {}
     for comp in components_consumed if isinstance(components_consumed, list) else []:
         if not isinstance(comp, dict) or not _text(comp.get("itemName")):
             continue
         name, size = _photo_key(comp)
-        exact.setdefault((name, size, _color_key(comp).lower()), comp)
+        exact.setdefault((name, size, _color_key(comp).lower()), []).append(comp)
         loose.setdefault((name, size), comp)
     return exact, loose
 
 
 def _component_for(recorded, item):
+    """The component a sheet row came from. The second row with the same
+    item, size and colour (key "#2", sheet_rows) is the second such
+    component: one lot can draw one pool item from several buckets
+    (LOT-FTD024-0005: 10 Red, 5 Orange and 5 Blue mudguards, all COMMON),
+    and taking the first for every row put all 20 on Red."""
     exact, loose = recorded
     name, size = _photo_key(item)
-    return exact.get((name, size, _text(item.get("color")).lower())) or loose.get(
-        (name, size)
-    )
+    same = exact.get((name, size, _text(item.get("color")).lower()))
+    if same:
+        _base, _hash, nth = _text(item.get("key")).rpartition("#")
+        at = int(nth) - 1 if _hash and nth.isdigit() else 0
+        return same[at] if 0 <= at < len(same) else same[0]
+    return loose.get((name, size))
 
 
 def _row_source(comp, in_items, in_pool) -> str:

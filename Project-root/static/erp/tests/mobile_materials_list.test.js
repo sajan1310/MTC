@@ -152,6 +152,25 @@ test('coloured items are listed as the page groups them: the item and its total,
   ]);
 });
 
+test('an item every colour shares sits with its colours under Common, and two units total each', async () => {
+  const at = (color, qty, extra = {}) => ({
+    itemName: 'RIM---BLACK', row: 'RIM---BLACK', size: '20 inch', color, bucket: '', tag: '',
+    narration: '', qty, unit: 'Pcs', lots: ['LOT-PNT-0041'], ...extra
+  });
+  stub({ reply: { success: true, data: { ...LIST, pool: [],
+    stock: [at('', 80), at('Black', 6), at('Red', 2, { unit: 'Set' })] } } });
+  await MApp.MaterialsList.open();
+  dateBox().value = '2031-03-14';
+  await MApp.MaterialsList.pickContractor();
+  await flush();
+
+  expect(body().textContent).toContain('Stock Items (1)');
+  const rows = [...body().querySelectorAll('.mb-matlist-row')]
+    .map(r => r.textContent.replace(/\s+/g, ' ').trim())
+    .filter(text => !text.startsWith('LOT-'));
+  expect(rows).toEqual(['RIM---BLACK20 inch 86 Pcs + 2 Set', 'Common 80 Pcs', 'Black 6 Pcs', 'Red 2 Set']);
+});
+
 test('the page it prints is not shrunk by the wide-table density tiers: it fits itself', () => {
   const colours = Array.from({ length: 9 }, (_, i) => `Colour ${i + 1}`);
   const stock = colours.map(color => ({

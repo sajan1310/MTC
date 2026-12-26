@@ -161,13 +161,14 @@ test('Show List asks the server for that day and contractor, and lays out the lo
   const lots = preview().querySelector('table');
   expect(cells(lots).map(r => r[0])).toEqual(['LOT-PNT-0041', 'LOT-PNT-0042']);
 
-  // Columns nobody fills are left out: no Stock line has a size.
+  // Columns nobody fills are left out: no Stock line has a size. The last
+  // column is the box the checker ticks.
   const stock = tableAfter('Stock Items');
-  expect(headers(stock)).toEqual(['#', 'Item', 'Specification', 'Qty', 'Unit']);
-  expect(cells(stock)[0]).toEqual(['1', 'Primer', 'Grey', '12.5', 'Ltr']);
+  expect(headers(stock)).toEqual(['#', 'Item', 'Specification', 'Qty', 'Unit', '✓']);
+  expect(cells(stock)[0]).toEqual(['1', 'Primer', 'Grey', '12.5', 'Ltr', '']);
   const pool = tableAfter('Warehouse Pool Items');
-  expect(headers(pool)).toEqual(['#', 'Item', 'Size', 'Colour', 'Qty']);
-  expect(cells(pool)).toEqual([['1', 'Raw Frame', '20 inch', '', '60'], ['2', 'Mudguard', '', 'Red', '40']]);
+  expect(headers(pool)).toEqual(['#', 'Item', 'Size', 'Colour', 'Qty', '✓']);
+  expect(cells(pool)).toEqual([['1', 'Raw Frame', '20 inch', '', '60', ''], ['2', 'Mudguard', '', 'Red', '40', '']]);
   expect(text).not.toContain('Other Items');
 
   // Names are text, never markup.
@@ -186,7 +187,7 @@ test('rows nobody knows are listed under Other Items, and an empty kind says Non
   expect(tableAfter('Warehouse Pool Items')).toBeNull();
   expect(preview().textContent).toMatch(/Warehouse Pool Items\s*\(0\)\s*none/);
   // No line has a unit, so there is no Unit column.
-  expect(cells(tableAfter('Other Items'))).toEqual([['1', 'Sticker', '2']]);
+  expect(cells(tableAfter('Other Items'))).toEqual([['1', 'Sticker', '2', '']]);
   expect(preview().textContent).toContain('neither in Items Master nor in the Warehouse Pool');
 });
 

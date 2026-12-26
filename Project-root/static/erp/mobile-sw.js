@@ -359,7 +359,10 @@
 // v134: the colours of Pending and In Progress lots are offered to the next
 // stage's lot, with how many are pending beside what is available. mobile.js
 // and mobile_styles.css carry it.
-const CACHE_NAME = 'erp-mobile-shell-v134';
+// v135: the Materials List puts each item in one place, from its own pool
+// bucket, with a box to tick at every quantity and a Checked by line.
+// mobile.js and print-templates.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v135';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

@@ -684,7 +684,11 @@
 // v145: the colours of Pending and In Progress lots are offered to the next
 // stage's lot, with how many are pending beside what is available.
 // production.js and styles.css are precached.
-const CACHE_NAME = 'erp-shell-v145';
+// v146: the Materials List puts each item in one place, from its own pool
+// bucket, with a box to tick at every quantity and a Checked by line; the
+// Production Sheet's save keeps each colour's own item. print-templates.js
+// and production.js are precached.
+const CACHE_NAME = 'erp-shell-v146';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',
