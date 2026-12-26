@@ -673,7 +673,15 @@
 // v142: the Vendor Ledger lists wastage logged against the vendor. A saved
 // recipe opens with the rates and narrations it was saved with, today's rate
 // beside them. vendors.js, bom.js and print-templates.js are precached.
-const CACHE_NAME = 'erp-shell-v142';
+// v143: saving a process whose Output Item Name was changed asks first, and
+// says which lots, stock and recipes would be renamed with it. process.js is
+// precached.
+// v144: a frame that two mudguard colours name (Purple-Wine) ticks the one
+// earlier lots kept and says so beside it; a mudguard changed, left out or
+// added by hand leaves the other frames' own alone; and the form asks before
+// saving a lot whose mudguards or rims are missing or do not add up to it.
+// production.js is precached.
+const CACHE_NAME = 'erp-shell-v144';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

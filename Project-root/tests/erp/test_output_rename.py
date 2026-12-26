@@ -470,3 +470,60 @@ def test_two_groups_paired_with_each_other_stay_paired(erp_client):
         _axis_key(frame),
         _axis_key(renamed),
     }
+
+
+def _question(client, process_id, new_name):
+    return _read(client, "getOutputRenameQuestion", process_id, new_name)["question"]
+
+
+def test_a_rename_says_what_goes_with_it(erp_client):
+    """On 23 December 2026 the Orbit painting process was typed over to make a
+    Holiday one, and Orbit's stock, lots and recipes silently became Holiday's.
+    """
+    cycle, process_id, made_from = _fitting(erp_client)
+    frame, frame_id = made_from["frame"]
+    new = _unique_name("Holiday Frame")
+
+    asked = _question(erp_client, frame_id, new)
+    fitting = next(
+        p["processName"]
+        for p in _read(erp_client, "getProcessData")
+        if p["processId"] == process_id
+    )
+    assert f'"{frame}" will be renamed to "{new}"' in asked
+    assert "its Warehouse Pool stock (" in asked
+    assert f"the recipe of {fitting}" in asked
+    assert "add a new process" in asked
+    # Asking changes nothing.
+    assert _rows(erp_client, frame)
+    assert not _rows(erp_client, new)
+
+
+def test_a_rename_counts_the_lots_already_made(erp_client):
+    name, process_id = _output(erp_client, "Plain Frame", [])
+    assert _question(erp_client, process_id, "Another") == ""
+
+    for lots in ("1 lot", "2 lots"):
+        _do(
+            erp_client,
+            "saveProduction",
+            {
+                "processId": process_id,
+                "productionDate": "2026-08-09",
+                "qty": 5,
+                "status": "Pending",
+                "assignedTo": "Test Contractor",
+                "componentsConsumed": [
+                    {"itemName": _unique_name("Paint"), "size": "", "qty": 5}
+                ],
+            },
+        )
+        assert f"- {lots}\n" in _question(erp_client, process_id, "Another")
+
+
+@pytest.mark.parametrize("change", [str.upper, str.lower, lambda n: f"  {n} "])
+def test_the_same_name_in_other_capitals_is_not_asked_about(erp_client, change):
+    name, process_id = _output(erp_client, "Same Frame", ["Red"])
+    assert _question(erp_client, process_id, change(name)) == ""
+    assert _question(erp_client, process_id, "") == ""
+    assert _question(erp_client, "", "Another") == ""

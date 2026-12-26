@@ -5370,6 +5370,7 @@ MApp.LotModel = {
     this.rows = [];
     this.options = [];
     this.primaryKey = '';
+    this.savedSections = null;
     const colors = this.ctx.colors || [];
 
     if (this.ctx.manualColors) {
@@ -5498,7 +5499,7 @@ MApp.LotModel = {
   },
 
   _newRow(color, group, isCustom, isPrimary) {
-    return { id: `r${++this.rowSeq}`, color, group: group || '', isCustom: !!isCustom, isPrimary, checked: false, qty: '', autoSynced: false, seq: 0 };
+    return { id: `r${++this.rowSeq}`, color, group: group || '', isCustom: !!isCustom, isPrimary, checked: false, qty: '', autoSynced: false, byHand: false, seq: 0 };
   },
 
   _addRows(colors, group, isCustom, isPrimary) {
@@ -5549,10 +5550,136 @@ MApp.LotModel = {
 
   // production.js#_nonPrimaryFillQty
   nonPrimaryFillQty(row) {
+    if (this._pairsOneToOne(row)) {
+      const frames = this._framesFor(row, this._sectionPairs(row.group));
+      return frames ? this._qtySum(frames) : this.primaryAxisTotal();
+    }
     const checkedOnAxis = this.rows.filter(r => r.isPrimary === false && r.group === row.group && r.checked);
     if (checkedOnAxis.length <= 1) return this.primaryAxisTotal();
     const matched = this.matchingPrimaryColorQty(row.color);
     return matched !== null ? matched : this.primaryAxisTotal();
+  },
+
+  // ── one mudguard per frame (production.js, same names) ──────────────
+  _pairsOneToOne(row) {
+    return row.isPrimary === false && !this._isNoteGroup(row.group) && !this.isKitName(row.color);
+  },
+
+  _qtySum(rows) {
+    return rows.reduce((sum, r) => sum + (this.num(r.qty) || 0), 0);
+  },
+
+  // production.js#_usualPartner
+  _usualPartner(frameColor, rows) {
+    if (rows.length <= 1) return rows[0] || null;
+    const low = v => String(v || '').trim().toLowerCase();
+    const frame = low(frameColor);
+    const base = frame.split(' / ')[0].trim();
+    const named = name => rows.find(r => low(r.color) === name);
+    const usual = (((this.ctx.axesData || {}).usualPartners || {})[low(rows[0].group)] || {})[frame];
+    const starts = rows
+      .filter(r => base.startsWith(low(r.color)) && /^[-/\s]/.test(base.slice(low(r.color).length)))
+      .sort((a, b) => b.color.length - a.color.length);
+    return (usual && named(low(usual))) || named(frame) || named(base) || starts[0] || rows[0];
+  },
+
+  // production.js#_sectionPairs -- which ticked row of a section stands for
+  // which ticked frame.
+  _sectionPairs(group) {
+    const frames = this.rows.filter(r => r.isPrimary === true && r.checked);
+    const rows = this.rows.filter(r => r.group === group && r.checked && this._pairsOneToOne(r));
+    const matches = new Map(rows.map(r => {
+      const own = frames.filter(f => this.sameText(f.color, r.color));
+      return [r, own.length ? own : frames.filter(f => this.colorNamesMatch(f.color, r.color))];
+    }));
+    const partner = new Map();
+    frames.forEach(f => {
+      const row = this._usualPartner(f.color, rows.filter(r => matches.get(r).includes(f)));
+      if (row) partner.set(f, row);
+    });
+    const framesOf = row => frames.filter(f => partner.get(f) === row);
+    rows.filter(r => r.byHand && matches.get(r).length > 0 && framesOf(r).length === 0).forEach(r => {
+      const free = matches.get(r).filter(f => !(partner.get(f) || {}).byHand);
+      if (free.length === 1) partner.set(free[0], r);
+    });
+    return { matches, partner, framesOf, frames };
+  },
+
+  // production.js#_framesFor -- the frames a ticked row's quantity is read
+  // from; null for the whole lot.
+  _framesFor(row, pairs) {
+    const named = pairs.matches.get(row) || [];
+    if (named.length > 0) {
+      const onEveryCycle = pairs.matches.size === 1 && (!/mudguard/i.test(row.group) || pairs.frames.every(f =>
+        named.includes(f) || this._partnersOffered(row.group, f.color).length === 0));
+      return onEveryCycle ? null : pairs.framesOf(row);
+    }
+    const left = pairs.frames.filter(f => !pairs.partner.has(f));
+    return left.length > 0 ? left : null;
+  },
+
+  // production.js#_dropReplacedTicks -- the last click decides.
+  _dropReplacedTicks(row) {
+    if (!this._pairsOneToOne(row)) return;
+    const { matches } = this._sectionPairs(row.group);
+    const mine = matches.get(row) || [];
+    const rivals = [...matches.keys()].filter(r => r !== row
+      && r.autoSynced && matches.get(r).some(f => mine.includes(f)));
+    rivals.forEach(r => { r.byHand = false; });
+    const pairs = this._sectionPairs(row.group);
+    rivals.filter(r => pairs.framesOf(r).length === 0).forEach(r => this._setChecked(r, false));
+  },
+
+  // production.js#_partnersOffered
+  _partnersOffered(group, frameColor) {
+    return this.rows.filter(r => r.group === group && this._pairsOneToOne(r) && this.colorNamesMatch(r.color, frameColor));
+  },
+
+  // production.js#_refreshPairNotes -- the frames a row's quantity is for,
+  // where that is not plain from its name; '' otherwise.
+  pairNote(row) {
+    if (!row.checked || !row.autoSynced || !this._pairsOneToOne(row)) return '';
+    const pairs = this._sectionPairs(row.group);
+    const isNamed = pairs.matches.get(row).length > 0;
+    const frames = this._framesFor(row, pairs) || [];
+    const names = (isNamed || frames.length < pairs.frames.length ? frames : []).map(f => f.color)
+      .filter(c => !isNamed || this._partnersOffered(row.group, c).length > 1);
+    return names.length > 0 ? `for ${names.join(', ')}` : '';
+  },
+
+  // production.js#_sectionFigures
+  _sectionFigures() {
+    const out = {};
+    this.rows.filter(r => r.checked && this._pairsOneToOne(r)).forEach(r => {
+      out[r.group] = `${out[r.group] || this.primaryAxisTotal()}|${r.color}=${this.rowQty(r)}`;
+    });
+    return out;
+  },
+
+  // production.js#sectionQuestion
+  sectionQuestion() {
+    if (this.mode === 'qty') return '';
+    const figures = this._sectionFigures();
+    const total = this.primaryAxisTotal();
+    const rows = this.rows.filter(r => this._pairsOneToOne(r));
+    const says = [];
+    new Set(rows.map(r => r.group)).forEach(key => {
+      if (this.savedSections && this.savedSections[key] === figures[key]) return;
+      const label = (this.groups.find(g => g.key === key) || {}).label || 'the second section';
+      const { frames, partner } = this._sectionPairs(key);
+      if (!figures[key]) {
+        if (frames.length > 0) says.push(`${label}: no colour is ticked.`);
+        return;
+      }
+      const sum = rows.filter(r => r.group === key && r.checked).reduce((t, r) => t + this.rowQty(r), 0);
+      if (Math.abs(sum - total) < 0.0001) return;
+      const bare = frames.filter(f => !partner.has(f));
+      const isGap = bare.length > 0 && Math.abs(sum + this._qtySum(bare) - total) < 0.0001;
+      says.push(isGap
+        ? `${label}: no colour is ticked for ${bare.map(f => f.color).join(', ')}.`
+        : `${label}: the ticked colours add up to ${this.formatQty(sum)}, but the lot is ${this.formatQty(total)}.`);
+    });
+    return says.length ? `${says.join('\n')}\n\nSave the lot like this?` : '';
   },
 
   // production.js#_matchingPrimaryColorQty -- every checked primary colour
@@ -5607,13 +5734,15 @@ MApp.LotModel = {
   // production.js#handleColorCheckToggle (+ _syncMatchingNonPrimaryRows)
   toggle(row, checked) {
     if (!row || row.checked === checked) return;
-    this._setChecked(row, checked);
+    this._setChecked(row, checked, row.isPrimary === false);
     if (row.isPrimary === true) this._syncMatchingNonPrimaryRows(row.color, checked);
+    else if (checked) this._dropReplacedTicks(row);
   },
 
-  _setChecked(row, checked) {
+  _setChecked(row, checked, byHand = false) {
     if (checked && row.isPrimary === true) this._takeOverNote(row);
     row.checked = checked;
+    row.byHand = checked && byHand;
     if (!checked) {
       row.qty = '';
       row.autoSynced = false;
@@ -5647,15 +5776,35 @@ MApp.LotModel = {
   _syncMatchingNonPrimaryRows(primaryColor, checked) {
     const target = String(primaryColor || '').trim();
     if (!target) return;
-    this.rows.filter(r => r.isPrimary === false && this.colorNamesMatch(r.color, target))
-      .forEach(r => {
-        if (r.checked === checked) return;
-        // Unticking only undoes the cascade's own ticks: a row the operator
-        // typed into is theirs, and one another still-ticked primary colour
-        // pairs with is still needed (production.js, same rule).
-        if (!checked && (!r.autoSynced || this.matchingPrimaryColorQty(r.color) !== null)) return;
-        this._setChecked(r, checked);
+    const matches = this.rows.filter(r => r.isPrimary === false && this.colorNamesMatch(r.color, target));
+
+    let wanted = matches;
+    if (checked) {
+      const sections = new Map();
+      matches.filter(r => this._pairsOneToOne(r)).forEach(r => sections.set(r.group, [...(sections.get(r.group) || []), r]));
+      wanted = matches.filter(r => !this._pairsOneToOne(r));
+      sections.forEach((rows, key) => {
+        // One ticked beforehand and still without another frame is for this one.
+        const pairs = this._sectionPairs(key);
+        const isFree = r => r.checked && pairs.framesOf(r).every(f => this.sameText(f.color, target));
+        if (!rows.some(isFree)) wanted.push(this._usualPartner(target, rows));
       });
+    }
+
+    wanted.forEach(r => {
+      if (r.checked === checked) return;
+      // Unticking only undoes the cascade's own ticks: a row the operator
+      // typed into is theirs, and one another still-ticked primary colour
+      // pairs with is still needed (production.js, same rule).
+      if (!checked) {
+        if (!r.autoSynced) return;
+        const stillNeeded = this._pairsOneToOne(r)
+          ? this._sectionPairs(r.group).framesOf(r).length > 0
+          : this.matchingPrimaryColorQty(r.color) !== null;
+        if (stillNeeded) return;
+      }
+      this._setChecked(r, checked);
+    });
   },
 
   // production.js#toggleColorGroup
@@ -5663,7 +5812,7 @@ MApp.LotModel = {
     const toggledPrimary = [];
     this.rowsIn(groupKey).forEach(r => {
       if (r.checked === checked) return;
-      this._setChecked(r, checked);
+      this._setChecked(r, checked, r.isPrimary === false);
       if (r.isPrimary === true) toggledPrimary.push(r.color);
     });
     toggledPrimary.forEach(c => this._syncMatchingNonPrimaryRows(c, checked));
@@ -6346,6 +6495,7 @@ MApp.LotModel = {
         const fill = this.nonPrimaryFillQty(r);
         if (fill > 0 && Math.abs(this.num(r.qty) - this.fq(fill)) < 0.0001) r.autoSynced = true;
       });
+      this.savedSections = this._sectionFigures();
       this.loadAllocation(breakdown);
     }
 
@@ -8199,6 +8349,7 @@ MApp.Production = {
       ? `<span class="mapp-lot-color-avail${avail.qty <= 0 ? ' is-empty' : ''}" title="${e(avail.parts.map(p => `${p.label}: ${MApp.LotModel.formatQty(p.qty)}`).join(' • '))}">${e(MApp.LotModel.formatQty(avail.qty))} avail.</span>`
       : '';
     const following = r.checked && r.isPrimary === false && r.autoSynced;
+    const pair = m.pairNote(r);
     return `
       <div class="mapp-lot-color${r.checked ? ' is-checked' : ''}">
         <button type="button" class="mapp-lot-color-toggle" aria-pressed="${r.checked}" data-row-toggle="${r.id}">
@@ -8210,7 +8361,7 @@ MApp.Production = {
         ${r.checked ? `
           <input type="number" class="mapp-lot-color-qty" inputmode="decimal" step="any" placeholder="Qty"
             aria-label="${e(r.color)} quantity" data-row-qty="${r.id}" value="${e(m.rowQtyText(r))}">` : ''}
-        ${following ? '<div class="mapp-lot-color-note">Follows the lot — type to set it yourself</div>' : ''}
+        ${following ? `<div class="mapp-lot-color-note">${pair ? `Ticked ${e(pair)}` : 'Follows the lot'} — type to set it yourself</div>` : ''}
       </div>`;
   },
 
@@ -8674,6 +8825,8 @@ MApp.Production = {
       MApp.Toast.error(invalid);
       return;
     }
+    const question = m.sectionQuestion();
+    if (question && !window.confirm(question)) return;
     const total = m.lotTotal();
     // Zero and negative lots are allowed -- a correction or reversal is
     // logged as one rather than by editing history -- but never by a slip.
@@ -15522,6 +15675,7 @@ MApp.Process = {
         otherProcessId: l.otherProcessId, myColor: l.myColor, theirColor: l.theirColor,
         myAxisKey: l.myAxisKey, theirAxisKey: l.theirAxisKey
       })));
+      if (!(await this.renameAgreed(formData))) return;
     }
 
     const saveBtn = document.getElementById('process-form-save-btn');
@@ -15535,6 +15689,22 @@ MApp.Process = {
     }
     if (MApp.Util.recordChanged(res)) this.open();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Process'; }
+  },
+
+  // A new Output Item Name renames the goods already made under the old one,
+  // so that is asked first, in the words the desktop's Process form uses.
+  async renameAgreed(formData) {
+    const was = String(this.editingProcess.outputItemName || '').trim().toLowerCase();
+    if (!was || was === formData.outputItemName.toLowerCase()) return true;
+    let res = null;
+    try {
+      res = await MApp.Api.call('getOutputRenameQuestion', formData.processId, formData.outputItemName);
+    } catch { /* said below */ }
+    if (!res || !res.success) {
+      MApp.Toast.error(`Not saved: could not check what goes by the old output item name. ${(res && res.message) || 'Please try again.'}`);
+      return false;
+    }
+    return !res.data.question || window.confirm(res.data.question);
   },
 
   async deleteProcess() {

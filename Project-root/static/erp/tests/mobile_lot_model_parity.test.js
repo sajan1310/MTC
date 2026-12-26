@@ -1374,3 +1374,196 @@ describe('the operator\'s own numbers', () => {
     expect(p.model.rowQty(p.model.rows.find(r => r.color === 'Black'))).toBe(5);
   });
 });
+
+// ── one mudguard per frame ───────────────────────────────────────────
+// Purple-Wine names a Purple mudguard and a Wine one. Ticking the frame used
+// to tick both, so the operator's usual click on Wine took Wine off and ten
+// lots were saved with Purple (2026-12-23). The tick is only a suggestion: on
+// some models a lot's mudguards are changed, left out or added to.
+const MUD = 'pool:mudguard 16', FRAMES = 'pool:painted frame 16';
+const MUD_FRAMES = ['Purple-Wine', 'Blue-White', 'Blue-Sky Blue', 'Red-White', 'Green', 'Metallic Purple', 'Copper'];
+const MUDGUARDS = ['Black', 'Blue', 'Green', 'Metallic Purple', 'Purple', 'Red', 'Sky Blue', 'White', 'Wine'];
+PROCESSES['PRC-MUD'] = {
+  process: { processId: 'PRC-MUD', processName: 'Fitting Frame 16', processType: 'Fitting', outputItemName: 'Fitted Frame 16 inch', sequence: 3, active: true, isFinalStage: false },
+  colors: [...new Set([...MUD_FRAMES, ...MUDGUARDS])],
+  axes: {
+    axes: [
+      { key: FRAMES, label: 'Painted Frame 16', colors: MUD_FRAMES, source: 'pool' },
+      { key: MUD, label: 'Mudguard 16', colors: MUDGUARDS, source: 'pool' }
+    ],
+    primaryAxisKey: FRAMES, primaryIsDefault: false,
+    usualPartners: { [MUD]: { 'purple-wine': 'Wine', 'metallic purple': 'Purple' } }
+  },
+  recipe: [
+    comp('Painted Frame 16', 'COMMON', 1, { sourceType: 'POOL', size: '16 inch' }),
+    comp('Mudguard 16', 'COMMON', 1, { sourceType: 'POOL', size: '16 inch' })
+  ],
+  pool: [
+    ...MUD_FRAMES.map(c => pool('Painted Frame 16', c, 50)),
+    ...MUDGUARDS.map(c => pool('Mudguard 16', c, 50))
+  ]
+};
+ALL_POOL.push(...PROCESSES['PRC-MUD'].pool);
+
+// The same frames with rims instead.
+const RIM = 'pool:fitted rim 16', RIMS = ['Black', 'White'], RIM_FRAMES = ['Blue-White', 'Red-Black', 'Green'];
+PROCESSES['PRC-ONERIM'] = {
+  process: { ...PROCESSES['PRC-MUD'].process, processId: 'PRC-ONERIM' },
+  colors: [...RIM_FRAMES, ...RIMS],
+  axes: {
+    axes: [
+      { key: FRAMES, label: 'Painted Frame 16', colors: RIM_FRAMES, source: 'pool' },
+      { key: RIM, label: 'Fitted Rim 16', colors: RIMS, source: 'pool' }
+    ],
+    primaryAxisKey: FRAMES, primaryIsDefault: false
+  },
+  recipe: [comp('Painted Frame 16', 'COMMON', 1, { sourceType: 'POOL', size: '16 inch' }), comp('Fitted Rim 16', 'COMMON', 1, { sourceType: 'POOL', size: '16 inch' })],
+  pool: [...RIM_FRAMES.map(c => pool('Painted Frame 16', c, 50)), ...RIMS.map(c => pool('Fitted Rim 16', c, 50))]
+};
+ALL_POOL.push(...PROCESSES['PRC-ONERIM'].pool);
+
+test('the one rim left ticked is on every cycle: unlike a mudguard, a rim is never left out', async () => {
+  const frame = (color, qty) => [s => s.check(color, FRAMES), s => s.type(color, qty, FRAMES)];
+  const r = await both('PRC-ONERIM', [...frame('Blue-White', 10), ...frame('Red-Black', 7), ...frame('Green', 5), s => s.check('White', RIM)]);
+  const rims = b => b.colorBreakdown.filter(c => c.axisKey === RIM).map(c => `${c.color} ${c.qty}`).join(', ');
+
+  expect([rims(r.desktop), rims(r.phone)]).toEqual(['Black 22', 'Black 22']);
+  expect([App.Production.sectionQuestion(), r.p.model.sectionQuestion()]).toEqual(['', '']);
+});
+
+describe('A frame that two mudguard colours name takes one of them', () => {
+  const frame = (color, qty) => [s => s.check(color, FRAMES), s => s.type(color, qty, FRAMES)];
+  const click = color => s => s.check(color, MUD);
+  const muds = r => r.colorBreakdown.filter(c => c.axisKey === MUD).map(c => `${c.color} ${c.qty}`).join(', ');
+  const drawn = r => r.componentsConsumed.filter(c => c.itemName === 'Mudguard 16')
+    .map(c => `${c.poolColor || c.colorGroup} ${c.qty}`).sort().join(', ');
+  const notes = r => ({
+    d: $$('#productionColorChecklist .production-color-pair').map(n => n.textContent).filter(Boolean).join('; '),
+    p: r.p.model.rows.map(x => r.p.model.pairNote(x)).filter(Boolean).join('; ')
+  });
+  // Both forms: the mudguards saved, the ones taken out of the pool, and what is asked before saving ('' for nothing).
+  const expectBoth = (r, want, question = '') => {
+    const says = question && `Mudguard 16: ${question}\n\nSave the lot like this?`;
+    expect([muds(r.desktop), drawn(r.desktop), App.Production.sectionQuestion()]).toEqual([want, want, says]);
+    expect([muds(r.phone), drawn(r.phone), r.p.model.sectionQuestion()]).toEqual([want, want, says]);
+  };
+
+  const TICKED = {
+    'the one earlier lots kept': [frame('Purple-Wine', 7), 'Wine 7'],
+    'the one earlier lots kept, though one has the frame\'s own name': [frame('Metallic Purple', 6), 'Purple 6'],
+    'with no history, the colour its name starts with': [[...frame('Blue-White', 10), ...frame('Red-White', 5)], 'Blue 10, Red 5'],
+    'with no history, its own name': [frame('Green', 4), 'Green 4'],
+    'two frames on the same mudguard are added up': [[...frame('Blue-White', 10), ...frame('Blue-Sky Blue', 5)], 'Blue 15'],
+    'a frame ticked off takes its own mudguard with it, and no other': [
+      [...frame('Purple-Wine', 7), ...frame('Blue-White', 10), s => s.check('Purple-Wine', FRAMES)], 'Blue 10'],
+    'a frame ticked off leaves a mudguard another frame still needs': [
+      [...frame('Blue-White', 10), ...frame('Blue-Sky Blue', 5), s => s.check('Blue-White', FRAMES)], 'Blue 5'],
+    'every frame at once': [[s => s.all(FRAMES), ...MUD_FRAMES.slice(0, 6).map((c, i) => s => s.type(c, i + 1, FRAMES)), s => s.check('Copper', FRAMES)],
+      'Blue 5, Green 5, Purple 6, Red 4, Wine 1']
+  };
+  test.each(Object.entries(TICKED))('ticked by the form: %s', async (_name, [steps, want]) => {
+    expectBoth(await both('PRC-MUD', steps), want);
+  });
+
+  const TWO = [...frame('Green', 4), ...frame('Purple-Wine', 7)];
+  const CHANGED = {
+    'a click on the other name takes the place of the ticked one': [[...TWO, click('Purple')], 'Green 4, Purple 7'],
+    'clicked before its frame, nothing else is ticked': [[click('Purple'), ...frame('Purple-Wine', 7)], 'Purple 7'],
+    'the last click decides': [[...TWO, click('Purple'), click('Wine')], 'Green 4, Wine 7'],
+    'and again': [[...TWO, click('Purple'), click('Wine'), click('Purple')], 'Green 4, Purple 7'],
+    'it takes only the frame it can be for': [
+      [...frame('Blue-White', 10), ...frame('Blue-Sky Blue', 5), click('Sky Blue')], 'Blue 10, Sky Blue 5'],
+    'to a colour no frame names, the old one off first': [[...TWO, click('Wine'), click('Black')], 'Black 7, Green 4'],
+    'to a colour no frame names, the new one on first': [[...TWO, click('Black'), click('Wine')], 'Black 7, Green 4'],
+    'and the new one follows its frame': [
+      [...TWO, click('Wine'), click('Black'), s => s.type('Purple-Wine', 9, FRAMES), s => s.type('Green', 5, FRAMES)], 'Black 9, Green 5'],
+    'all of them to one colour': [[...TWO, click('Black'), click('Wine'), click('Green')], 'Black 11'],
+    'some of each, typed': [[...TWO, s => s.type('Wine', 4, MUD), click('Purple'), s => s.type('Purple', 3, MUD)], 'Green 4, Purple 3, Wine 4'],
+    'a frame no mudguard is named after': [[...frame('Copper', 5), click('Black')], 'Black 5']
+  };
+  test.each(Object.entries(CHANGED))('changed by hand: %s', async (_name, [steps, want]) => {
+    expectBoth(await both('PRC-MUD', steps), want);
+  });
+
+  test('changed to a colour that is not in the list', async () => {
+    const add = async s => {
+      if (s.model) { expect(s.model.addCustomColor('Rust', MUD)).toBe(''); return; }
+      const name = document.getElementById('productionCustomColorInput');
+      name.innerHTML = '<option value="Rust">Rust</option>';
+      name.value = 'Rust';
+      document.getElementById('productionCustomColorGroupSelect').value = MUD;
+      App.Production.addCustomColorRow();
+      await new Promise(done => setTimeout(done, 0));
+    };
+    const r = await both('PRC-MUD', [...TWO, click('Wine'), add]);
+    expect(muds(r.desktop)).toBe('Green 4, Rust 7');
+    expect(muds(r.phone)).toBe('Green 4, Rust 7');
+    expect([App.Production.sectionQuestion(), r.p.model.sectionQuestion()]).toEqual(['', '']);
+  });
+
+  const ASKED = {
+    'one left out: the others keep their own frames': [[...TWO, click('Wine')], 'Green 4', 'no colour is ticked for Purple-Wine.'],
+    'one left out, then a quantity changed': [[...TWO, click('Wine'), s => s.type('Green', 6, FRAMES)], 'Green 6', 'no colour is ticked for Purple-Wine.'],
+    'the old habit, a click on the one the form ticked': [[...frame('Purple-Wine', 7), click('Wine')], '', 'no colour is ticked.'],
+    'all left out, one by one': [[...TWO, click('Wine'), click('Green')], '', 'no colour is ticked.'],
+    'all left out with the section\'s own box': [[...TWO, s => s.all(MUD, false)], '', 'no colour is ticked.'],
+    'none ticked at all': [frame('Copper', 5), '', 'no colour is ticked.'],
+    'one more on top': [[...TWO, click('Black')], 'Black 11, Green 4, Wine 7', 'the ticked colours add up to 22, but the lot is 11.'],
+    'a quantity typed short': [[...TWO, s => s.type('Wine', 5, MUD)], 'Green 4, Wine 5', 'the ticked colours add up to 9, but the lot is 11.']
+  };
+  test.each(Object.entries(ASKED))('asked about before saving: %s', async (_name, [steps, want, question]) => {
+    expectBoth(await both('PRC-MUD', steps), want, question);
+  });
+
+  test('says which frame a quantity is for, only where the name does not', async () => {
+    let r = await both('PRC-MUD', TWO);
+    expect(notes(r)).toEqual({ d: 'for Purple-Wine', p: 'for Purple-Wine' });
+    r = await both('PRC-MUD', [...TWO, click('Wine'), click('Black')]);
+    expect(notes(r)).toEqual({ d: 'for Purple-Wine', p: 'for Purple-Wine' });
+    r = await both('PRC-MUD', [...TWO, click('Black'), click('Wine'), click('Green')]);
+    expect(notes(r)).toEqual({ d: '', p: '' });
+  });
+
+  // ── a saved lot, as the desktop form saves it ──
+  const saved = async steps => {
+    const d = await desktopOpen('PRC-MUD');
+    for (const step of steps) await step(d);
+    const { colorBreakdown, componentsConsumed } = d.result();
+    const qty = colorBreakdown.filter(c => c.countsTowardTotal !== false).reduce((sum, c) => sum + c.qty, 0);
+    return { rowIdx: 0, processId: 'PRC-MUD', lotNumber: 'LOT-M-1', status: 'Pending', qty, colorBreakdown, componentsConsumed };
+  };
+  const edit = async (r, ...steps) => {
+    for (const s of [r.d, r.p]) for (const step of steps) await step(s);
+    return { ...r, desktop: r.d.result(), phone: r.p.result() };
+  };
+
+  test('opens as saved with both colours, and is asked about only once changed', async () => {
+    const lot = await saved([...frame('Purple-Wine', 7), click('Purple'), s => s.type('Purple', 7, MUD), click('Wine')]);
+    let r = await both('PRC-MUD', [], lot);
+    expectBoth(r, 'Purple 7, Wine 7');
+    r = await edit(r, s => s.type('Wine', 6, MUD));
+    expectBoth(r, 'Purple 7, Wine 6', 'the ticked colours add up to 13, but the lot is 7.');
+    r = await edit(r, click('Purple'), s => s.type('Wine', 7, MUD));
+    expectBoth(r, 'Wine 7');
+  });
+
+  test('a lot saved with a changed mudguard goes on following its frame', async () => {
+    const r = await both('PRC-MUD', [], await saved([...TWO, click('Wine'), click('Black')]));
+    expectBoth(r, 'Black 7, Green 4');
+    expectBoth(await edit(r, s => s.type('Purple-Wine', 9, FRAMES)), 'Black 9, Green 4');
+  });
+
+  test('a lot saved without mudguards is left alone', async () => {
+    const r = await both('PRC-MUD', [], await saved([...TWO, s => s.all(MUD, false)]));
+    expectBoth(r, '');
+    expectBoth(await edit(r, s => s.type('Purple-Wine', 9, FRAMES)), '');
+  });
+
+  test.each([['Purple-Wine', 'Purple', 'Wine'], ['Blue-Sky Blue', 'Sky Blue', 'Blue']])(
+    'the lots saved wrong: %s with %s takes one click on %s', async (frameColor, wrong, right) => {
+      const lot = await saved([...frame('Green', 4), ...frame(frameColor, 7), click(wrong)]);
+      expect(muds(lot)).toBe(`Green 4, ${wrong} 7`);
+      const r = await both('PRC-MUD', [click(right)], lot);
+      expectBoth(r, [`${right} 7`, 'Green 4'].sort().join(', '));
+    });
+});

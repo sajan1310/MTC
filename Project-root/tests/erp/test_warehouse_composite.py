@@ -13,6 +13,8 @@ lots carrying no axis keys.
 
 from __future__ import annotations
 
+import pytest
+
 from .test_warehouse import _rpc, _save_process
 
 
@@ -1513,3 +1515,105 @@ def test_kits_stay_out_of_the_names_of_a_divided_lot(erp_client):
         if b["outputItemName"] == made and b["countsTowardTotal"]
     )
     assert counted == 10
+
+
+def test_the_form_is_told_which_mudguard_a_frame_normally_takes(erp_client):
+    """Blue-White names a Blue mudguard and a White one. The form is told the
+    one this process's lots keep, by majority, so it ticks that one alone; a
+    frame only one mudguard names, and one with no history, are left out.
+    """
+    _payload, down_id, upstream = _frame_rim_mudguard_setup(erp_client)
+    mudguard_id = next(
+        p["processId"]
+        for p in _rpc(erp_client, "getProcessData", []).get_json()["data"]
+        if p["outputItemName"] == upstream["mudguard"]
+    )
+    _rpc(
+        erp_client,
+        "saveWarehousePoolOpening",
+        [{"processId": mudguard_id, "qty": 50, "color": "White"}],
+        mutation=True,
+    )
+    for mudguard in ("White", "Blue", "White"):
+        _fitting_lot(erp_client, down_id, upstream, "Blue-White", 2, mudguard)
+
+    axes = _rpc(erp_client, "getProcessColorAxes", [down_id]).get_json()["data"]
+    assert axes["usualPartners"][_axis_key(upstream["mudguard"])]["blue-white"] == (
+        "White"
+    )
+    assert "red-black" not in axes["usualPartners"][_axis_key(upstream["mudguard"])]
+
+
+def _partner_axes(mudguards=("Purple", "Wine")):
+    frame = {"key": "pool:frame", "colors": ["Purple-Wine"]}
+    mudguard = {"key": "pool:Mudguard 16", "colors": list(mudguards)}
+    return frame, [frame, mudguard]
+
+
+def _partner_lot(mudguard, frame="Purple-Wine", key="pool:mudguard 16"):
+    return [
+        {"color": frame, "qty": 5, "countsTowardTotal": True},
+        *(
+            {"color": m, "qty": 5, "countsTowardTotal": False, "axisKey": key}
+            for m in mudguard
+        ),
+    ]
+
+
+def test_usual_partner_is_the_majority_of_the_last_twenty_lots(monkeypatch):
+    """No database. A few recent slips do not turn it, lots that kept both
+    say nothing, and only the newest twenty that kept one are asked."""
+    from app.erp.services import process_service
+
+    monkeypatch.setattr(
+        process_service, "_get_lots_with_colors", lambda *_a: pytest.fail("not needed")
+    )
+    frame, axes = _partner_axes()
+    lots = (
+        [_partner_lot(["Purple"])] * 4
+        + [_partner_lot(["Purple", "Wine"])] * 30
+        + [_partner_lot(["Wine"])] * 16
+        + [_partner_lot(["Purple"])] * 50
+    )
+    assert process_service.usual_partners(None, axes, frame, lots) == {
+        "pool:mudguard 16": {"purple-wine": "Wine"}
+    }
+
+
+def test_usual_partner_looks_at_the_same_part_elsewhere(monkeypatch):
+    """A process that never made the frame goes by other processes' lots of
+    the same part, whatever its size -- not by their rims."""
+    from app.erp.services import process_service
+
+    elsewhere = [
+        _partner_lot(["Wine"], "Purple-Wine / BCP", "pool:20 inch mudguard"),
+        _partner_lot(["Purple"], key="pool:fitted rim 20"),
+        _partner_lot(["Purple"], key="pool:fitted rim 20"),
+    ]
+    monkeypatch.setattr(process_service, "_get_lots_with_colors", lambda *_a: elsewhere)
+    frame, axes = _partner_axes()
+    assert process_service.usual_partners(None, axes, frame, []) == {
+        "pool:mudguard 16": {"purple-wine": "Wine"}
+    }
+    monkeypatch.setattr(process_service, "_get_lots_with_colors", lambda *_a: [])
+    assert process_service.usual_partners(None, axes, frame, []) == {}
+
+
+def test_usual_partner_asks_no_other_process_about_a_colour_of_the_same_name(
+    monkeypatch,
+):
+    """A Purple-Wine mudguard speaks for itself on a process without history.
+    Its own lots still come first: Metallic Purple frames take a Purple
+    mudguard whatever else the pool lists."""
+    from app.erp.services import process_service
+
+    monkeypatch.setattr(
+        process_service,
+        "_get_lots_with_colors",
+        lambda _cur, colors: pytest.fail("not needed") if colors else [],
+    )
+    frame, axes = _partner_axes(("Purple", "Purple-Wine", "Wine"))
+    assert process_service.usual_partners(None, axes, frame, []) == {}
+    assert process_service.usual_partners(
+        None, axes, frame, [_partner_lot(["Purple"])]
+    ) == {"pool:mudguard 16": {"purple-wine": "Purple"}}
