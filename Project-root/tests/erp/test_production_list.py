@@ -150,14 +150,27 @@ def test_a_settled_inspection_is_not_merged_again(
         "merge_checklist",
         lambda rows, *a: merged.append(rows) or merge(rows, *a),
     )
-    with (
-        erp_app.app_context(),
-        database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (_c, cur),
-    ):
-        rows = [
-            {"id": i, "status": "In Progress"} for i in (cleared, flagged, under_way)
-        ]
-        stages = inspection_service.load_stages(cur, rows)
+    try:
+        with (
+            erp_app.app_context(),
+            database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+                _c,
+                cur,
+            ),
+        ):
+            rows = [
+                {"id": i, "status": "In Progress"}
+                for i in (cleared, flagged, under_way)
+            ]
+            stages = inspection_service.load_stages(cur, rows)
+    finally:
+        # Gone again: a cleared inspection with no clearing date, as made
+        # here, is one the audit of every later test would trip on.
+        _run(
+            erp_app,
+            "DELETE FROM erp.lot_inspections WHERE production_id = ANY(%s)",
+            ([cleared, flagged, under_way],),
+        )
     assert stages[cleared] == "cleared"
     assert stages[flagged] == "needs_review"
     assert stages[under_way] == "not_started"
