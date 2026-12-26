@@ -174,6 +174,7 @@ describe('Saving', () => {
     await App.Production.populateColorChecklist('P1');
     document.dispatchEvent(new Event('DOMContentLoaded'));
     await check(FRAME.key, 'Blue-White', 10);
+    await check(RIM.key, 'BCP');
 
     await document.getElementById('productionForm').onsubmit({ preventDefault() {} });
 
@@ -182,6 +183,27 @@ describe('Saving', () => {
     expect(method).toBe('saveProduction');
     expect(formData.primaryColorAxis).toBe(FRAME.label);
     expect(formData.primaryColorAxisKey).toBe(FRAME.key);
+  });
+
+  test.each([
+    ['does not add up to the lot', 8, 'the ticked colours add up to 8, but the lot is 10.'],
+    ['has no colour ticked', null, 'no colour is ticked.'],
+  ])('asks first when a section %s, and saves on yes', async (_name, rims, says) => {
+    mount();
+    App.Utils.confirmAction = jest.fn();
+    await App.Production.populateColorChecklist('P1');
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    await check(FRAME.key, 'Blue-White', 10);
+    if (rims) await check(RIM.key, 'BCP', rims);
+
+    await document.getElementById('productionForm').onsubmit({ preventDefault() {} });
+
+    expect(Api.mutate).not.toHaveBeenCalled();
+    const [question, yes] = App.Utils.confirmAction.mock.calls[0];
+    expect(question).toBe(`Rim Color: ${says}\n\nSave the lot like this?`);
+    await yes();
+    expect(Api.mutate).toHaveBeenCalledTimes(1);
+    expect(App.Utils.confirmAction).toHaveBeenCalledTimes(1);
   });
 });
 

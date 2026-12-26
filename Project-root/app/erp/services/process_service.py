@@ -68,6 +68,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 
 import psycopg2.extras
 
@@ -3147,40 +3148,41 @@ def get_process_color_axes(process_id):
         color_names = _get_color_master_names(cur)
         breakdowns = _get_lot_color_breakdowns(cur, process_id)
 
-    saved_primary_color_axis = str(
-        (process or {}).get("primaryColorAxis") or ""
-    ).strip()
-    axes = _compute_color_axes_for_process(
-        process_id, components, pool_rows, color_links
-    )
-    _offer_unlisted_frame_colors(axes, components, breakdowns, color_names)
-    countable = set_kits_apart(axes)
-
-    saved_axis = None
-    if saved_primary_color_axis:
-        saved_axis = next(
-            (
-                a
-                for a in countable
-                if a["label"].lower() == saved_primary_color_axis.lower()
-            ),
-            None,
+        saved_primary_color_axis = str(
+            (process or {}).get("primaryColorAxis") or ""
+        ).strip()
+        axes = _compute_color_axes_for_process(
+            process_id, components, pool_rows, color_links
         )
+        _offer_unlisted_frame_colors(axes, components, breakdowns, color_names)
+        countable = set_kits_apart(axes)
 
-    # Every process with an axis reports a primary one, even before anything
-    # has been written to its Primary Color Axis cell -- the first axis in
-    # recipe order stands in (see _default_primary_color_axis_label), so the
-    # Process editor's picker and the Production checklist both open already
-    # pointing at it instead of at "none". A saved label that no longer
-    # resolves (its axis was renamed or removed) falls back to the same
-    # default rather than to no primary at all. Ports module_process.js#
-    # getProcessColorAxes (GAS 6a22f0e) -- save_process/save_production
-    # already persist this same default going forward, so this mainly
-    # covers processes saved before that existed and not yet re-saved or
-    # backfilled via refresh_process_primary_color_axes.
-    primary_axis = saved_axis or (countable[0] if countable else None)
-    primary_color_axis = primary_axis["label"] if primary_axis else ""
-    primary_axis_key = primary_axis["key"] if primary_axis else ""
+        saved_axis = None
+        if saved_primary_color_axis:
+            saved_axis = next(
+                (
+                    a
+                    for a in countable
+                    if a["label"].lower() == saved_primary_color_axis.lower()
+                ),
+                None,
+            )
+
+        # Every process with an axis reports a primary one, even before anything
+        # has been written to its Primary Color Axis cell -- the first axis in
+        # recipe order stands in (see _default_primary_color_axis_label), so the
+        # Process editor's picker and the Production checklist both open already
+        # pointing at it instead of at "none". A saved label that no longer
+        # resolves (its axis was renamed or removed) falls back to the same
+        # default rather than to no primary at all. Ports module_process.js#
+        # getProcessColorAxes (GAS 6a22f0e) -- save_process/save_production
+        # already persist this same default going forward, so this mainly
+        # covers processes saved before that existed and not yet re-saved or
+        # backfilled via refresh_process_primary_color_axes.
+        primary_axis = saved_axis or (countable[0] if countable else None)
+        primary_color_axis = primary_axis["label"] if primary_axis else ""
+        primary_axis_key = primary_axis["key"] if primary_axis else ""
+        partners = usual_partners(cur, axes, primary_axis, breakdowns)
 
     # Both pickers on the Process form choose from this same `axes` list, so
     # the currently-saved Dispatch Differentiator label rides along for
@@ -3208,22 +3210,164 @@ def get_process_color_axes(process_id):
             # form's "Now producing" preview and allocation grid read it so
             # a single-colour lot reads the way the pool credits it.
             "independentAxisKeys": independent_axis_keys,
+            # Which one mudguard goes with a frame that two of them name
+            # (Purple-Wine). The form ticks that one, not both.
+            "usualPartners": partners,
         },
     )
 
 
 def _get_lot_color_breakdowns(cur, process_id) -> list:
-    """The colour breakdown of every lot logged on one process."""
+    """The colour breakdown of every lot logged on one process, newest first."""
     table = config_maps.TABLE_NAMES.get("PRODUCTION")
     key = str(process_id or "").strip()
     if not table or not key:
         return []
     cur.execute(
         f"SELECT color_breakdown FROM {table} "
-        "WHERE deleted_at IS NULL AND lower(process_id) = lower(%s)",
+        "WHERE deleted_at IS NULL AND lower(process_id) = lower(%s) "
+        "ORDER BY production_date DESC NULLS LAST, id DESC",
         (key,),
     )
     return [row["color_breakdown"] or [] for row in cur.fetchall()]
+
+
+def _base_color(color) -> str:
+    """ "Blue-White" of "Blue-White / BCP", lowercased."""
+    name = str(color or "").strip().lower()
+    return name.split(config_maps.COLOR_COMBO_DELIMITER)[0].strip()
+
+
+def _get_lots_with_colors(cur, base_colors) -> list:
+    """The newest 300 breakdowns, on any process, that hold one of these
+    colours (by _base_color)."""
+    table = config_maps.TABLE_NAMES.get("PRODUCTION")
+    if not table or not base_colors:
+        return []
+    cur.execute(
+        f"""
+        SELECT color_breakdown
+        FROM {table}
+        WHERE deleted_at IS NULL
+          AND jsonb_typeof(color_breakdown) = 'array'
+          AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(color_breakdown) e
+              WHERE trim(split_part(lower(e->>'color'), %s, 1)) = ANY(%s)
+          )
+        ORDER BY production_date DESC NULLS LAST, id DESC
+        LIMIT 300
+        """,
+        (config_maps.COLOR_COMBO_DELIMITER, sorted(base_colors)),
+    )
+    return [row["color_breakdown"] or [] for row in cur.fetchall()]
+
+
+def _part_kind(axis_key) -> str:
+    """The part a section is about, whatever its size: every mudguard section
+    is one kind and every rim section another."""
+    key = str(axis_key or "").strip().lower()
+    return next((kind for kind in ("mudguard", "rim") if kind in key), key)
+
+
+def _partner_votes(breakdowns, wanted: dict, name_of, section_of, limit) -> dict:
+    """{(section, counted colour): Counter of the colour kept with it}, from
+    the first `limit` breakdowns that kept exactly one of those it names."""
+    votes: dict = {pair: Counter() for pair in wanted}
+    by_color: dict = {}
+    for section, counted in wanted:
+        by_color.setdefault(counted, []).append(section)
+    for breakdown in breakdowns:
+        entries = [e for e in breakdown or [] if e]
+        made = {
+            name_of(e.get("color"))
+            for e in entries
+            if e.get("countsTowardTotal") is not False
+        } & by_color.keys()
+        if not made:
+            continue
+        noted: dict = {}
+        for e in entries:
+            if e.get("countsTowardTotal") is False:
+                noted.setdefault(section_of(e.get("axisKey")), set()).add(
+                    str(e.get("color") or "").strip().lower()
+                )
+        for counted in made:
+            for section in by_color[counted]:
+                tally = votes[(section, counted)]
+                kept = noted.get(section, set()) & wanted[(section, counted)]
+                if len(kept) == 1 and sum(tally.values()) < limit:
+                    tally.update(kept)
+    return votes
+
+
+def usual_partners(cur, axes: list, primary_axis, breakdowns: list) -> dict:
+    """{axisKeyLower: {countedColourLower: colour}} -- for each counted colour
+    that two or more colours of a section name, the one lots normally keep.
+
+    The form used to tick them all: a Purple-Wine frame ticked the Purple
+    mudguard and the Wine one, and a click meant to choose Wine took it off,
+    leaving Purple saved on ten lots (2026-12-23).
+
+    The last 20 lots of this process (`breakdowns`, newest first) that kept
+    exactly one decide, or, where it has none, the last 40 of the same part
+    on any process. A majority, so a few recent slips do not turn it. With no
+    history the colour is left out, and the form goes by the name (its
+    _usualPartner).
+    """
+    # Deferred import: warehouse_service imports this module at load time.
+    from .warehouse_service import _color_names_match
+
+    def low(value):
+        return str(value or "").strip().lower()
+
+    named: dict = {}  # (section, counted colour) -> {lower: colour}
+    for axis in axes:
+        if primary_axis is None or axis is primary_axis or axis.get("kitsOnly"):
+            continue
+        for counted in primary_axis.get("colors") or []:
+            matches = {
+                low(c): c
+                for c in axis.get("colors") or []
+                if not is_kit_name(c) and _color_names_match(counted, c)
+            }
+            if len(matches) > 1:
+                named[(low(axis["key"]), low(counted))] = matches
+    if not named:
+        return {}
+
+    votes = _partner_votes(
+        breakdowns, {pair: set(m) for pair, m in named.items()}, low, low, 20
+    )
+    # A colour of the frame's own name needs no other model's word for it.
+    unknown = [
+        pair
+        for pair in named
+        if not votes[pair] and not {pair[1], _base_color(pair[1])} & set(named[pair])
+    ]
+    if unknown:
+        wanted: dict = {}  # (part, base colour) -> every colour it may name
+        for pair in unknown:
+            part = (_part_kind(pair[0]), _base_color(pair[1]))
+            wanted.setdefault(part, set()).update(named[pair])
+        elsewhere = _partner_votes(
+            _get_lots_with_colors(cur, {color for _part, color in wanted}),
+            wanted,
+            _base_color,
+            _part_kind,
+            40,
+        )
+        for section, counted in unknown:
+            tally = elsewhere[(_part_kind(section), _base_color(counted))]
+            votes[(section, counted)] = Counter(
+                {c: n for c, n in tally.items() if c in named[(section, counted)]}
+            )
+
+    out: dict = {}
+    for (section, counted), tally in votes.items():
+        if tally:
+            color = tally.most_common(1)[0][0]
+            out.setdefault(section, {})[counted] = named[(section, counted)][color]
+    return out
 
 
 def _independent_axis_keys(cur, process_id) -> list:

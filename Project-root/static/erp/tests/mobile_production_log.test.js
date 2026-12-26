@@ -325,6 +325,14 @@ describe('quantities', () => {
     await tap(rowFor('Red-White').querySelector('[data-row-toggle]'));
     type(rowFor('Red-White').querySelector('.mapp-lot-color-qty'), 5);
 
+    // No rim is ticked: that is asked about first, and nothing is saved on No.
+    window.confirm = jest.fn(() => false);
+    await MApp.Production.saveLot();
+    await flush();
+    expect(window.confirm.mock.calls).toEqual([[expect.stringMatching(/: no colour is ticked\./)]]);
+    expect(mutate).not.toHaveBeenCalled();
+
+    window.confirm = jest.fn(() => true);
     await MApp.Production.saveLot();
     await flush();
 

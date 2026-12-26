@@ -351,7 +351,12 @@
 // v132: saving a process whose output item name was changed asks first, and
 // says which lots, stock and recipes would be renamed with it. mobile.js
 // carries it.
-const CACHE_NAME = 'erp-mobile-shell-v132';
+// v133: a frame that two mudguard colours name (Purple-Wine) ticks the one
+// earlier lots kept and says so under it; a mudguard changed, left out or
+// added by hand leaves the other frames' own alone; and the form asks before
+// saving a lot whose mudguards or rims are missing or do not add up to it.
+// mobile.js carries it.
+const CACHE_NAME = 'erp-mobile-shell-v133';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

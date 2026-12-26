@@ -2507,6 +2507,7 @@ App.Production = {
         <label class="form-check-label fw-bold mb-0">${escapeHtml(color)}</label>
         <input type="number" class="form-control form-control-sm production-color-qty" style="width:100px;" step="any" placeholder="Qty" disabled oninput="App.Production.onColorQtyChanged(this.closest('.production-color-row'))">
         <span class="small text-muted production-color-avail"></span>
+        <span class="small text-muted production-color-pair"></span>
       </div>`;
   },
 
@@ -2775,9 +2776,9 @@ App.Production = {
   // _colorNamesMatch, which matches a color against either half of a
   // composite by design).
   //
-  // So the count of checked colors on the row's OWN axis is what decides:
-  // one means "applies to the whole lot", two or more means the axis really
-  // is split per color and each should track its own match. This is
+  // So a colour alone in its section is on the whole lot. A rim or mudguard
+  // says which frames it is for more exactly than that (_framesFor); what is
+  // left here is the kits and the names noted under "Other". This is
   // re-evaluated on every settled toggle (see _refreshAutoSyncedFallbackRows)
   // rather than fixed at check time -- checking a second color on the axis
   // has to move the first one off the lot total and onto its own pairing,
@@ -2785,11 +2786,189 @@ App.Production = {
   _nonPrimaryFillQty(row) {
     if (!row) return 0;
     const group = row.dataset.group;
+    if (this._pairsOneToOne(row)) {
+      const frames = this._framesFor(row, this._sectionPairs(group));
+      return frames ? this._primaryQtySum(frames) : this._primaryColorAxisTotal();
+    }
     const checkedOnAxis = $$('#productionColorChecklist .production-color-row[data-primary="false"]')
       .filter(r => r.dataset.group === group && r.querySelector('.production-color-check')?.checked);
     if (checkedOnAxis.length <= 1) return this._primaryColorAxisTotal();
     const matched = this._matchingPrimaryColorQty(row.dataset.color);
     return matched !== null ? matched : this._primaryColorAxisTotal();
+  },
+
+  // ── One mudguard per frame ───────────────────────────────────────────
+  // Two mudguards can both be named by one frame: Purple and Wine by
+  // Purple-Wine. A frame takes one of them, so it ticks one and its quantity
+  // goes to one. Ticking both meant every such lot had to be put right by
+  // hand, and the click that used to do it (on Wine) took Wine off and left
+  // Purple saved on ten lots (2026-12-23).
+  //
+  // The tick is a suggestion. On some models a lot's mudguards are changed to
+  // another colour, left out or added to (the owner, 2026-12-23), so whatever
+  // is ticked by hand stands, and the quantities follow it.
+  // MApp.LotModel does the same on the phone.
+
+  // Kits go in the carton together and "Other" holds names, not a part's
+  // colours: neither is one-per-frame.
+  _pairsOneToOne(row) {
+    return row.dataset.primary === 'false' && !this._isNoteGroup(row.dataset.group) && !this._isKitName(row.dataset.color);
+  },
+
+  _primaryQtySum(rows) {
+    return rows.reduce((sum, row) => sum + (toNumber(row.querySelector('.production-color-qty')?.value) || 0), 0);
+  },
+
+  // The row of `rows` (same section, all named by `frameColor`) that goes
+  // with that frame: what earlier lots kept (getProcessColorAxes'
+  // usualPartners), else its own name, else the colour its name starts with.
+  // Earlier lots first: Metallic Purple frames take a Purple mudguard even if
+  // the pool should come to list a Metallic Purple one.
+  _usualPartner(frameColor, rows) {
+    if (rows.length <= 1) return rows[0] || null;
+    const low = v => String(v || '').trim().toLowerCase();
+    const frame = low(frameColor);
+    const base = frame.split(' / ')[0].trim();
+    const named = name => rows.find(r => low(r.dataset.color) === name);
+    const usual = ((this._usualPartners || {})[low(rows[0].dataset.group)] || {})[frame];
+    const starts = rows
+      .filter(r => /^[-/\s]/.test(base.slice(low(r.dataset.color).length)) && base.startsWith(low(r.dataset.color)))
+      .sort((a, b) => b.dataset.color.length - a.dataset.color.length);
+    return (usual && named(low(usual))) || named(frame) || named(base) || starts[0] || rows[0];
+  },
+
+  // Which ticked row of a section stands for which ticked frame.
+  // `matches`: row -> the frames that name it. `framesOf(row)`: the ones it
+  // is for. A row ticked by hand that the usual choice left without a frame
+  // takes the one it can only be meant for.
+  _sectionPairs(group) {
+    const ticked = r => r.querySelector('.production-color-check')?.checked;
+    const all = $$('#productionColorChecklist .production-color-row');
+    const frames = all.filter(r => r.dataset.primary === 'true' && ticked(r));
+    const rows = all.filter(r => r.dataset.group === group && ticked(r) && this._pairsOneToOne(r));
+    const matches = new Map(rows.map(r => {
+      const own = frames.filter(f => App.Utils.sameColor(f.dataset.color, r.dataset.color));
+      return [r, own.length ? own : frames.filter(f => this._colorNamesMatch(f.dataset.color, r.dataset.color))];
+    }));
+    const partner = new Map();
+    frames.forEach(f => {
+      const row = this._usualPartner(f.dataset.color, rows.filter(r => matches.get(r).includes(f)));
+      if (row) partner.set(f, row);
+    });
+    const framesOf = row => frames.filter(f => partner.get(f) === row);
+    rows.filter(r => r.dataset.byHand === 'true' && matches.get(r).length > 0 && framesOf(r).length === 0).forEach(r => {
+      const free = matches.get(r).filter(f => partner.get(f)?.dataset.byHand !== 'true');
+      if (free.length === 1) partner.set(free[0], r);
+    });
+    return { matches, partner, framesOf, frames };
+  },
+
+  // The frames a ticked row's quantity is read from; null for the whole lot.
+  // Named by a frame, it is for the frames it stands for. A Black rim that
+  // only the Red-Black frames name is still on every cycle when it is the one
+  // rim ticked: no cycle goes out without a rim. A mudguard can be left out,
+  // so there it depends on the other frames. Where they have one of their own
+  // name it was taken off, and the GREY mudguard must not take over the
+  // Purple-Wine cycles left without theirs.
+  // Named by none, it is for the frames left without a colour: Black ticked in
+  // place of Wine. With none left it is an addition, on every cycle until a
+  // quantity is typed.
+  _framesFor(row, pairs) {
+    const named = pairs.matches.get(row) || [];
+    if (named.length > 0) {
+      const onEveryCycle = pairs.matches.size === 1 && (!/mudguard/i.test(row.dataset.group) || pairs.frames.every(f =>
+        named.includes(f) || this._partnersOffered(row.dataset.group, f.dataset.color).length === 0));
+      return onEveryCycle ? null : pairs.framesOf(row);
+    }
+    const left = pairs.frames.filter(f => !pairs.partner.has(f));
+    return left.length > 0 ? left : null;
+  },
+
+  // A mudguard clicked by hand takes the place of the one ticked for the same
+  // frame: the last click decides. One with a quantity typed beside it stays,
+  // so a frame can still go out with some of each.
+  async _dropReplacedTicks(row) {
+    if (!this._pairsOneToOne(row)) return;
+    const group = row.dataset.group;
+    const { matches } = this._sectionPairs(group);
+    const mine = matches.get(row) || [];
+    const rivals = [...matches.keys()].filter(r => r !== row
+      && r.dataset.autoSynced === 'true' && matches.get(r).some(f => mine.includes(f)));
+    rivals.forEach(r => { delete r.dataset.byHand; });
+    const pairs = this._sectionPairs(group);
+    for (const r of rivals.filter(x => pairs.framesOf(x).length === 0)) {
+      const chk = r.querySelector('.production-color-check');
+      chk.checked = false;
+      await this.handleColorCheckToggle(chk, false);
+    }
+  },
+
+  // Says beside a row which frames its quantity is for, where that is not
+  // plain from its name.
+  _refreshPairNotes() {
+    const cache = new Map();
+    $$('#productionColorChecklist .production-color-row').filter(r => r.dataset.primary === 'false').forEach(row => {
+      const note = row.querySelector('.production-color-pair');
+      if (!note) return;
+      const group = row.dataset.group;
+      let names = [];
+      if (row.dataset.autoSynced === 'true' && this._pairsOneToOne(row) && row.querySelector('.production-color-check')?.checked) {
+        if (!cache.has(group)) cache.set(group, this._sectionPairs(group));
+        const pairs = cache.get(group);
+        const isNamed = pairs.matches.get(row).length > 0;
+        const frames = this._framesFor(row, pairs) || [];
+        names = (isNamed || frames.length < pairs.frames.length ? frames : []).map(f => f.dataset.color)
+          .filter(c => !isNamed || this._partnersOffered(group, c).length > 1);
+      }
+      note.textContent = names.length > 0 ? `for ${names.join(', ')}` : '';
+    });
+  },
+
+  // Every row of a section a frame colour names, ticked or not.
+  _partnersOffered(group, frameColor) {
+    return $$('#productionColorChecklist .production-color-row')
+      .filter(r => r.dataset.group === group && this._pairsOneToOne(r) && this._colorNamesMatch(r.dataset.color, frameColor));
+  },
+
+  // {section: "its rows and the lot total"}, to tell a section the operator
+  // has touched from one still as the lot was saved.
+  _sectionFigures() {
+    const out = {};
+    $$('#productionColorChecklist .production-color-row')
+      .filter(r => this._pairsOneToOne(r) && r.querySelector('.production-color-check')?.checked)
+      .forEach(r => {
+        const key = r.dataset.group;
+        out[key] = `${out[key] || this._primaryColorAxisTotal()}|${r.dataset.color}=${toNumber(r.querySelector('.production-color-qty')?.value) || 0}`;
+      });
+    return out;
+  },
+
+  // What to ask before saving, '' when nothing: a rim or mudguard section with
+  // no colour ticked, or whose colours do not add up to the lot. A question,
+  // never a refusal, and never about a section still as the lot was saved.
+  // LOT-FTD028-0031 went through without a rim, with nothing asked.
+  sectionQuestion() {
+    const figures = this._sectionFigures();
+    const total = this._primaryColorAxisTotal();
+    const rows = $$('#productionColorChecklist .production-color-row').filter(r => this._pairsOneToOne(r));
+    const says = [];
+    new Set(rows.map(r => r.dataset.group)).forEach(key => {
+      if (this._savedSections && this._savedSections[key] === figures[key]) return;
+      const label = ((this._customColorGroupOptions || []).find(o => o.key === key) || {}).label || 'the second section';
+      const { frames, partner } = this._sectionPairs(key);
+      if (!figures[key]) {
+        if (frames.length > 0) says.push(`${label}: no colour is ticked.`);
+        return;
+      }
+      const sum = this._primaryQtySum(rows.filter(r => r.dataset.group === key && r.querySelector('.production-color-check')?.checked));
+      if (Math.abs(sum - total) < 0.0001) return;
+      const bare = frames.filter(f => !partner.has(f));
+      const isGap = bare.length > 0 && Math.abs(sum + this._primaryQtySum(bare) - total) < 0.0001;
+      says.push(isGap
+        ? `${label}: no colour is ticked for ${bare.map(f => f.dataset.color).join(', ')}.`
+        : `${label}: the ticked colours add up to ${this.formatQty(sum)}, but the lot is ${this.formatQty(total)}.`);
+    });
+    return says.length ? `${says.join('\n')}\n\nSave the lot like this?` : '';
   },
 
   // How many of the lot's units a secondary colour pairs with: the checked
@@ -3052,9 +3231,11 @@ App.Production = {
         if (!checked) {
           qtyInput.value = '';
           delete row.dataset.autoSynced;
+          delete row.dataset.byHand;
         } else if (row.dataset.primary === 'false') {
           // Filled once the whole group is ticked -- see below.
           row.dataset.autoSynced = 'true';
+          row.dataset.byHand = 'true';
         }
       }
       toggledColors.push(row.dataset.color);
@@ -3282,6 +3463,8 @@ App.Production = {
     // Another process's history must not shape this one's preview while
     // this one's is loading, or if it fails to load.
     this._independentAxisKeys = new Set();
+    this._usualPartners = {};
+    this._savedSections = null;
     try {
       const axesRes = await Api.call('getProcessColorAxes', processId);
       if (seq !== undefined && seq !== this._compLoadSeq) return;
@@ -3290,6 +3473,7 @@ App.Production = {
       this._independentAxisKeys = new Set(
         ((axesRes.success && axesRes.data && axesRes.data.independentAxisKeys) || [])
           .map(k => String(k || '').trim().toLowerCase()));
+      this._usualPartners = (axesRes.success && axesRes.data && axesRes.data.usualPartners) || {};
       if (axes.length >= 2) {
         checklistEl.innerHTML = '';
         // primaryIsDefault true means nobody has actually chosen this axis
@@ -3670,6 +3854,10 @@ App.Production = {
     const qtyInput = row?.querySelector('.production-color-qty');
     if (checkboxEl.checked && row?.dataset.primary === 'true') this._takeOverNote(row);
     const movedColors = this._wasNoted(row) ? [color] : [];
+    // refreshAvailability is false only for a tick the form makes itself.
+    const byHand = refreshAvailability && row?.dataset.primary === 'false';
+    if (byHand && checkboxEl.checked) row.dataset.byHand = 'true';
+    else if (row) delete row.dataset.byHand;
     if (qtyInput) {
       qtyInput.disabled = !checkboxEl.checked;
       if (!checkboxEl.checked) {
@@ -3710,6 +3898,7 @@ App.Production = {
       // colour's column; with that column gone they go back into its own.
       if (!checkboxEl.checked) await this._repopulateMatrixColumns(this._secondaryColorsSharingToken([color]), seq);
     }
+    if (byHand && checkboxEl.checked) await this._dropReplacedTicks(row);
 
     // Same top-level-only gate as refreshPoolAvailability: this must see
     // the FULLY settled cascade (every matched non-primary row checked
@@ -3753,13 +3942,32 @@ App.Production = {
       });
   },
 
+  // Ticks (or takes back) what goes with a frame colour: one colour per
+  // section, and every match among kits and "Other".
   async _syncMatchingNonPrimaryRows(primaryColor, checked) {
     const target = String(primaryColor || '').trim();
     if (!target) return;
+    const isTicked = row => !!row.querySelector('.production-color-check')?.checked;
     const matches = $$('#productionColorChecklist .production-color-row[data-primary="false"]')
       .filter(row => this._colorNamesMatch(row.dataset.color, target));
 
-    for (const row of matches) {
+    let wanted = matches;
+    if (checked) {
+      const sections = new Map();
+      matches.filter(row => this._pairsOneToOne(row)).forEach(row => {
+        const key = row.dataset.group;
+        sections.set(key, [...(sections.get(key) || []), row]);
+      });
+      wanted = matches.filter(row => !this._pairsOneToOne(row));
+      sections.forEach((rows, key) => {
+        // One ticked beforehand and still without another frame is for this one.
+        const pairs = this._sectionPairs(key);
+        const isFree = row => isTicked(row) && pairs.framesOf(row).every(f => App.Utils.sameColor(f.dataset.color, target));
+        if (!rows.some(isFree)) wanted.push(this._usualPartner(target, rows));
+      });
+    }
+
+    for (const row of wanted) {
       const chk = row.querySelector('.production-color-check');
       if (!chk || chk.checked === checked) continue;
       // Unticking only undoes what this cascade itself did. A row the operator
@@ -3769,7 +3977,10 @@ App.Production = {
       // Red-White ones, and with them the rim parts' column.
       if (!checked) {
         if (row.dataset.autoSynced !== 'true') continue;
-        if (this._matchingPrimaryColorQty(row.dataset.color) !== null) continue;
+        const stillNeeded = this._pairsOneToOne(row)
+          ? this._sectionPairs(row.dataset.group).framesOf(row).length > 0
+          : this._matchingPrimaryColorQty(row.dataset.color) !== null;
+        if (stillNeeded) continue;
       }
       chk.checked = checked;
       if (checked) row.dataset.autoSynced = 'true'; else delete row.dataset.autoSynced;
@@ -3992,6 +4203,7 @@ App.Production = {
   },
 
   refreshAllocationGrid() {
+    this._refreshPairNotes();
     const wrapper = document.getElementById('productionAllocationWrapper');
     const table = document.getElementById('productionAllocationTable');
     const help = document.getElementById('productionAllocationHelp');
@@ -8485,6 +8697,7 @@ App.Production = {
           if (fill > 0 && Math.abs(saved - toNumber(this.formatQty(fill))) < 0.0001) r.dataset.autoSynced = 'true';
           else delete r.dataset.autoSynced;
         });
+      this._savedSections = this._sectionFigures();
       // The rows above were checked/quantified by setting checkbox.checked
       // and qtyInput.value directly (not via handleColorCheckToggle/
       // onColorQtyChanged), so refreshCommonSuggestedQty's own preview
@@ -9491,7 +9704,8 @@ document.addEventListener('DOMContentLoaded', function () {
   const prodForm = document.getElementById('productionForm');
   if (!prodForm) return;
 
-  prodForm.onsubmit = async function (e) {
+  // `agreed`: the operator has answered sectionQuestion below.
+  prodForm.onsubmit = async function (e, agreed) {
     e.preventDefault();
 
     const colorWrapper = document.getElementById('productionColorWrapper');
@@ -9521,6 +9735,11 @@ document.addEventListener('DOMContentLoaded', function () {
       const allocationError = App.Production.allocationBlockingError();
       if (allocationError) {
         App.Utils.showToast(allocationError, true);
+        return;
+      }
+      const question = agreed === true ? '' : App.Production.sectionQuestion();
+      if (question) {
+        App.Utils.confirmAction(question, () => prodForm.onsubmit(e, true));
         return;
       }
     }
