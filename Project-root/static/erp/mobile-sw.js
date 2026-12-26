@@ -356,7 +356,10 @@
 // added by hand leaves the other frames' own alone; and the form asks before
 // saving a lot whose mudguards or rims are missing or do not add up to it.
 // mobile.js carries it.
-const CACHE_NAME = 'erp-mobile-shell-v133';
+// v134: the colours of Pending and In Progress lots are offered to the next
+// stage's lot, with how many are pending beside what is available. mobile.js
+// and mobile_styles.css carry it.
+const CACHE_NAME = 'erp-mobile-shell-v134';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

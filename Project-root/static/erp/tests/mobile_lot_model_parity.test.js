@@ -343,7 +343,27 @@ PROCESSES['PRC-SRIM-NEW'] = {
   pool: []
 };
 
+// Fitting Frame 12 inch Holiday S/Rim (PRC-1289): its frames are painted for
+// the first time and their lot is Pending. The pool has no row for any of
+// them; the server offers their colours from that lot.
+PROCESSES['PRC-HOL'] = {
+  process: { processId: 'PRC-HOL', processName: 'Fitting Frame 12 Holiday', processType: 'Fitting', outputItemName: 'Fitted Frame 12 inch Holiday', sequence: 3, active: true, isFinalStage: false },
+  colors: ['Blue-Golden', 'Red-Grey'],
+  axes: { axes: [{ key: 'pool:painted frame holiday 12', label: 'Painted Frame Holiday 12', colors: ['Blue-Golden', 'Red-Grey'], source: 'pool' }], primaryAxisKey: 'pool:painted frame holiday 12', primaryIsDefault: true },
+  recipe: [
+    comp('Painted Frame Holiday 12', 'COMMON', 1, { sourceType: 'POOL' }),
+    comp('Rim Zinc 12', 'COMMON', 2, { sourceType: 'POOL' }),
+    comp('Poly Bag', 'COMMON', 1)
+  ],
+  pool: [pool('Rim Zinc 12', 'Black', 40)],
+  coming: ['Blue-Golden', 'Red-Grey'].map(color => ({
+    outputItemName: 'Painted Frame Holiday 12', processId: 'PRC-PNH', color, qty: 30,
+    lots: [{ lotNumber: 'LOT-PNH-0001', status: 'Pending', assignedTo: 'Rakesh', qty: 30 }]
+  }))
+};
+
 const ALL_POOL = Object.values(PROCESSES).flatMap(p => p.pool);
+const ALL_COMING = Object.values(PROCESSES).flatMap(p => p.coming || []);
 
 function loadShared() {
   eval([
@@ -368,6 +388,7 @@ function apiFor(def) {
       getProcessColorAxes: def.axes,
       getProcessComponentsData: def.recipe,
       getWarehousePoolData: ALL_POOL,
+      getUnfinishedPoolColors: ALL_COMING,
       getProcessWipData: [],
       getStockData: [],
       getContractorServiceChargesForContractor: []
@@ -492,7 +513,7 @@ function phoneOpen(processId, lot) {
     colors: def.colors,
     axesData: def.axes,
     recipe: def.recipe,
-    poolRows: ALL_POOL,
+    poolRows: MApp.LotModel.withComingColors(ALL_POOL, ALL_COMING),
     items: ITEMS,
     colorMaster: COLORS,
     stock: []
@@ -548,6 +569,36 @@ async function both(processId, steps, lot) {
   }
   return { desktop: d.result(), phone: p.result(), d, p };
 }
+
+describe('frames whose painting lot is still Pending', () => {
+  const steps = [f => f.check('Blue-Golden'), f => f.type('Blue-Golden', 20), f => f.check('Red-Grey'), f => f.type('Red-Grey', 5)];
+  const frames = lines => lines.filter(l => l.itemName === 'Painted Frame Holiday 12')
+    .map(l => [l.colorGroup, l.sourceType, l.qty]);
+
+  test('are drawn colour by colour, the same from both screens', async () => {
+    const { desktop, phone } = await both('PRC-HOL', steps);
+    expect(comparable(phone.componentsConsumed)).toEqual(comparable(desktop.componentsConsumed));
+    expect(phone.colorBreakdown).toEqual(desktop.colorBreakdown);
+    expect(frames(desktop.componentsConsumed)).toEqual([['Blue-Golden', 'POOL', 20], ['Red-Grey', 'POOL', 5]]);
+    // A part with one colour in the pool still names that colour itself.
+    expect(desktop.componentsConsumed.find(l => l.itemName === 'Rim Zinc 12')).toMatchObject({ poolColor: 'Black', qty: 50 });
+  });
+
+  test('say on both screens that none are ready and how many are pending', async () => {
+    const { p } = await both('PRC-HOL', []);
+    await App.Production.refreshColorChecklistAvailability();
+    const hint = $$('#productionColorChecklist .production-color-row')
+      .find(r => r.dataset.color === 'Blue-Golden').querySelector('.production-color-avail');
+    expect(hint.textContent).toBe('0 avail. · 30 pending');
+    expect(hint.title).toBe('Painted Frame Holiday 12: 0 available  •  Pending: LOT-PNH-0001 (30, Rakesh)');
+    expect(hint.classList.contains('is-coming')).toBe(true);
+    expect(hint.classList.contains('text-danger')).toBe(false);
+
+    const avail = p.model.rowAvailability(p.model.rows.find(r => r.color === 'Blue-Golden'));
+    expect(MApp.LotModel.availText(avail.qty, avail.coming)).toBe('0 avail. · 30 pending');
+    expect(MApp.LotModel.comingLotsText(avail.parts.flatMap(x => x.lots))).toBe('Pending: LOT-PNH-0001 (30, Rakesh)');
+  });
+});
 
 beforeEach(() => {
   jest.resetModules();

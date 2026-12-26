@@ -681,7 +681,10 @@
 // added by hand leaves the other frames' own alone; and the form asks before
 // saving a lot whose mudguards or rims are missing or do not add up to it.
 // production.js is precached.
-const CACHE_NAME = 'erp-shell-v144';
+// v145: the colours of Pending and In Progress lots are offered to the next
+// stage's lot, with how many are pending beside what is available.
+// production.js and styles.css are precached.
+const CACHE_NAME = 'erp-shell-v145';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

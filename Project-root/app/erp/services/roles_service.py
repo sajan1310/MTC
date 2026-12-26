@@ -192,6 +192,7 @@ LOOKUPS_BY_TAB = {
         "getContractorsData",
         "getContractorRateForProcessType",
         "getContractorServiceChargesForContractor",
+        "getUnfinishedPoolColors",
         "getWarehousePoolData",
     },
     "inspectionTab": frozenset(),

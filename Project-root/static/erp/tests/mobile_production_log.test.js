@@ -71,6 +71,9 @@ const POOL = [
   { outputItemName: 'Painted Frame', color: 'Red-White', availableQty: 30, productTag: '' },
   { outputItemName: 'Painted Frame', color: 'Blue-White', availableQty: 2, productTag: '' }
 ];
+// What lots still being made will bring: more Blue-White than the pool has.
+const COMING = [{ outputItemName: 'Painted Frame', processId: 'PRC-PNT', color: 'Blue-White', qty: 40,
+  lots: [{ lotNumber: 'LOT-PNT-0031', status: 'Pending', assignedTo: 'rakesh', qty: 40 }] }];
 const STOCK = [{ name: 'Primer', size: '5 L', currentStock: 3 }, { name: 'Bell', size: 'GENERAL', currentStock: 500 }];
 
 const LOTS = [
@@ -123,6 +126,7 @@ function mount() {
       getProcessColorAxes: def.axes,
       getProcessComponentsData: def.recipe,
       getWarehousePoolData: POOL,
+      getUnfinishedPoolColors: COMING,
       getStockData: STOCK,
       getContractorRateForProcessType: { ratePerUnit: 20 },
       getContractorServiceChargesForContractor: [{ serviceType: 'Rush', chargeAmount: 2 }]
@@ -357,6 +361,27 @@ describe('quantities', () => {
   test('each colour says how much of it the pool holds, and flags what is short', async () => {
     await openWithProcess('Assembly Kalpi 20');
     expect(rowFor('Red-White').querySelector('.mapp-lot-color-avail').textContent).toBe('30 avail.');
+  });
+
+  test('and how many more are pending, with the lot they are in', async () => {
+    await openWithProcess('Assembly Kalpi 20');
+    const hint = rowFor('Blue-White').querySelector('.mapp-lot-color-avail');
+    expect(hint.textContent).toBe('2 avail. · 40 pending');
+    expect(hint.title).toBe('Painted Frame: 2 • Pending: LOT-PNT-0031 (40, rakesh)');
+  });
+
+  test('frames that are pending are not a shortage, more than those are', async () => {
+    await openWithProcess('Assembly Kalpi 20');
+    await tap($('[data-primary-key="pool:painted frame"]'));
+    await tap(rowFor('Blue-White').querySelector('[data-row-toggle]'));
+    const frame = () => $$('.mapp-mat').find(el => el.textContent.includes('Painted Frame'));
+
+    type(rowFor('Blue-White').querySelector('.mapp-lot-color-qty'), 42);
+    expect(frame().textContent).toContain('2 avail. · 40 pending');
+    expect(frame().classList.contains('is-short')).toBe(false);
+
+    type(rowFor('Blue-White').querySelector('.mapp-lot-color-qty'), 43);
+    expect(frame().classList.contains('is-short')).toBe(true);
   });
 });
 

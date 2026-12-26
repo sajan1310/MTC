@@ -427,6 +427,234 @@ def independent_axes_by_process(lot_rows) -> dict:
     return result
 
 
+def lot_color_credits(
+    color_breakdown: list, independent_axes: set, axis_order: dict | None
+) -> list:
+    """The pool rows a lot's colours go into: [(color, qty, counts, entry)].
+
+    Read by Pass 1 for a Completed lot, and by unfinished_pool_colors for one
+    still being made -- the same reading, so a colour the Production form
+    offers ahead of time is spelled as the pool will spell it.
+
+    `independent_axes` and `axis_order` are the lot's own process's (see
+    independent_axes_by_process and process_service.get_axis_order_by_process).
+    `entry` is the colorBreakdown row a credit comes from.
+    """
+    credits: list = []
+
+    def credit_color(color, qty, counts=True, source=None):
+        color = str(color or "").strip()
+        if color:
+            credits.append((color, qty, counts, source))
+
+    primary_entries = [
+        e
+        for e in color_breakdown
+        if e
+        and e.get("countsTowardTotal") is not False
+        and str(e.get("color") or "").strip()
+    ]
+    other_entries = [
+        e
+        for e in color_breakdown
+        if e
+        and e.get("countsTowardTotal") is False
+        and str(e.get("color") or "").strip()
+    ]
+
+    combined = False
+    if primary_entries:
+        # A primary color inherited from upstream can itself be a
+        # composite, and its segments are OTHER processes' axes --
+        # a downstream axis cannot be a mirror of one of those, it
+        # just happens to share the name. Such an entry matches a
+        # whole segment EXACTLY (seat "Black" against a frame
+        # credited "Black / Blue-White"), whereas a real mirror is
+        # a variant of the primary color rather than one of its
+        # segments verbatim ("Blue" against "Blue-White"). Only
+        # composite primaries get this exception, so a plain
+        # single-axis primary keeps exactly its old behavior.
+        primary_colors = [str(e.get("color") or "").strip() for e in primary_entries]
+        inherited_segments_lower = set()
+        for primary_color in primary_colors:
+            segments = color_segments(primary_color)
+            if len(segments) >= 2:  # a chained/composite primary
+                inherited_segments_lower.update(s.lower() for s in segments)
+
+        # Redundancy is a property of an AXIS, not of a single
+        # entry. A mirror axis is the primary axis restated --
+        # the same batch described a second way -- so it carries
+        # a partner for EVERY primary colour (a lot of Blue-White
+        # / Pink-White / Red-White frames on colour-matched
+        # mudguards lists Blue, Pink and Red on the mudguard
+        # axis). An axis that covers only SOME primaries is not a
+        # restatement of anything; it is an independent axis that
+        # happens to share a word with one primary.
+        #
+        # Judging entry-by-entry instead got this backwards in
+        # both directions. `not any(_color_names_match(pc, e))`
+        # over every primary colour meant a single incidental
+        # collision spoke for the whole lot: a rim axis holding
+        # "Black" against a frame axis that happened to include
+        # "Red-Black" was folded away, and every bucket that lot
+        # credited lost its rim segment -- not just the colliding
+        # one. Those lots landed under bare primary-only names
+        # ("Orange-White" instead of "Orange-White / Black"),
+        # splitting their stock away from the composite buckets
+        # every other lot on the process uses and driving the
+        # real bucket negative as downstream consumption kept
+        # debiting the composite name.
+        #
+        # Keying off axisKey identity alone is not the answer
+        # either: a genuine mirror IS a different axis (mudguard
+        # mirroring frame), so "different axisKey" cannot mean
+        # "independent". Coverage is what separates the two.
+        axis_entries: dict = {}
+        for entry in other_entries:
+            axis_key = (
+                str(entry.get("axisKey") or "").strip().lower() or "__no_axis_key__"
+            )
+            axis_entries.setdefault(axis_key, []).append(entry)
+
+        mirror_axis_keys = {
+            k
+            for k, entries in axis_entries.items()
+            if _axis_names_every_primary(primary_colors, entries)
+        }
+        # One counting colour: the name test proves nothing (a
+        # Black rim "matches" a Red-Black frame), so an axis this
+        # process's own lots show does not follow the counting
+        # colour is never folded on it. 2+ counting colours keep
+        # the name test alone -- see independent_axes_by_process.
+        if len({c.lower() for c in primary_colors}) == 1:
+            mirror_axis_keys -= independent_axes
+
+        def _is_independent(entry):
+            color_lower = str(entry.get("color") or "").strip().lower()
+            if color_lower in inherited_segments_lower:
+                return True  # collision, keep as its own axis
+            axis_key = (
+                str(entry.get("axisKey") or "").strip().lower() or "__no_axis_key__"
+            )
+            return axis_key not in mirror_axis_keys
+
+        independent = [e for e in other_entries if _is_independent(e)]
+        # A kit is packed beside the cycle, not part of what
+        # colour it is: it never names a combination, and keeps a
+        # row of its own when the rest combine.
+        kits = [e for e in independent if process_service.is_kit_name(e.get("color"))]
+
+        # Each distinct axis among the independent entries must
+        # contribute exactly one. Entries carrying a real axisKey
+        # are grouped by it, so two DIFFERENT axes (Mudguard +
+        # Rim) each contributing one combine safely no matter how
+        # many that adds up to. An entry with NO axisKey at all
+        # (legacy data, or a free-form color with no real axis
+        # structure) has no grouping info to disambiguate by, so
+        # every blank-axisKey entry shares ONE pooled key: a
+        # single such entry still combines (matching the original
+        # one-independent-entry case), but 2+ of them collide and
+        # correctly fall back to per-entry crediting -- the exact
+        # "no stored cross-axis pairing to tell which goes with
+        # which" case this whole block is guarding.
+
+        # An allocation the operator recorded ON THE LOT answers
+        # the pairing question outright, so it is honored before
+        # the inference below is attempted at all -- including on
+        # the shapes that inference deliberately refuses. Four
+        # primary colors against a two-value rim axis has 745
+        # distinct readings that all satisfy the row and column
+        # totals; no rule over the stored quantities can pick the
+        # right one, because which frame got which rim is a fact
+        # about the shop floor and not about the numbers. That is
+        # what this field carries. See _lot_split_axis_keys for
+        # when a stored allocation counts as usable.
+        split_axis_keys = _lot_split_axis_keys(primary_entries)
+
+        if split_axis_keys:
+            # An independent axis NOT being split still holds one
+            # value for the whole lot, so it pairs with every
+            # cell -- the same reasoning the inference branch
+            # applies to `independent` as a whole.
+            fixed = [
+                e
+                for e in independent
+                if e not in kits
+                and (str(e.get("axisKey") or "").strip().lower() or "__no_axis_key__")
+                not in split_axis_keys
+            ]
+            for primary_entry in primary_entries:
+                for cell_qty, cell_axes in _explicit_split_cells(primary_entry):
+                    # Synthesized entries, shaped exactly like a
+                    # colorBreakdown row, so the canonical
+                    # recipe-order segment sort applies to an
+                    # allocated cell identically to an inferred
+                    # one -- an allocated lot and an inferred lot
+                    # of the same real combination must land in
+                    # ONE bucket, not two differently-ordered ones.
+                    cell_entries = [
+                        {"axisKey": k, "color": v} for k, v in cell_axes.items()
+                    ]
+                    credit_color(
+                        _compose_lot_color_key(
+                            primary_entry, fixed + cell_entries, axis_order
+                        ),
+                        cell_qty,
+                        source=primary_entry,
+                    )
+            combined = True
+        else:
+            axis_counts: dict = {}
+            for entry in independent:
+                axis_key = (
+                    str(entry.get("axisKey") or "").strip().lower() or "__no_axis_key__"
+                )
+                axis_counts[axis_key] = axis_counts.get(axis_key, 0) + 1
+
+            if not any(count > 1 for count in axis_counts.values()):
+                # One composite bucket PER primary color, each
+                # carrying its own primary qty. An independent axis
+                # holding a single color for the whole lot (Rim =
+                # Black on all 40 units) pairs with every primary
+                # color -- which goes with which is not in question
+                # when that axis only has one.
+                named = [e for e in independent if e not in kits]
+                for primary_entry in primary_entries:
+                    credit_color(
+                        _compose_lot_color_key(primary_entry, named, axis_order),
+                        primary_entry.get("qty"),
+                        source=primary_entry,
+                    )
+                combined = True
+
+        if combined:
+            for kit in kits:
+                credit_color(kit["color"], kit.get("qty"), counts=False, source=kit)
+
+    if not combined:
+        # No inferable cross-axis pairing, so each entry is
+        # credited under its own bare color rather than a
+        # composite nobody can justify -- see _lot_split_axis_keys
+        # on why that is the conservative direction.
+        #
+        # The non-counting entries still get their bucket (it
+        # carries their own movement, and the per-combination
+        # modal lists it), but they are marked as not units:
+        # a sub-group is recorded PER COLOR on units the primary
+        # axis already counted, so adding it to a process total
+        # or to Ready-to-Dispatch availability counts the same
+        # goods twice. See migration 043.
+        for entry in color_breakdown:
+            entry = entry or {}
+            credit_color(
+                entry.get("color"),
+                entry.get("qty"),
+                counts=entry.get("countsTowardTotal") is not False,
+                source=entry,
+            )
+    return credits
+
+
 def _resolve_composite_color_token(
     candidate_colors: list, token_lower: str
 ) -> str | None:
@@ -1305,233 +1533,12 @@ def _build_warehouse_pool_buckets(
                         )
                     )
 
-                primary_entries = [
-                    e
-                    for e in color_breakdown
-                    if e
-                    and e.get("countsTowardTotal") is not False
-                    and str(e.get("color") or "").strip()
-                ]
-                other_entries = [
-                    e
-                    for e in color_breakdown
-                    if e
-                    and e.get("countsTowardTotal") is False
-                    and str(e.get("color") or "").strip()
-                ]
-
-                combined = False
-                if primary_entries:
-                    # A primary color inherited from upstream can itself be a
-                    # composite, and its segments are OTHER processes' axes --
-                    # a downstream axis cannot be a mirror of one of those, it
-                    # just happens to share the name. Such an entry matches a
-                    # whole segment EXACTLY (seat "Black" against a frame
-                    # credited "Black / Blue-White"), whereas a real mirror is
-                    # a variant of the primary color rather than one of its
-                    # segments verbatim ("Blue" against "Blue-White"). Only
-                    # composite primaries get this exception, so a plain
-                    # single-axis primary keeps exactly its old behavior.
-                    primary_colors = [
-                        str(e.get("color") or "").strip() for e in primary_entries
-                    ]
-                    inherited_segments_lower = set()
-                    for primary_color in primary_colors:
-                        segments = color_segments(primary_color)
-                        if len(segments) >= 2:  # a chained/composite primary
-                            inherited_segments_lower.update(s.lower() for s in segments)
-
-                    # Redundancy is a property of an AXIS, not of a single
-                    # entry. A mirror axis is the primary axis restated --
-                    # the same batch described a second way -- so it carries
-                    # a partner for EVERY primary colour (a lot of Blue-White
-                    # / Pink-White / Red-White frames on colour-matched
-                    # mudguards lists Blue, Pink and Red on the mudguard
-                    # axis). An axis that covers only SOME primaries is not a
-                    # restatement of anything; it is an independent axis that
-                    # happens to share a word with one primary.
-                    #
-                    # Judging entry-by-entry instead got this backwards in
-                    # both directions. `not any(_color_names_match(pc, e))`
-                    # over every primary colour meant a single incidental
-                    # collision spoke for the whole lot: a rim axis holding
-                    # "Black" against a frame axis that happened to include
-                    # "Red-Black" was folded away, and every bucket that lot
-                    # credited lost its rim segment -- not just the colliding
-                    # one. Those lots landed under bare primary-only names
-                    # ("Orange-White" instead of "Orange-White / Black"),
-                    # splitting their stock away from the composite buckets
-                    # every other lot on the process uses and driving the
-                    # real bucket negative as downstream consumption kept
-                    # debiting the composite name.
-                    #
-                    # Keying off axisKey identity alone is not the answer
-                    # either: a genuine mirror IS a different axis (mudguard
-                    # mirroring frame), so "different axisKey" cannot mean
-                    # "independent". Coverage is what separates the two.
-                    axis_entries: dict = {}
-                    for entry in other_entries:
-                        axis_key = (
-                            str(entry.get("axisKey") or "").strip().lower()
-                            or "__no_axis_key__"
-                        )
-                        axis_entries.setdefault(axis_key, []).append(entry)
-
-                    mirror_axis_keys = {
-                        k
-                        for k, entries in axis_entries.items()
-                        if _axis_names_every_primary(primary_colors, entries)
-                    }
-                    # One counting colour: the name test proves nothing (a
-                    # Black rim "matches" a Red-Black frame), so an axis this
-                    # process's own lots show does not follow the counting
-                    # colour is never folded on it. 2+ counting colours keep
-                    # the name test alone -- see independent_axes_by_process.
-                    if len({c.lower() for c in primary_colors}) == 1:
-                        mirror_axis_keys -= independent_axes.get(
-                            process_id.lower(), set()
-                        )
-
-                    def _is_independent(entry):
-                        color_lower = str(entry.get("color") or "").strip().lower()
-                        if color_lower in inherited_segments_lower:
-                            return True  # collision, keep as its own axis
-                        axis_key = (
-                            str(entry.get("axisKey") or "").strip().lower()
-                            or "__no_axis_key__"
-                        )
-                        return axis_key not in mirror_axis_keys
-
-                    independent = [e for e in other_entries if _is_independent(e)]
-                    # A kit is packed beside the cycle, not part of what
-                    # colour it is: it never names a combination, and keeps a
-                    # row of its own when the rest combine.
-                    kits = [
-                        e
-                        for e in independent
-                        if process_service.is_kit_name(e.get("color"))
-                    ]
-
-                    # Each distinct axis among the independent entries must
-                    # contribute exactly one. Entries carrying a real axisKey
-                    # are grouped by it, so two DIFFERENT axes (Mudguard +
-                    # Rim) each contributing one combine safely no matter how
-                    # many that adds up to. An entry with NO axisKey at all
-                    # (legacy data, or a free-form color with no real axis
-                    # structure) has no grouping info to disambiguate by, so
-                    # every blank-axisKey entry shares ONE pooled key: a
-                    # single such entry still combines (matching the original
-                    # one-independent-entry case), but 2+ of them collide and
-                    # correctly fall back to per-entry crediting -- the exact
-                    # "no stored cross-axis pairing to tell which goes with
-                    # which" case this whole block is guarding.
-                    axis_order = axis_order_by_process.get(process_id.lower())
-
-                    # An allocation the operator recorded ON THE LOT answers
-                    # the pairing question outright, so it is honored before
-                    # the inference below is attempted at all -- including on
-                    # the shapes that inference deliberately refuses. Four
-                    # primary colors against a two-value rim axis has 745
-                    # distinct readings that all satisfy the row and column
-                    # totals; no rule over the stored quantities can pick the
-                    # right one, because which frame got which rim is a fact
-                    # about the shop floor and not about the numbers. That is
-                    # what this field carries. See _lot_split_axis_keys for
-                    # when a stored allocation counts as usable.
-                    split_axis_keys = _lot_split_axis_keys(primary_entries)
-
-                    if split_axis_keys:
-                        # An independent axis NOT being split still holds one
-                        # value for the whole lot, so it pairs with every
-                        # cell -- the same reasoning the inference branch
-                        # applies to `independent` as a whole.
-                        fixed = [
-                            e
-                            for e in independent
-                            if e not in kits
-                            and (
-                                str(e.get("axisKey") or "").strip().lower()
-                                or "__no_axis_key__"
-                            )
-                            not in split_axis_keys
-                        ]
-                        for primary_entry in primary_entries:
-                            for cell_qty, cell_axes in _explicit_split_cells(
-                                primary_entry
-                            ):
-                                # Synthesized entries, shaped exactly like a
-                                # colorBreakdown row, so the canonical
-                                # recipe-order segment sort applies to an
-                                # allocated cell identically to an inferred
-                                # one -- an allocated lot and an inferred lot
-                                # of the same real combination must land in
-                                # ONE bucket, not two differently-ordered ones.
-                                cell_entries = [
-                                    {"axisKey": k, "color": v}
-                                    for k, v in cell_axes.items()
-                                ]
-                                credit_color(
-                                    _compose_lot_color_key(
-                                        primary_entry, fixed + cell_entries, axis_order
-                                    ),
-                                    cell_qty,
-                                    source=primary_entry,
-                                )
-                        combined = True
-                    else:
-                        axis_counts: dict = {}
-                        for entry in independent:
-                            axis_key = (
-                                str(entry.get("axisKey") or "").strip().lower()
-                                or "__no_axis_key__"
-                            )
-                            axis_counts[axis_key] = axis_counts.get(axis_key, 0) + 1
-
-                        if not any(count > 1 for count in axis_counts.values()):
-                            # One composite bucket PER primary color, each
-                            # carrying its own primary qty. An independent axis
-                            # holding a single color for the whole lot (Rim =
-                            # Black on all 40 units) pairs with every primary
-                            # color -- which goes with which is not in question
-                            # when that axis only has one.
-                            named = [e for e in independent if e not in kits]
-                            for primary_entry in primary_entries:
-                                credit_color(
-                                    _compose_lot_color_key(
-                                        primary_entry, named, axis_order
-                                    ),
-                                    primary_entry.get("qty"),
-                                    source=primary_entry,
-                                )
-                            combined = True
-
-                    if combined:
-                        for kit in kits:
-                            credit_color(
-                                kit["color"], kit.get("qty"), counts=False, source=kit
-                            )
-
-                if not combined:
-                    # No inferable cross-axis pairing, so each entry is
-                    # credited under its own bare color rather than a
-                    # composite nobody can justify -- see _lot_split_axis_keys
-                    # on why that is the conservative direction.
-                    #
-                    # The non-counting entries still get their bucket (it
-                    # carries their own movement, and the per-combination
-                    # modal lists it), but they are marked as not units:
-                    # a sub-group is recorded PER COLOR on units the primary
-                    # axis already counted, so adding it to a process total
-                    # or to Ready-to-Dispatch availability counts the same
-                    # goods twice. See migration 043.
-                    for entry in color_breakdown:
-                        entry = entry or {}
-                        credit_color(
-                            entry.get("color"),
-                            entry.get("qty"),
-                            counts=entry.get("countsTowardTotal") is not False,
-                            source=entry,
-                        )
+                for color, qty, counts, source in lot_color_credits(
+                    color_breakdown,
+                    independent_axes.get(process_id.lower(), set()),
+                    axis_order_by_process.get(process_id.lower()),
+                ):
+                    credit_color(color, qty, counts, source)
             else:
                 qty = float(row["qty"] or 0)
                 if receipt_shape is not None:
@@ -2674,13 +2681,183 @@ def get_warehouse_pool_opening_data():
     return build_response(True, records)
 
 
+def unfinished_pool_colors(cur, item_names=None, pool_rows=None) -> list:
+    """What the lots still being made will bring into the pool, by colour.
+
+    The pool has a row only for what a Completed lot made, so the next stage
+    could not name a colour until the lot before it was Completed. These rows
+    let its form offer the colours of a Pending or In Progress lot too, each
+    spelled as Pass 1 will spell it (lot_color_credits). They are never
+    written to the pool: nothing is in stock until the lot is Completed.
+
+    One row per lot and colour, in _get_all_warehouse_pool_rows_for_color_axes'
+    shape plus the quantity still to come -- a lot received in parts has the
+    rest of it to come, what was received being in the pool already --
+    and `unfinished`. `item_names` narrows them to those outputs.
+    """
+    table = config_maps.TABLE_NAMES.get("PRODUCTION")
+    if not table:
+        return []
+    cur.execute(
+        f"""
+        SELECT id, lot_number, process_id, output_item_name, product_id,
+               color_breakdown, qty, status, assigned_to, production_date
+        FROM {table}
+        WHERE deleted_at IS NULL
+          AND lower(coalesce(status, '')) IN ('pending', 'in progress', '')
+        ORDER BY production_date, id
+        """
+    )
+    lots = [row for row in cur.fetchall() if row["color_breakdown"]]
+    if not lots:
+        return []
+
+    # Which pool item each lot makes, as Pass 1 decides it.
+    processes = {
+        p["processId"].strip().lower(): p
+        for p in process_service._get_all_processes(cur)
+    }
+    lots_by_item: dict = {}
+    for lot in lots:
+        process = processes.get(str(lot["process_id"] or "").strip().lower()) or {}
+        own = str(lot["output_item_name"] or "").strip()
+        default = str(process.get("outputItemName") or "").strip()
+        name = own or default if process.get("isFinalStage") else default or own
+        if name:
+            lots_by_item.setdefault(name.lower(), []).append((name, lot))
+
+    if item_names is None:
+        wanted = list(lots_by_item)
+    else:
+        asked = {str(n or "").strip().lower() for n in item_names}
+        wanted = [key for key in lots_by_item if key in asked]
+    if not wanted:
+        return []
+
+    if pool_rows is None:
+        pool_rows = process_service._get_all_warehouse_pool_rows_for_color_axes(cur)
+    color_links = process_service._get_all_process_color_links(cur)
+    receipts_by_lot = lot_receipts.load_receipts(cur, [lot["id"] for lot in lots])
+    rows_by_item: dict = {}
+    readings: dict = {}
+
+    def reading_of(process_id: str) -> tuple:
+        """(independent axes, axis order) of one process -- the order with
+        what ITS inputs have coming, so a cycle fitted on frames still being
+        painted is named frame first, as it will be once they are done."""
+        if process_id not in readings:
+            components = process_service._fetch_process_components(cur, process_id)
+            coming = [
+                row
+                for key in process_service._pool_item_keys(components)
+                for row in rows_of(key)
+            ]
+            axes = process_service._compute_color_axes_for_process(
+                process_id, components, pool_rows + coming, color_links
+            )
+            readings[process_id] = (
+                set(process_service._independent_axis_keys(cur, process_id)),
+                {axis["key"].lower(): i for i, axis in enumerate(axes)},
+            )
+        return readings[process_id]
+
+    def rows_of(item_key: str) -> list:
+        if item_key in rows_by_item:
+            return rows_by_item[item_key]
+        # Set before it is filled: a recipe that leads back to itself stops here.
+        rows = rows_by_item[item_key] = []
+        for name, lot in lots_by_item.get(item_key, []):
+            breakdown = lot["color_breakdown"]
+            process_id = str(lot["process_id"] or "").strip()
+            noted = any((e or {}).get("countsTowardTotal") is False for e in breakdown)
+            independent, order = reading_of(process_id) if noted else (set(), None)
+            shape = balance = None
+            if receipts := receipts_by_lot.get(lot["id"]):
+                shape = lot_receipts.LotShape(breakdown, lot["qty"])
+                balance = shape.balance(lot_receipts.received_amounts(receipts))
+            for color, qty, counts, entry in lot_color_credits(
+                breakdown, independent, order
+            ):
+                qty = float(qty or 0)
+                if shape is not None:
+                    qty = shape.entry_qty(entry, qty, balance)
+                if qty <= 0:
+                    continue
+                rows.append(
+                    {
+                        "outputItemName": name,
+                        "processId": process_id,
+                        "productTag": str(lot["product_id"] or "").strip(),
+                        "color": color,
+                        "counts": counts,
+                        "qty": qty,
+                        "lotNumber": str(lot["lot_number"] or ""),
+                        "status": str(lot["status"] or ""),
+                        "assignedTo": str(lot["assigned_to"] or ""),
+                        "date": lot["production_date"],
+                        "unfinished": True,
+                    }
+                )
+        return rows
+
+    return [row for key in wanted for row in rows_of(key)]
+
+
+@rpc_method("getUnfinishedPoolColors")
+def get_unfinished_pool_colors():
+    """The pool colours still being made, for the Production Lot form: what
+    is coming beside what is available, and which lots it comes from. One
+    entry per pool item and colour.
+
+    A product's own (tagged) goods are left out, as the form leaves them out
+    of what is available: no lot can draw on them."""
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        rows = [r for r in unfinished_pool_colors(cur) if not r["productTag"]]
+
+    counted = {
+        (r["outputItemName"].lower(), r["color"].lower()) for r in rows if r["counts"]
+    }
+    entries: dict = {}
+    for r in rows:
+        key = (r["outputItemName"].lower(), r["color"].lower())
+        if not r["counts"] and key in counted:
+            # A colour one lot only notes (seats "Grey") and another counts:
+            # the noted units are counted under their own colour already.
+            continue
+        entry = entries.setdefault(
+            key,
+            {
+                "outputItemName": r["outputItemName"],
+                "processId": r["processId"],
+                "color": r["color"],
+                "qty": 0.0,
+                "lots": [],
+            },
+        )
+        entry["qty"] += r["qty"]
+        lot = next((x for x in entry["lots"] if x["lotNumber"] == r["lotNumber"]), None)
+        if lot is not None:
+            lot["qty"] += r["qty"]
+            continue
+        entry["lots"].append(
+            {
+                "lotNumber": r["lotNumber"],
+                "status": r["status"],
+                "assignedTo": r["assignedTo"],
+                "qty": r["qty"],
+            }
+        )
+    return build_response(True, list(entries.values()))
+
+
 def _known_pool_colors(cur, process_id: str) -> list:
     """The colours a process keeps its stock under: the list the opening
     stock form's own Color dropdown shows. Empty for a colourless process."""
     components = process_service._fetch_process_components(cur, process_id)
-    pool_rows_for_axes = process_service._get_all_warehouse_pool_rows_for_color_axes(
-        cur
-    )
+    pool_rows_for_axes = process_service._pool_rows_with_unfinished(cur, components)
     color_links = process_service._get_all_process_color_links(cur)
     overrides = process_service._get_all_process_color_overrides(cur).get(
         process_id.lower()

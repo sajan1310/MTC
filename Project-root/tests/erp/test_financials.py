@@ -518,7 +518,13 @@ def test_lookups_are_real_reads_only():
 
 def test_a_page_can_read_the_lists_it_depends_on(client_as):
     client = client_as(None, {"productionTab": "viewer"})
-    for method in ("getItemsData", "getProcessData", "getContractorsData"):
+    for method in (
+        "getItemsData",
+        "getProcessData",
+        "getContractorsData",
+        "getWarehousePoolData",
+        "getUnfinishedPoolColors",
+    ):
         assert _call(client, method).status_code == 200, method
 
 

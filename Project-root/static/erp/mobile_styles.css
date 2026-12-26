@@ -1605,21 +1605,33 @@ body.mb-selecting select.mb-chip-select { pointer-events: none; }
   transform: rotate(45deg);
 }
 
+/* The colour and what there is of it: side by side, or the figure under the
+   name where both don't fit (a ticked colour has its quantity box beside it,
+   and "0 avail. · 50 pending" left the name one letter a line). */
+.mapp-lot-color-text {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--mb-sp-3);
+  min-width: 0;
+}
+
 .mapp-lot-color-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .mapp-lot-color-avail {
-  margin-left: auto;
-  padding-left: var(--mb-sp-2);
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--mb-steel);
-  white-space: nowrap;
 }
 
 .mapp-lot-color-avail.is-empty { color: var(--mb-enamel-red-ink); }
+/* None ready, but a lot still being made will bring some. */
+.mapp-lot-color-avail.is-coming { color: var(--mb-enamel-amber-ink); }
 
 .mb-field .mapp-lot-color-qty,
 .mapp-lot-color-qty {
