@@ -263,6 +263,86 @@ describe('Per-Color Components: stock under each quantity', () => {
   });
 });
 
+// What Pending and In Progress lots will add to the pool, as
+// getUnfinishedPoolColors sends it.
+describe('colours of lots still being made', () => {
+  const COMING = [
+    { outputItemName: 'Mudguard 20', processId: 'PRC-9', color: 'Red', qty: 25,
+      lots: [{ lotNumber: 'LOT-MG-0007', status: 'Pending', assignedTo: 'Rakesh', qty: 25 }] },
+    { outputItemName: 'Mudguard 20', processId: 'PRC-9', color: 'Wine', qty: 12,
+      lots: [{ lotNumber: 'LOT-MG-0008', status: 'In Progress', assignedTo: '', qty: 12 }] },
+  ];
+  const isAmber = el => el.classList.contains('is-coming');
+  const poolRow = (color, qty) =>
+    plainRow([color], { itemName: 'Mudguard 20', sourceType: 'POOL', qty: { [color]: qty } });
+
+  beforeEach(() => {
+    mount();
+    App.Production._colorStockData = {
+      stock: STOCK,
+      poolAvail: App.Production._poolAvailByItemColor(App.Production._withComingColors(POOL_ROWS, COMING)),
+    };
+  });
+
+  test('a need the unfinished lots cover is amber, and names the lot', () => {
+    const row = poolRow('Red', 20);
+    App.Production.refreshColorStock();
+    const line = stockLine(cellOf(row, 'Red'));
+    expect(line.textContent).toBe('Pool 0 +25');
+    expect(line.title).toContain('Pending: LOT-MG-0007 (25, Rakesh).');
+    expect(isAmber(line)).toBe(true);
+    expect(isRed(line)).toBe(false);
+  });
+
+  test('a need beyond them is red', () => {
+    const row = poolRow('Red', 30);
+    App.Production.refreshColorStock();
+    const line = stockLine(cellOf(row, 'Red'));
+    expect(isRed(line)).toBe(true);
+    expect(isAmber(line)).toBe(false);
+  });
+
+  test('a colour the pool never held is there with what is coming', () => {
+    const row = poolRow('Wine', 12);
+    App.Production.refreshColorStock();
+    const line = stockLine(cellOf(row, 'Wine'));
+    expect(line.textContent).toBe('Pool 0 +12');
+    expect(line.title).toContain('In Progress: LOT-MG-0008 (12).');
+    expect(isAmber(line)).toBe(true);
+  });
+
+  test('a colour with enough in the pool says nothing of colour', () => {
+    const row = poolRow('Blue', 10);
+    App.Production.refreshColorStock();
+    const line = stockLine(cellOf(row, 'Blue'));
+    expect(line.textContent).toBe('Pool 30');
+    expect(isAmber(line) || isRed(line)).toBe(false);
+  });
+
+  test('the pool rows themselves are left as they came', () => {
+    const before = JSON.stringify(POOL_ROWS);
+    const rows = App.Production._withComingColors(POOL_ROWS, COMING);
+    expect(JSON.stringify(POOL_ROWS)).toBe(before);
+    expect(rows).toHaveLength(POOL_ROWS.length + 1);
+    // The product's own Blue is not the one a lot can draw on.
+    expect(rows.filter(r => r.productTag).every(r => r.coming === undefined)).toBe(true);
+  });
+
+  test.each([
+    ['refused', () => ({ success: false, message: 'Not authorized' })],
+    ['lost', () => { throw new Error('network'); }],
+  ])('the form still gets the pool when that list is %s', async (_how, answer) => {
+    App.Production._procDataCache = {};
+    global.Api = {
+      call: jest.fn(async method => (method === 'getWarehousePoolData'
+        ? { success: true, data: POOL_ROWS } : answer())),
+    };
+    const res = await App.Production._fetchWarehousePoolData();
+    expect(res.success).toBe(true);
+    expect(res.data).toEqual(POOL_ROWS);
+  });
+});
+
 describe('Editing a lot', () => {
   beforeEach(() => {
     mount();

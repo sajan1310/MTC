@@ -6061,9 +6061,41 @@ MApp.LotModel = {
     });
   },
 
+  // production.js#_withComingColors -- the pool rows, with what Pending and
+  // In Progress lots will add to them. A colour nobody has finished yet gets
+  // a row with nothing available, so the form can offer it already.
+  withComingColors(poolRows, comingColors) {
+    const rows = (poolRows || []).slice();
+    const keyOf = r => `${String(r.outputItemName || '').trim().toLowerCase()}|${String(r.color || '').trim().toLowerCase()}`;
+    const at = new Map();
+    rows.forEach((r, i) => { if (!r.productTag && !at.has(keyOf(r))) at.set(keyOf(r), i); });
+    (comingColors || []).forEach(c => {
+      const coming = { coming: Number(c.qty) || 0, comingLots: c.lots || [] };
+      const i = at.get(keyOf(c));
+      if (i !== undefined) { rows[i] = { ...rows[i], ...coming }; return; }
+      rows.push({
+        outputItemName: c.outputItemName, processId: c.processId, productTag: '', color: c.color,
+        producedQty: 0, consumedQty: 0, availableQty: 0, countsTowardTotal: true, ...coming
+      });
+    });
+    return rows;
+  },
+
+  // production.js#_availText
+  availText(qty, coming) {
+    return `${this.formatQty(qty)} avail.${coming > 0 ? ` · ${this.formatQty(coming)} pending` : ''}`;
+  },
+
+  // production.js#_comingLotsText
+  comingLotsText(lots) {
+    return (lots || []).map(l =>
+      `${l.status || 'Pending'}: ${l.lotNumber} (${[this.formatQty(l.qty), l.assignedTo].filter(Boolean).join(', ')})`).join(' • ');
+  },
+
   // ── availability hints (production.js#_colorRowAvailability) ────────
   // Each item's Map also carries `inStock`, as desktop's does: its total
-  // without the rows marked "Not stock".
+  // without the rows marked "Not stock"; and `coming`, what lots still
+  // being made will add, by colour.
   poolAvailByItemColor() {
     if (this._poolAvail) return this._poolAvail;
     const byItem = new Map();
@@ -6071,11 +6103,12 @@ MApp.LotModel = {
       if (r.productTag) return;
       const item = String(r.outputItemName || '').trim().toLowerCase();
       if (!item) return;
-      if (!byItem.has(item)) byItem.set(item, Object.assign(new Map(), { inStock: 0 }));
+      if (!byItem.has(item)) byItem.set(item, Object.assign(new Map(), { inStock: 0, coming: new Map() }));
       const colors = byItem.get(item);
       const color = String(r.color || '').trim().toLowerCase();
       const qty = Number(r.availableQty) || 0;
       colors.set(color, (colors.get(color) || 0) + qty);
+      if (r.coming > 0) colors.coming.set(color, { qty: r.coming, lots: r.comingLots || [] });
       if (r.countsTowardTotal !== false) colors.inStock += qty;
     });
     this._poolAvail = byItem;
@@ -6094,6 +6127,20 @@ MApp.LotModel = {
     return total;
   },
 
+  // production.js#_poolComingForColor
+  poolComingForColor(colorMap, color) {
+    const found = { qty: 0, lots: [] };
+    const key = String(color || '').trim().toLowerCase();
+    if (!colorMap || !colorMap.coming || !key) return found;
+    colorMap.coming.forEach((c, bucket) => {
+      const named = colorMap.has(key) ? bucket === key : bucket.split(' / ').map(t => t.trim()).includes(key);
+      if (!named) return;
+      found.qty += c.qty;
+      found.lots = found.lots.concat(c.lots);
+    });
+    return found;
+  },
+
   rowAvailability(row) {
     const opt = this.options.find(o => o.key === row.group);
     if (!opt) return null;
@@ -6105,8 +6152,11 @@ MApp.LotModel = {
     const parts = [];
     const avail = this.poolAvailByItemColor();
     const addPool = itemName => {
-      const qty = this.poolAvailForColor(avail.get(String(itemName || '').trim().toLowerCase()), row.color);
-      if (qty !== null) parts.push({ label: itemName, qty });
+      const colorMap = avail.get(String(itemName || '').trim().toLowerCase());
+      const qty = this.poolAvailForColor(colorMap, row.color);
+      if (qty === null) return;
+      const coming = this.poolComingForColor(colorMap, row.color);
+      parts.push({ label: itemName, qty, coming: coming.qty, lots: coming.lots });
     };
     poolItems.forEach(c => addPool(c.itemName));
     tagComps.filter(c => this.matchedColorToken(c.colorGroup, row.color)).forEach(c => {
@@ -6115,7 +6165,9 @@ MApp.LotModel = {
       if (qty !== null) parts.push({ label: c.itemName, qty });
     });
     if (parts.length === 0) return null;
-    return { qty: parts.reduce((min, p) => Math.min(min, p.qty), Infinity), parts };
+    const qty = parts.reduce((min, p) => Math.min(min, p.qty), Infinity);
+    const coming = parts.reduce((min, p) => Math.min(min, p.qty + (p.coming || 0)), Infinity) - qty;
+    return { qty, coming, parts };
   },
 
   stockFor(itemName, size) {
@@ -6135,6 +6187,15 @@ MApp.LotModel = {
     if (!colorMap) return 0;
     const bucket = String(line.poolColor || '').trim() || (this.isCommon(line.colorGroup) ? '' : String(line.colorGroup || '').trim());
     return bucket ? this.poolAvailForColor(colorMap, bucket) : colorMap.inStock;
+  },
+
+  // What lots still being made will add to it: only a line that names a
+  // colour can wait for one.
+  lineComing(line) {
+    if (line.sourceType !== 'POOL') return 0;
+    const colorMap = this.poolAvailByItemColor().get(String(line.itemName || '').trim().toLowerCase());
+    const bucket = String(line.poolColor || '').trim() || (this.isCommon(line.colorGroup) ? '' : String(line.colorGroup || '').trim());
+    return this.poolComingForColor(colorMap, bucket).qty;
   },
 
   // ── components consumed ─────────────────────────────────────────────
@@ -7999,7 +8060,7 @@ MApp.Production = {
     if (qtySection) qtySection.innerHTML = '<div class="mb-skel mb-skel-card" style="height:96px;"></div>';
     try {
       const soft = p => p.catch(() => null);
-      const [groupsRes, axesRes, compRes, poolRes, stockRes] = await Promise.all([
+      const [groupsRes, axesRes, compRes, poolRes, comingRes, stockRes] = await Promise.all([
         MApp.Api.call('getProcessColorGroups', processId),
         MApp.Api.call('getProcessColorAxes', processId),
         MApp.Api.call('getProcessComponentsData', processId),
@@ -8007,6 +8068,8 @@ MApp.Production = {
         // component is split, and both feed the "avail." hints -- so a
         // failure here degrades the hints, never the form.
         soft(MApp.Api.call('getWarehousePoolData')),
+        // What lots still being made will bring in -- see withComingColors.
+        soft(MApp.Api.call('getUnfinishedPoolColors')),
         soft(MApp.Api.call('getStockData'))
       ]);
       if (mySeq !== this._procSelectSeq) return;
@@ -8029,7 +8092,7 @@ MApp.Production = {
         colors: groupsRes.data || [],
         axesData: axesRes.data || {},
         recipe: compRes.data || [],
-        poolRows: ok(poolRes) ? (poolRes.data || []) : [],
+        poolRows: ok(poolRes) ? MApp.LotModel.withComingColors(poolRes.data, ok(comingRes) ? comingRes.data : []) : [],
         stock: ok(stockRes) ? (stockRes.data || []) : [],
         items: this.items,
         colorMaster: this.colorMaster
@@ -8345,8 +8408,10 @@ MApp.Production = {
     const m = this.model;
     const e = MApp.Util.escapeHtml;
     const avail = m.rowAvailability(r);
+    const availTone = !avail || avail.qty > 0 ? '' : (avail.coming > 0 ? ' is-coming' : ' is-empty');
     const availHtml = avail
-      ? `<span class="mapp-lot-color-avail${avail.qty <= 0 ? ' is-empty' : ''}" title="${e(avail.parts.map(p => `${p.label}: ${MApp.LotModel.formatQty(p.qty)}`).join(' • '))}">${e(MApp.LotModel.formatQty(avail.qty))} avail.</span>`
+      ? `<span class="mapp-lot-color-avail${availTone}" title="${e(avail.parts.map(p => `${p.label}: ${MApp.LotModel.formatQty(p.qty)}`)
+        .concat(MApp.LotModel.comingLotsText(avail.parts.flatMap(p => p.lots || [])) || []).join(' • '))}">${e(MApp.LotModel.availText(avail.qty, avail.coming))}</span>`
       : '';
     const following = r.checked && r.isPrimary === false && r.autoSynced;
     const pair = m.pairNote(r);
@@ -8355,8 +8420,7 @@ MApp.Production = {
         <button type="button" class="mapp-lot-color-toggle" aria-pressed="${r.checked}" data-row-toggle="${r.id}">
           <span class="mapp-lot-check" aria-hidden="true"></span>
           <span class="mb-color-chip-swatch" style="background:${this._swatchColor(r.color)};"></span>
-          <span class="mapp-lot-color-name">${e(r.color)}</span>
-          ${availHtml}
+          <span class="mapp-lot-color-text"><span class="mapp-lot-color-name">${e(r.color)}</span>${availHtml}</span>
         </button>
         ${r.checked ? `
           <input type="number" class="mapp-lot-color-qty" inputmode="decimal" step="any" placeholder="Qty"
@@ -8581,11 +8645,12 @@ MApp.Production = {
     // colour), which is where its arrows move it.
     const lineHtml = (l, index, part) => {
       const avail = m.lineAvailability(l);
-      const short = avail !== null && Number(l.qty) > avail;
+      const coming = m.lineComing(l);
+      const short = avail !== null && Number(l.qty) > avail + coming;
       const unit = l.unit || m.G._resolveDisplayUnit(l.itemName, l.size) || '';
       const sub = [
         l.sourceType === 'POOL' ? `Warehouse Pool${l.poolColor ? ` · ${l.poolColor}` : ''}` : 'Stock',
-        avail !== null ? `${fq(avail)} avail.` : '',
+        avail !== null ? MApp.LotModel.availText(avail, coming) : '',
         l.addedByHand ? 'Added by hand' : (l.swapped ? 'Changed by hand' : (l.edited ? 'Entered by hand' : ''))
       ].filter(Boolean).join(' · ');
       return `
@@ -8757,7 +8822,7 @@ MApp.Production = {
       colors.forEach((qty, colorLower) => {
         const color = ((m.ctx.poolRows || []).find(r => String(r.outputItemName || '').trim().toLowerCase() === itemLower
           && String(r.color || '').trim().toLowerCase() === colorLower) || {}).color || '';
-        pool.push({ value: `pool:${pool.length}`, label: color ? `${name} · ${color}` : name, sublabel: 'Warehouse Pool', detail: `${fq(qty)} avail.`, src: 'POOL', name, size: '', poolColor: color });
+        pool.push({ value: `pool:${pool.length}`, label: color ? `${name} · ${color}` : name, sublabel: 'Warehouse Pool', detail: MApp.LotModel.availText(qty, (colors.coming.get(colorLower) || {}).qty), src: 'POOL', name, size: '', poolColor: color });
       });
     });
     return pool.concat(items);

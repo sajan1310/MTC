@@ -1067,7 +1067,7 @@ def save_production(conn, cur, form_data):
     # Read once, reused for both color-group validation and Primary Axis
     # qty resolution below -- avoids doubling reads on the busiest write path.
     color_components = process_service._fetch_process_components(cur, process_id)
-    pool_rows = process_service._get_all_warehouse_pool_rows_for_color_axes(cur)
+    pool_rows = process_service._pool_rows_with_unfinished(cur, color_components)
     color_links = process_service._get_all_process_color_links(cur)
     color_master_names = process_service._get_color_master_names(cur)
     color_overrides = process_service._get_all_process_color_overrides(cur).get(

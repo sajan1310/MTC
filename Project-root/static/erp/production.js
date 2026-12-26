@@ -292,15 +292,59 @@ App.Production = {
       // item+color buckets SYNCHRONOUSLY, since Select2's transport is a
       // filter over a local array, and every path that opens the form has
       // already awaited this.
-      this._procDataCache.pool = Api.call('getWarehousePoolData').then(res => {
-        this._cachePoolBuckets(res);
-        return res;
+      //
+      // The colours of lots still being made come with it (see
+      // _withComingColors). Without them the form offers what the pool
+      // holds, as it did before, so their failure is not the load's.
+      this._procDataCache.pool = Promise.all([
+        Api.call('getWarehousePoolData'),
+        Api.call('getUnfinishedPoolColors').catch(() => null)
+      ]).then(([res, coming]) => {
+        const withComing = (res && res.success)
+          ? { ...res, data: this._withComingColors(res.data, coming && coming.success ? coming.data : []) }
+          : res;
+        this._cachePoolBuckets(withComing);
+        return withComing;
       });
     }
     return this._procDataCache.pool;
   },
 
-  // [{ name, color, availableQty }] -- one entry per live untagged
+  // The pool rows, with what Pending and In Progress lots will add to them:
+  // `coming` is the quantity on the way and `comingLots` the lots it is in.
+  // A colour nobody has finished yet has no pool row, so it gets one with
+  // nothing available. The form can then offer it, split a component by it
+  // and save the lot against it, before the lot making it is Completed.
+  _withComingColors(poolRows, comingColors) {
+    const rows = (poolRows || []).slice();
+    const keyOf = r => `${String(r.outputItemName || '').trim().toLowerCase()}|${String(r.color || '').trim().toLowerCase()}`;
+    const at = new Map();
+    rows.forEach((r, i) => { if (!r.productTag && !at.has(keyOf(r))) at.set(keyOf(r), i); });
+    (comingColors || []).forEach(c => {
+      const coming = { coming: Number(c.qty) || 0, comingLots: c.lots || [] };
+      const i = at.get(keyOf(c));
+      if (i !== undefined) { rows[i] = { ...rows[i], ...coming }; return; }
+      rows.push({
+        outputItemName: c.outputItemName, processId: c.processId, productTag: '', color: c.color,
+        producedQty: 0, consumedQty: 0, availableQty: 0, countsTowardTotal: true, ...coming
+      });
+    });
+    return rows;
+  },
+
+  // "0 avail. · 30 pending": what is ready, then what lots still being made
+  // will bring.
+  _availText(qty, coming) {
+    return `${this.formatQty(qty)} avail.${coming > 0 ? ` · ${this.formatQty(coming)} pending` : ''}`;
+  },
+
+  // "Pending: LOT-FPHS1I-0001 (30, Amarjeet)", for a hint's tooltip.
+  _comingLotsText(lots) {
+    return (lots || []).map(l =>
+      `${l.status || 'Pending'}: ${l.lotNumber} (${[this.formatQty(l.qty), l.assignedTo].filter(Boolean).join(', ')})`).join('  •  ');
+  },
+
+  // [{ name, color, availableQty, coming }] -- one entry per live untagged
   // Warehouse Pool bucket, which is exactly the set a POOL component can
   // actually be drawn from. Tagged (product) buckets are excluded for the
   // same reason _poolAvailByItemColor excludes them: they are finished
@@ -315,8 +359,12 @@ App.Production = {
       if (!name || !color) return;
       const key = `${name.toLowerCase()}|${color.toLowerCase()}`;
       const entry = byKey.get(key);
-      if (entry) entry.availableQty += Number(r.availableQty) || 0;
-      else byKey.set(key, { name, color, availableQty: Number(r.availableQty) || 0 });
+      if (entry) {
+        entry.availableQty += Number(r.availableQty) || 0;
+        entry.coming += Number(r.coming) || 0;
+      } else {
+        byKey.set(key, { name, color, availableQty: Number(r.availableQty) || 0, coming: Number(r.coming) || 0 });
+      }
     });
     this._poolBuckets = Array.from(byKey.values())
       .sort((a, b) => a.name.localeCompare(b.name) || a.color.localeCompare(b.color));
@@ -329,7 +377,7 @@ App.Production = {
   _poolBucketLabel(item) {
     const size = item.size ? ` [${item.size}]` : '';
     if (!item.color) return `${item.name}${size}`;
-    const avail = item.availableQty === undefined ? '' : ` — ${this.formatQty(item.availableQty)} avail.`;
+    const avail = item.availableQty === undefined ? '' : ` — ${this._availText(item.availableQty, item.coming)}`;
     return `${item.name}${size} · ${item.color}${avail}`;
   },
 
@@ -2525,18 +2573,20 @@ App.Production = {
   // be drawn on by a new lot -- summed per item name, then per color
   // bucket within it. Map<itemNameLower, Map<colorLower, qty>>, each inner
   // Map also carrying `inStock`: its rows' total without the ones marked
-  // "Not stock", which is all a line naming no color can draw on.
+  // "Not stock", which is all a line naming no color can draw on; and
+  // `coming`: Map<colorLower, { qty, lots }>, see _withComingColors.
   _poolAvailByItemColor(poolRows) {
     const byItem = new Map();
     (poolRows || []).forEach(r => {
       if (r.productTag) return;
       const item = String(r.outputItemName || '').trim().toLowerCase();
       if (!item) return;
-      if (!byItem.has(item)) byItem.set(item, Object.assign(new Map(), { inStock: 0 }));
+      if (!byItem.has(item)) byItem.set(item, Object.assign(new Map(), { inStock: 0, coming: new Map() }));
       const colors = byItem.get(item);
       const color = String(r.color || '').trim().toLowerCase();
       const qty = Number(r.availableQty) || 0;
       colors.set(color, (colors.get(color) || 0) + qty);
+      if (r.coming > 0) colors.coming.set(color, { qty: r.coming, lots: r.comingLots || [] });
       if (r.countsTowardTotal !== false) colors.inStock += qty;
     });
     return byItem;
@@ -2563,6 +2613,21 @@ App.Production = {
       if (bucket.split(' / ').map(t => t.trim()).includes(key)) total += qty;
     });
     return total;
+  },
+
+  // What lots still being made will add to that figure, read by the same
+  // rule: { qty, lots }.
+  _poolComingForColor(colorMap, color) {
+    const found = { qty: 0, lots: [] };
+    const key = String(color || '').trim().toLowerCase();
+    if (!colorMap || !colorMap.coming || !key) return found;
+    colorMap.coming.forEach((c, bucket) => {
+      const named = colorMap.has(key) ? bucket === key : bucket.split(' / ').map(t => t.trim()).includes(key);
+      if (!named) return;
+      found.qty += c.qty;
+      found.lots = found.lots.concat(c.lots);
+    });
+    return found;
   },
 
   // Which real inputs feed one checklist group -- i.e. what actually
@@ -2606,7 +2671,9 @@ App.Production = {
     const addPool = (itemName) => {
       const colorMap = ctx.poolAvail.get(String(itemName || '').trim().toLowerCase());
       const qty = this._poolAvailForColor(colorMap, color);
-      if (qty !== null) parts.push({ label: itemName, qty });
+      if (qty === null) return;
+      const coming = this._poolComingForColor(colorMap, color);
+      parts.push({ label: itemName, qty, coming: coming.qty, lots: coming.lots });
     };
 
     poolItems.forEach(c => addPool(c.itemName));
@@ -2631,8 +2698,12 @@ App.Production = {
       });
 
     if (parts.length === 0) return null;
+    const qty = parts.reduce((min, p) => Math.min(min, p.qty), Infinity);
     return {
-      qty: parts.reduce((min, p) => Math.min(min, p.qty), Infinity),
+      qty,
+      // How many more there will be once the unfinished lots are done: again
+      // as many as the scarcest input allows.
+      coming: parts.reduce((min, p) => Math.min(min, p.qty + (p.coming || 0)), Infinity) - qty,
       parts
     };
   },
@@ -2688,24 +2759,28 @@ App.Production = {
       if (!result) {
         availEl.innerText = '';
         availEl.title = '';
-        availEl.classList.remove('text-danger', 'fw-bold');
+        availEl.classList.remove('text-danger', 'is-coming', 'fw-bold');
         availEl.classList.add('text-muted');
         return;
       }
-      availEl.innerText = `${this.formatQty(result.qty)} avail.`;
+      availEl.innerText = this._availText(result.qty, result.coming);
       // Only worth spelling out when several inputs feed this color and
       // the single min number alone doesn't say which one is the binding
       // constraint.
       availEl.title = result.parts.length > 1
         ? result.parts.map(p => `${p.label}: ${this.formatQty(p.qty)}`).join('  •  ')
         : `${result.parts[0].label}: ${this.formatQty(result.parts[0].qty)} available`;
+      const comingLots = this._comingLotsText(result.parts.flatMap(p => p.lots || []));
+      if (comingLots) availEl.title += `  •  ${comingLots}`;
       // Nothing (or less than nothing) available is the whole point of
       // showing this, and is far too easy to miss as plain gray text --
       // flagged the same way refreshPoolAvailability flags a negative
       // component balance. Producing it anyway is still allowed -- this
-      // only warns.
+      // only warns. Nothing yet, but some on the way, is not a shortage.
       const empty = result.qty <= 0;
-      availEl.classList.toggle('text-danger', empty);
+      const waiting = empty && result.coming > 0;
+      availEl.classList.toggle('text-danger', empty && !waiting);
+      availEl.classList.toggle('is-coming', waiting);
       availEl.classList.toggle('fw-bold', empty);
       availEl.classList.toggle('text-muted', !empty);
     });
@@ -8036,7 +8111,7 @@ App.Production = {
       // save reads too.
       if (!colorMap) return { qty: 0 };
       if (!src.bucket) return { qty: colorMap.inStock };
-      return { qty: this._poolAvailForColor(colorMap, src.bucket) || 0 };
+      return { qty: this._poolAvailForColor(colorMap, src.bucket) || 0, coming: this._poolComingForColor(colorMap, src.bucket) };
     }
     if (!data.stock) return { missing: 'unloaded' };
     const entry = data.stock.find(s =>
@@ -8132,16 +8207,21 @@ App.Production = {
       if (onHand.missing === 'unlisted') {
         el.textContent = `${label} –`;
         el.title = `${src.name}${src.size ? ` ${src.size}` : ''} has no row on the Stock page, so there is no figure to show.`;
-        this._toneColorStock(el, false);
+        this._toneColorStock(el, '');
         return;
       }
       const qty = onHand.qty;
+      const coming = onHand.coming ? onHand.coming.qty : 0;
       const needed = need.get(src.key) || 0;
       const used = lot.drawn.get(src.key) || 0;
       const shortBy = lot.judged ? needed - used - qty : 0;
-      el.textContent = `${label} ${this.formatQty(qty)}`;
+      // "Pool 0 +50": 50 more in lots still being made. The cell is too
+      // narrow for _availText's words; the tooltip names the lots.
+      el.textContent = `${label} ${this.formatQty(qty)}${coming > 0 ? ` +${this.formatQty(coming)}` : ''}`;
       el.title = this._colorStockTitle(src, qty, { needed, used, shortBy, lot });
-      this._toneColorStock(el, qty < -0.0001 || shortBy > 0.0001);
+      if (coming > 0) el.title += ` ${this._comingLotsText(onHand.coming.lots)}.`;
+      const missing = Math.max(-qty, shortBy);
+      this._toneColorStock(el, missing <= 0.0001 ? '' : (missing <= coming + 0.0001 ? 'waiting' : 'short'));
     });
   },
 
@@ -8165,10 +8245,12 @@ App.Production = {
     return parts.join(' ');
   },
 
-  _toneColorStock(el, short) {
-    el.classList.toggle('text-danger', short);
-    el.classList.toggle('fw-bold', short);
-    el.classList.toggle('text-muted', !short);
+  // 'short' in red; 'waiting', when lots still being made cover it, in amber.
+  _toneColorStock(el, tone) {
+    el.classList.toggle('text-danger', tone === 'short');
+    el.classList.toggle('is-coming', tone === 'waiting');
+    el.classList.toggle('fw-bold', tone !== '');
+    el.classList.toggle('text-muted', tone === '');
   },
 
   // Once per form element, delegated, so rows and columns built later are

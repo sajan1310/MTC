@@ -3857,6 +3857,18 @@
     text-overflow: ellipsis;
   }
 
+  /* None ready, but lots still being made will bring enough: the
+     dashboard's warn tone, and the dark palette's own on the dark card. */
+  .production-color-avail.is-coming,
+  .prod-color-table .matrix-stock.is-coming {
+    color: #b45309;
+  }
+
+  [data-theme="dark"] .production-color-avail.is-coming,
+  [data-theme="dark"] .prod-color-table .matrix-stock.is-coming {
+    color: var(--warning-color);
+  }
+
   /* A component quantity typed by hand (production.js, _markManualQty). It
      no longer follows the lot's colours and quantities, so it is marked
      apart from the recipe-derived figures beside it. */

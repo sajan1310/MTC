@@ -2210,6 +2210,80 @@ def _merge_linked_axes(axes: list, color_links: list) -> list:
     return result + merged_axes
 
 
+def _pool_item_keys(components: list) -> list:
+    """The pool items a recipe draws on, lowercased, in recipe order."""
+    keys: list = []
+    for c in components:
+        if c.get("sourceType") == "POOL":
+            key = str(c.get("itemName") or "").strip().lower()
+            if key and key not in keys:
+                keys.append(key)
+    return keys
+
+
+def _pool_rows_with_unfinished(cur, components: list) -> list:
+    """The pool rows a recipe's colours are read from, with what lots still
+    being made will add (warehouse_service.unfinished_pool_colors). For what
+    the Production form offers, and for the checks that must accept what it
+    offered. The pool itself is built and named from its own rows alone."""
+    rows = _get_all_warehouse_pool_rows_for_color_axes(cur)
+    items = _pool_item_keys(components)
+    if not items:
+        return rows
+    # Deferred import: warehouse_service imports this module at load time.
+    from . import warehouse_service
+
+    return rows + warehouse_service.unfinished_pool_colors(cur, items, rows)
+
+
+def _pool_items_by_colors(ordered_pool_keys: list, pool_rows: list) -> list:
+    """The recipe's pool items that are a colour choice (see
+    _pool_item_is_color_axis), those with the same colours taken as one:
+    [{colors, processIds, itemKeys}], in recipe order.
+
+    Colours still being made (`unfinished` rows) are added to the choice but
+    never decide which items are one: a frame and its mudguard would come
+    apart as soon as one of them had a new colour on the way. Only an item
+    that is no choice by the pool alone goes by all its colours, as it will
+    once they are in.
+    """
+    wanted = set(ordered_pool_keys)
+    colors_by_item: dict = {k: {} for k in ordered_pool_keys}
+    settled_by_item: dict = {k: {} for k in ordered_pool_keys}
+    process_id_by_item: dict = {}
+    for r in pool_rows:
+        key = str(r.get("outputItemName") or "").strip().lower()
+        if not r.get("color") or key not in wanted:
+            continue
+        _add_unique_case_insensitive(colors_by_item[key], r["color"])
+        if not r.get("unfinished"):
+            _add_unique_case_insensitive(settled_by_item[key], r["color"])
+        if key not in process_id_by_item and r.get("processId"):
+            process_id_by_item[key] = r.get("processId")
+
+    by_signature: dict = {}
+    for key in ordered_pool_keys:
+        telling = settled_by_item[key]
+        if not _pool_item_is_color_axis(telling):
+            telling = colors_by_item[key]
+            if not _pool_item_is_color_axis(telling):
+                continue
+        signature = "|".join(sorted(telling))
+        entry = by_signature.setdefault(
+            signature, {"colors": {}, "processIds": set(), "itemKeys": set()}
+        )
+        for color in colors_by_item[key].values():
+            _add_unique_case_insensitive(entry["colors"], color)
+        entry["itemKeys"].add(key)
+        if key in process_id_by_item:
+            entry["processIds"].add(process_id_by_item[key])
+
+    return [
+        {**e, "colors": sorted(e["colors"].values(), key=lambda x: x.lower())}
+        for e in by_signature.values()
+    ]
+
+
 def _legacy_color_group_list(
     components: list, pool_rows: list, color_links: list
 ) -> list:
@@ -2232,33 +2306,7 @@ def _legacy_color_group_list(
                 ordered_pool_keys.append(k)
 
     if ordered_pool_keys:
-        pool_item_names = set(ordered_pool_keys)
-        colors_by_item: dict = {k: {} for k in ordered_pool_keys}
-        process_id_by_item: dict = {}
-        for r in pool_rows:
-            key = str(r.get("outputItemName") or "").strip().lower()
-            if not r.get("color") or key not in pool_item_names:
-                continue
-            colors_by_item.setdefault(key, {})
-            _add_unique_case_insensitive(colors_by_item[key], r["color"])
-            if key not in process_id_by_item and r.get("processId"):
-                process_id_by_item[key] = r.get("processId")
-
-        axes_by_signature: dict = {}
-        for item_key in ordered_pool_keys:
-            item_colors = colors_by_item.get(item_key)
-            if not _pool_item_is_color_axis(item_colors):
-                continue
-            sorted_colors = sorted(item_colors.values(), key=lambda x: x.lower())
-            signature = "|".join(c.lower() for c in sorted_colors)
-            entry = axes_by_signature.setdefault(
-                signature, {"colors": sorted_colors, "processIds": set()}
-            )
-            pid = process_id_by_item.get(item_key)
-            if pid:
-                entry["processIds"].add(pid)
-
-        axes = list(axes_by_signature.values())
+        axes = _pool_items_by_colors(ordered_pool_keys, pool_rows)
         if len(axes) > 1 and color_links:
             axes = _merge_linked_axes(axes, color_links)
 
@@ -2349,9 +2397,6 @@ def _compute_color_axes_for_process(
     ordered_pool_keys = list(recipe_index_by_pool_item.keys())
 
     if ordered_pool_keys:
-        pool_item_names = set(ordered_pool_keys)
-        colors_by_item: dict = {k: {} for k in ordered_pool_keys}
-        process_id_by_item: dict = {}
         item_name_by_key: dict = {}
         for c in components:
             if c.get("sourceType") != "POOL":
@@ -2360,46 +2405,16 @@ def _compute_color_axes_for_process(
             if key and key not in item_name_by_key:
                 item_name_by_key[key] = c.get("itemName")
 
-        for r in pool_rows:
-            key = str(r.get("outputItemName") or "").strip().lower()
-            if not r.get("color") or key not in pool_item_names:
-                continue
-            colors_by_item.setdefault(key, {})
-            _add_unique_case_insensitive(colors_by_item[key], r["color"])
-            if key not in process_id_by_item and r.get("processId"):
-                process_id_by_item[key] = r.get("processId")
-
-        axes_by_signature: dict = {}
-        for item_key in ordered_pool_keys:
-            item_colors = colors_by_item.get(item_key)
-            if not _pool_item_is_color_axis(item_colors):
-                continue
-            sorted_colors = sorted(item_colors.values(), key=lambda x: x.lower())
-            signature = "|".join(c.lower() for c in sorted_colors)
-            entry = axes_by_signature.setdefault(
-                signature,
-                {
-                    "colors": sorted_colors,
-                    "processIds": set(),
-                    "itemNames": set(),
-                    "itemKeys": set(),
-                },
-            )
-            entry["itemKeys"].add(item_key)
-            pid = process_id_by_item.get(item_key)
-            if pid:
-                entry["processIds"].add(pid)
-            item_name = item_name_by_key.get(item_key)
-            if item_name:
-                entry["itemNames"].add(item_name)
-
-        for axis in axes_by_signature.values():
+        for axis in _pool_items_by_colors(ordered_pool_keys, pool_rows):
             # label mirrors the exact text a single, unmerged pool axis
             # would get -- set here, before merge, both so a merged axis
             # can inherit a real label from it instead of a generic
             # ordinal fallback, and so a merged pool axis can still be
             # resolved by its constituent item names.
-            item_names = sorted(axis["itemNames"], key=lambda x: x.lower())
+            item_names = sorted(
+                (item_name_by_key[k] for k in axis["itemKeys"]),
+                key=lambda x: x.lower(),
+            )
             # An axis fed by several recipe rows takes the EARLIEST of
             # them, so it sits where the operator first introduced it.
             recipe_index = min(
@@ -2867,7 +2882,7 @@ def _fetch_process_color_groups(cur, process_id) -> list:
     """
     key = str(process_id or "").strip().lower()
     components = _fetch_process_components(cur, process_id)
-    pool_rows = _get_all_warehouse_pool_rows_for_color_axes(cur)
+    pool_rows = _pool_rows_with_unfinished(cur, components)
     color_links = _get_all_process_color_links(cur)
     overrides = _get_all_process_color_overrides(cur).get(key)
     logged_colors = list(
@@ -2926,7 +2941,7 @@ def _color_axes_for_form_recipe(cur, process_id: str, components: list) -> list:
     return _compute_color_axes_for_process(
         process_id,
         axis_components,
-        _get_all_warehouse_pool_rows_for_color_axes(cur),
+        _pool_rows_with_unfinished(cur, axis_components),
         _get_all_process_color_links(cur),
     )
 
@@ -3133,7 +3148,7 @@ def get_process_color_axes(process_id):
         # Read inside the connection this function already opens, rather than
         # through the RPC reader that opens another (PERF-003).
         components = _fetch_process_components(cur, process_id)
-        pool_rows = _get_all_warehouse_pool_rows_for_color_axes(cur)
+        pool_rows = _pool_rows_with_unfinished(cur, components)
         color_links = _get_all_process_color_links(cur)
         process = next(
             (

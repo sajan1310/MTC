@@ -85,9 +85,19 @@ describe('The pool bucket cache', () => {
 
   test('one entry per live untagged bucket, quantities summed', () => {
     expect(buckets()).toEqual([
-      { name: 'Mudguard 26', color: 'Blue', availableQty: 30 },
-      { name: 'Mudguard 26', color: 'Red', availableQty: 0 },
+      { name: 'Mudguard 26', color: 'Blue', availableQty: 30, coming: 0 },
+      { name: 'Mudguard 26', color: 'Red', availableQty: 0, coming: 0 },
     ]);
+  });
+
+  test('a colour still being made can be picked, and says how many are pending', () => {
+    const rows = App.Production._withComingColors(POOL_ROWS, [
+      { outputItemName: 'Mudguard 26', processId: 'PRC-9', color: 'Wine', qty: 12, lots: [] },
+    ]);
+    App.Production._cachePoolBuckets({ success: true, data: rows });
+    const wine = buckets().find(b => b.color === 'Wine');
+    expect(wine).toEqual({ name: 'Mudguard 26', color: 'Wine', availableQty: 0, coming: 12 });
+    expect(App.Production._poolBucketLabel(wine)).toBe('Mudguard 26 · Wine — 0 avail. · 12 pending');
   });
 
   test('a bucket with nothing in it is still offered', () => {
