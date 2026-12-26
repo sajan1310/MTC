@@ -838,6 +838,90 @@ def get_next_process_id():
     return f"PRC-{n}"
 
 
+@rpc_method("getOutputRenameQuestion")
+def get_output_rename_question(process_id, new_name):
+    """What both Process forms ask before a save that renames what a process
+    makes, or "" when nothing goes by the old name yet.
+
+    save_process takes a new Output Item Name for a rename: the goods, the
+    lots and the recipes under the old one all follow. That is right for the
+    same product under a new name, and wrong when a process is typed over to
+    make another product. On 23 December 2026 the 12 inch Orbit painting
+    process became the Holiday one that way, and Orbit's frames, lots and
+    recipes turned into Holiday's without a word.
+    """
+    new = str(new_name or "").strip()
+    with database.get_conn(cursor_factory=psycopg2.extras.RealDictCursor) as (
+        _conn,
+        cur,
+    ):
+        process = _find_process(cur, str(process_id or "").strip())
+        old = str((process or {}).get("outputItemName") or "").strip()
+        # Only the capitals: still the same goods to everything that reads it.
+        if not old or not new or old.lower() == new.lower():
+            return build_response(True, {"question": ""})
+
+        cur.execute(
+            """
+            SELECT
+                (SELECT count(*) FROM erp.production
+                 WHERE deleted_at IS NULL AND lower(output_item_name) = lower(%(old)s)
+                ) AS lots,
+                (SELECT count(DISTINCT lower(color)) FROM erp.warehouse_pool
+                 WHERE lower(output_item_name) = lower(%(old)s) AND color <> ''
+                ) AS colors,
+                EXISTS (SELECT 1 FROM erp.warehouse_pool
+                 WHERE lower(output_item_name) = lower(%(old)s)
+                ) AS in_pool
+            """,
+            {"old": old},
+        )
+        found = cur.fetchone()
+        cur.execute(
+            """
+            SELECT DISTINCT m.process_name FROM erp.process_components c
+            JOIN erp.process_master m ON m.id = c.master_id
+            WHERE m.deleted_at IS NULL AND c.source_type = 'POOL'
+              AND lower(c.item_name) = lower(%s) AND lower(m.process_id) <> lower(%s)
+            ORDER BY m.process_name
+            """,
+            (old, process["processId"]),
+        )
+        recipes = [row["process_name"] for row in cur.fetchall()]
+
+    def counted(n, one):
+        return f"{n} {one}" if n == 1 else f"{n} {one}s"
+
+    held = []
+    if found["lots"]:
+        held.append(counted(found["lots"], "lot"))
+    if found["in_pool"]:
+        colors = f" ({counted(found['colors'], 'color')})" if found["colors"] else ""
+        held.append(f"its Warehouse Pool stock{colors}")
+    if recipes:
+        more = f" and {len(recipes) - 3} more" if len(recipes) > 3 else ""
+        held.append(
+            ("the recipe of " if len(recipes) == 1 else "the recipes of ")
+            + ", ".join(recipes[:3])
+            + more
+        )
+    if not held:
+        return build_response(True, {"question": ""})
+
+    return build_response(
+        True,
+        {
+            "question": (
+                f'"{old}" will be renamed to "{new}" everywhere:\n'
+                + "\n".join(f"- {h}" for h in held)
+                + "\n\nContinue only if it is the same product under a new name. "
+                "For a different product, cancel and add a new process: this one "
+                "then keeps its lots and stock."
+            )
+        },
+    )
+
+
 @rpc_method("saveProcess", mutation=True)
 @database.transactional
 def save_process(conn, cur, form_data):

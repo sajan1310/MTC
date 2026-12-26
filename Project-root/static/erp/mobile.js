@@ -15522,6 +15522,7 @@ MApp.Process = {
         otherProcessId: l.otherProcessId, myColor: l.myColor, theirColor: l.theirColor,
         myAxisKey: l.myAxisKey, theirAxisKey: l.theirAxisKey
       })));
+      if (!(await this.renameAgreed(formData))) return;
     }
 
     const saveBtn = document.getElementById('process-form-save-btn');
@@ -15535,6 +15536,22 @@ MApp.Process = {
     }
     if (MApp.Util.recordChanged(res)) this.open();
     if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Process'; }
+  },
+
+  // A new Output Item Name renames the goods already made under the old one,
+  // so that is asked first, in the words the desktop's Process form uses.
+  async renameAgreed(formData) {
+    const was = String(this.editingProcess.outputItemName || '').trim().toLowerCase();
+    if (!was || was === formData.outputItemName.toLowerCase()) return true;
+    let res = null;
+    try {
+      res = await MApp.Api.call('getOutputRenameQuestion', formData.processId, formData.outputItemName);
+    } catch { /* said below */ }
+    if (!res || !res.success) {
+      MApp.Toast.error(`Not saved: could not check what goes by the old output item name. ${(res && res.message) || 'Please try again.'}`);
+      return false;
+    }
+    return !res.data.question || window.confirm(res.data.question);
   },
 
   async deleteProcess() {

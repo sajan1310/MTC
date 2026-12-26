@@ -348,7 +348,10 @@
 // offline-cache.js and print-templates.js carry it.
 // v131: the Vendor Ledger lists wastage logged against the vendor. mobile.js
 // and print-templates.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v131';
+// v132: saving a process whose output item name was changed asks first, and
+// says which lots, stock and recipes would be renamed with it. mobile.js
+// carries it.
+const CACHE_NAME = 'erp-mobile-shell-v132';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

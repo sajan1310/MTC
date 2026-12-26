@@ -2549,6 +2549,26 @@ App.Process = {
     return links;
   },
 
+  // A new Output Item Name renames the goods already made under the old one,
+  // so that is asked first: typing another product over an existing process
+  // turned the first one's stock, lots and recipes into it. False when it
+  // can't be asked. After Cancel this never answers, and nothing is saved.
+  async renameAgreed(formData) {
+    const saved = App.State.globalProcesses.find(p => p.processId === formData.processId);
+    if (!saved?.outputItemName || App.Utils.sameText(saved.outputItemName, formData.outputItemName)) return true;
+    let question;
+    try {
+      const res = await Api.call('getOutputRenameQuestion', formData.processId, formData.outputItemName);
+      if (!res.success) throw new Error(res.message);
+      question = res.data.question;
+    } catch (err) {
+      App.Utils.showToast(`Not saved: could not check what goes by the old Output Item Name. ${err.message || 'Please try again.'}`, true);
+      return false;
+    }
+    if (!question) return true;
+    return new Promise(resolve => App.Utils.confirmAction(question, () => resolve(true)));
+  },
+
   delete(processId) {
     App.Utils.confirmAction(
       `Are you sure you want to delete process "${processId}"? This cannot be undone.`,
@@ -2621,6 +2641,8 @@ document.addEventListener('DOMContentLoaded', function () {
         formData.dispatchDifferentiator = heldAxes.differentiator;
       }
       const isEdit = !!formData.processId;
+
+      if (isEdit && !(await App.Process.renameAgreed(formData))) return;
 
       if (submitBtn) submitBtn.disabled = true;
 
