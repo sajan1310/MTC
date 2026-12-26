@@ -3,7 +3,7 @@
  * Production cards (asked 2026-12-12; desktop's Production Log shows the
  * same, production_inspection_tag.test.js).
  *
- * getProductionData sends each lot's inspection_service.stage() as
+ * getProductionList sends each lot's inspection_service.stage() as
  * inspectionStage (tests/erp/test_inspection.py). The card shows it under
  * the status chip in the Inspections sheet's colours, none for a lot with no
  * stage, and the Inspections sheet keeps the cards current as lots are

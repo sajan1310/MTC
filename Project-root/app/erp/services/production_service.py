@@ -867,7 +867,16 @@ _PRODUCTION_SELECT_COLS = """
     id, production_date, product_id, product_name, qty, assigned_by, assigned_to,
     status, remarks, custom_components, sheet_remarks, process_id, lot_number,
     contractor_rate, contractor_payable, extra_charge_type, extra_charge_amount,
-    output_item_name, components_consumed, color, color_breakdown
+    output_item_name, components_consumed, color, color_breakdown, row_version
+"""
+
+# The list without what only one opened lot needs. The materials alone were
+# 10 of the 12.8 MB every load of the list had grown to by 2026-12-26.
+_PRODUCTION_LIST_COLS = """
+    id, production_date, product_id, product_name, qty, assigned_by, assigned_to,
+    status, remarks, process_id, lot_number, contractor_rate, contractor_payable,
+    extra_charge_type, extra_charge_amount, output_item_name, color,
+    color_breakdown, row_version
 """
 
 
@@ -909,6 +918,8 @@ def _row_to_production_record(
     if inspection_stage is not None:
         record["inspectionStage"] = inspection_stage
         record["version"] = _lot_version(row, lot_refs)
+        record["brief"] = False
+        record["stamp"] = _stamp(row)
     return record
 
 
@@ -920,7 +931,14 @@ _NOT_ON_THE_LOT_FORM = (
     "contractor_rate",
     "contractor_payable",
     "extra_charge_amount",
+    "row_version",
 )
+
+
+def _stamp(row) -> str:
+    """Changes with every write to the lot. A phone keeps whole lots, and
+    uses one only while the list still says the same."""
+    return str(row["row_version"] or "")
 
 
 def _lot_version(row, lot_refs) -> str:
@@ -929,6 +947,15 @@ def _lot_version(row, lot_refs) -> str:
 
 
 def _production_record_fields(row, receipts, lot_refs) -> dict:
+    return {
+        **_production_list_fields(row, receipts, lot_refs),
+        "customComponents": row["custom_components"] or [],
+        "sheetRemarks": row["sheet_remarks"] or "",
+        "componentsConsumed": row["components_consumed"] or [],
+    }
+
+
+def _production_list_fields(row, receipts, lot_refs) -> dict:
     return {
         **_receipt_fields(row, receipts),
         "lotRefs": lot_refs or [],
@@ -942,8 +969,6 @@ def _production_record_fields(row, receipts, lot_refs) -> dict:
         "assignedTo": row["assigned_to"] or "",
         "status": row["status"] or "",
         "remarks": row["remarks"] or "",
-        "customComponents": row["custom_components"] or [],
-        "sheetRemarks": row["sheet_remarks"] or "",
         "processId": row["process_id"] or "",
         "lotNumber": row["lot_number"] or "",
         "contractorRate": float(row["contractor_rate"]),
@@ -951,14 +976,101 @@ def _production_record_fields(row, receipts, lot_refs) -> dict:
         "extraChargeType": row["extra_charge_type"] or "",
         "extraChargeAmount": float(row["extra_charge_amount"]),
         "outputItemName": row["output_item_name"] or "",
-        "componentsConsumed": row["components_consumed"] or [],
         "color": row["color"] or "",
         "colorBreakdown": row["color_breakdown"] or [],
     }
 
 
+def _newest_first(records) -> list:
+    records.sort(key=lambda r: (r["dateRaw"] or "", r["rowIdx"]), reverse=True)
+    return records
+
+
+@rpc_method("getProductionList")
+def get_production_list():
+    """Every lot as the Production list shows it, newest first.
+
+    `brief` says that this is not the whole lot: its materials, its saved
+    sheet and its `version` are left out, and getProductionLots has them.
+    There is no version here on purpose. A form filled from a brief lot would
+    save it without its materials, so one is never to be opened from it.
+    """
+    # Autocommit for the reason get_production_data gives.
+    with database.get_conn(
+        cursor_factory=psycopg2.extras.RealDictCursor, autocommit=True
+    ) as (
+        _conn,
+        cur,
+    ):
+        cur.execute(
+            f"SELECT {_PRODUCTION_LIST_COLS} FROM erp.production WHERE deleted_at IS NULL"
+        )
+        rows = cur.fetchall()
+        receipts_by_lot = lot_receipts.load_receipts(cur)
+        refs_by_lot = lot_reference_service.load_lot_refs(cur)
+        stages = _inspection_stages(cur, rows)
+
+    records = [
+        {
+            **_production_list_fields(
+                row, receipts_by_lot.get(row["id"]), refs_by_lot.get(row["id"])
+            ),
+            "inspectionStage": stages.get(row["id"], ""),
+            "brief": True,
+            "stamp": _stamp(row),
+        }
+        for row in rows
+    ]
+    return build_response(True, _newest_first(records))
+
+
+# The screens ask for 100 at a time; this only stops a call for everything.
+_MAX_LOTS_IN_FULL = 500
+
+
+@rpc_method("getProductionLots")
+def get_production_lots(row_idxs):
+    """The given lots in full, as getProductionData has them. One deleted
+    since the list was read is not among them."""
+    ids = sorted({int(i) for i in row_idxs or []})
+    if len(ids) > _MAX_LOTS_IN_FULL:
+        raise ValueError(f"Ask for at most {_MAX_LOTS_IN_FULL} lots at a time.")
+    with database.get_conn(
+        cursor_factory=psycopg2.extras.RealDictCursor, autocommit=True
+    ) as (
+        _conn,
+        cur,
+    ):
+        cur.execute(
+            f"SELECT {_PRODUCTION_SELECT_COLS} FROM erp.production "
+            "WHERE id = ANY(%s) AND deleted_at IS NULL",
+            (ids,),
+        )
+        records = _full_records(cur, cur.fetchall(), ids)
+    return build_response(True, _newest_first(records))
+
+
+def _full_records(cur, rows, lot_ids=None) -> list:
+    """`rows` as whole lots. `lot_ids` narrows what is read beside them."""
+    receipts_by_lot = lot_receipts.load_receipts(cur, lot_ids)
+    refs_by_lot = lot_reference_service.load_lot_refs(cur, lot_ids)
+    stages = _inspection_stages(cur, rows)
+    return [
+        _row_to_production_record(
+            row,
+            receipts_by_lot.get(row["id"]),
+            refs_by_lot.get(row["id"]),
+            stages.get(row["id"], ""),
+        )
+        for row in rows
+    ]
+
+
 @rpc_method("getProductionData")
 def get_production_data():
+    """Every lot in full. The screens read getProductionList since 2026-12-26;
+    this stays for the audit, and for a page opened before then, which would
+    save a lot without its materials if they were missing here."""
     # Autocommit: no transaction stays open while fetchall() turns every lot
     # and its components (8 MB of JSON by 2026-11) into Python. Postgres
     # ends a session left idle inside a transaction for 60 s, and on a cold
@@ -976,22 +1088,8 @@ def get_production_data():
         cur.execute(
             f"SELECT {_PRODUCTION_SELECT_COLS} FROM erp.production WHERE deleted_at IS NULL"
         )
-        rows = cur.fetchall()
-        receipts_by_lot = lot_receipts.load_receipts(cur)
-        refs_by_lot = lot_reference_service.load_lot_refs(cur)
-        stages = _inspection_stages(cur, rows)
-
-    records = [
-        _row_to_production_record(
-            row,
-            receipts_by_lot.get(row["id"]),
-            refs_by_lot.get(row["id"]),
-            stages.get(row["id"], ""),
-        )
-        for row in rows
-    ]
-    records.sort(key=lambda r: (r["dateRaw"] or "", r["rowIdx"]), reverse=True)
-    return build_response(True, records)
+        records = _full_records(cur, cur.fetchall())
+    return build_response(True, _newest_first(records))
 
 
 def _fetch_production_record(cur, row_idx):
@@ -1005,10 +1103,7 @@ def _fetch_production_record(cur, row_idx):
     row = cur.fetchone()
     if not row:
         return None
-    receipts = lot_receipts.load_receipts(cur, [row["id"]]).get(row["id"])
-    refs = lot_reference_service.load_lot_refs(cur, [row["id"]]).get(row["id"])
-    stage = _inspection_stages(cur, [row]).get(row["id"], "")
-    return _row_to_production_record(row, receipts, refs, stage)
+    return _full_records(cur, [row], [row["id"]])[0]
 
 
 @rpc_method("getProcessWipData")

@@ -688,7 +688,11 @@
 // bucket, with a box to tick at every quantity and a Checked by line; the
 // Production Sheet's save keeps each colour's own item. print-templates.js
 // and production.js are precached.
-const CACHE_NAME = 'erp-shell-v146';
+// v147: the Production tab opens on the list it already has and swaps in the
+// new one when it lands, and reads a list without every lot's materials
+// (getProductionList); a lot's own are read when it is opened or printed.
+// production.js, core.js, dashboard.js and styles.css are precached.
+const CACHE_NAME = 'erp-shell-v147';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

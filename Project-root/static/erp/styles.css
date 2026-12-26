@@ -3869,6 +3869,31 @@
     color: var(--warning-color);
   }
 
+  /* "Updating…" while a newer Production Log is on its way (production.js,
+     _showUpdating). It sits in the empty end of the sub-tab row above, and
+     takes no height, so nothing moves when it comes and goes. */
+  .list-updating-corner {
+    position: relative;
+    height: 0;
+  }
+
+  .list-updating {
+    position: absolute;
+    right: 0;
+    bottom: 32px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: #212529;
+    color: #fff;
+    font-size: 0.8rem;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .list-updating[hidden] {
+    display: none;
+  }
+
   /* A component quantity typed by hand (production.js, _markManualQty). It
      no longer follows the lot's colours and quantities, so it is marked
      apart from the recipe-derived figures beside it. */

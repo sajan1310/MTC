@@ -741,6 +741,11 @@ def summarize(items, removed=()) -> dict:
     }
 
 
+# What an inspection is once an admin has cleared it, or while one is asked
+# to look: stage() answers from the status alone.
+_SETTLED_STATUSES = (STATUS_CLEARED, STATUS_FLAGGED)
+
+
 def stage(status, summary) -> str:
     """The one word both apps show for where a lot's inspection stands."""
     if status == STATUS_CLEARED:
@@ -907,30 +912,29 @@ def load_stages(cur, lots) -> dict[int, str]:
     2026-12-12: every lot shows where its inspection stands, under its
     status).
 
-    `lots` are erp.production rows carrying id, status, custom_components
-    and components_consumed. A lot with no inspection is not_started -- a
-    Cancelled one is '', since there is nothing to inspect on it. Only lots
-    with an inspection are merged against their live sheet, which is what
-    getInspectionLots does for each of them; the rest cost nothing.
+    `lots` are erp.production rows carrying id and status. A lot with no
+    inspection is not_started -- a Cancelled one is '', since there is nothing
+    to inspect on it. A cleared or flagged inspection says its stage by itself.
+    Only one still under way is merged against the lot's live sheet, which is
+    what getInspectionLots does for each of them.
+
+    All of them used to be merged. By 2026-12-26 that was 523 checklists on
+    every load of the Production list, 511 of them of cleared lots, whose
+    merge stage() never looked at: a third of the time the list took.
     """
     lots = list(lots or [])
     if not lots:
         return {}
     cur.execute(
-        "SELECT id, production_id, status, baseline FROM erp.lot_inspections "
+        "SELECT id, production_id, status FROM erp.lot_inspections "
         "WHERE production_id = ANY(%s)",
         ([lot["id"] for lot in lots],),
     )
     inspections = {r["production_id"]: r for r in cur.fetchall()}
-    checks_by_inspection: dict[int, dict[str, dict]] = {}
-    if inspections:
-        cur.execute(
-            "SELECT inspection_id, item_key, result, fingerprint, snapshot "
-            "FROM erp.lot_inspection_checks WHERE inspection_id = ANY(%s) AND result = %s",
-            ([r["id"] for r in inspections.values()], CHECKED),
-        )
-        for r in cur.fetchall():
-            checks_by_inspection.setdefault(r["inspection_id"], {})[r["item_key"]] = r
+    under_way = [
+        r["id"] for r in inspections.values() if r["status"] not in _SETTLED_STATUSES
+    ]
+    summaries = _load_summaries(cur, under_way)
 
     stages: dict[int, str] = {}
     for lot in lots:
@@ -939,12 +943,42 @@ def load_stages(cur, lots) -> dict[int, str]:
             cancelled = _text(lot["status"]).lower() == "cancelled"
             stages[lot["id"]] = "" if cancelled else STAGE_NOT_STARTED
             continue
-        rows = sheet_rows(lot["custom_components"], lot["components_consumed"])
-        items, removed = merge_checklist(
-            rows, checks_by_inspection.get(inspection["id"], {}), inspection["baseline"]
+        stages[lot["id"]] = stage(
+            inspection["status"], summaries.get(inspection["id"], {})
         )
-        stages[lot["id"]] = stage(inspection["status"], summarize(items, removed))
     return stages
+
+
+def _load_summaries(cur, inspection_ids) -> dict[int, dict]:
+    """{inspection id: summarize()} of each one's ticks against its lot's
+    live sheet."""
+    if not inspection_ids:
+        return {}
+    cur.execute(
+        "SELECT i.id, i.baseline, p.custom_components, p.components_consumed "
+        "FROM erp.lot_inspections i JOIN erp.production p ON p.id = i.production_id "
+        "WHERE i.id = ANY(%s)",
+        (inspection_ids,),
+    )
+    sheets = cur.fetchall()
+    cur.execute(
+        "SELECT inspection_id, item_key, result, fingerprint, snapshot "
+        "FROM erp.lot_inspection_checks WHERE inspection_id = ANY(%s) AND result = %s",
+        (inspection_ids, CHECKED),
+    )
+    checks_by_inspection: dict[int, dict[str, dict]] = {}
+    for r in cur.fetchall():
+        checks_by_inspection.setdefault(r["inspection_id"], {})[r["item_key"]] = r
+    return {
+        r["id"]: summarize(
+            *merge_checklist(
+                sheet_rows(r["custom_components"], r["components_consumed"]),
+                checks_by_inspection.get(r["id"], {}),
+                r["baseline"],
+            )
+        )
+        for r in sheets
+    }
 
 
 def _start_inspection(cur, lot, rows) -> dict:

@@ -507,6 +507,7 @@ EXPENSIVE_RPC_METHODS = frozenset(
         "getStockAdjustmentHistory",
         "getItemLedgerData",
         "getProductionData",
+        "getProductionList",
         "getReadyToDispatchData",
         "getContractorLedgerData",
         "getBOMProductionData",

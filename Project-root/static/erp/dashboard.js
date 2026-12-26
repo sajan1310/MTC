@@ -1457,7 +1457,7 @@ App.Dashboard = {
 
   async openPipelineStage(processId) {
     App.Navigation.showTab('productionTab');
-    await App.Production.loadData();
+    await App.Production.loadData({ quiet: true });
     App.Production.openColorwiseSummaryModal(processId);
   },
 

@@ -164,6 +164,12 @@ const OfflineCache = (() => {
     });
   }
 
+  // Drops the copy kept of a list that nothing reads any more.
+  async function remove(method) {
+    await ready;
+    await change(STORE_NAME, store => { store.delete(method); });
+  }
+
   // ── Outbox (Phase 6 Round 3) ─────────────────────────────────────────
   // mutationId is settled once by the caller (see api.js's
   // Api.actionId) and stored here as-is -- it must be reused
@@ -324,7 +330,7 @@ const OfflineCache = (() => {
   }
 
   return {
-    open, get, put, signedIn, clearLists,
+    open, get, put, remove, signedIn, clearLists,
     outbox: {
       enqueue: outboxEnqueue,
       listPending: outboxListPending,

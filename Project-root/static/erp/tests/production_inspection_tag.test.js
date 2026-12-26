@@ -4,7 +4,7 @@
  * Lot Status (Inspection Pending, Inspection partially complete or
  * Inspected or needs admin review)").
  *
- * getProductionData sends each lot's inspection_service.stage() as
+ * getProductionList sends each lot's inspection_service.stage() as
  * inspectionStage (tested in tests/erp/test_inspection.py). This file holds
  * the screen's side: the words and colours under the status select, none
  * for a lot with no stage, and Production > Inspections keeping the tags

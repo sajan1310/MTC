@@ -442,8 +442,10 @@ App.Production = {
       if (res.success) {
         p.status = newStatus;
         selectEl.setAttribute('style', this.statusSelectStyle(newStatus));
-        // The row's received/balance figures follow the status.
-        if (res.data && res.data.row) this.patchRowInPlace(res.data.row);
+        // The row's received/balance figures follow the status. Without
+        // them the status alone, on the row as it is now: a refresh behind
+        // the list (loadData) may have put a new one in p's place.
+        this.patchRowInPlace((res.data && res.data.row) || { rowIdx: p.rowIdx, status: newStatus });
       } else {
         selectEl.value = previousStatus;
       }
@@ -471,9 +473,83 @@ App.Production = {
     return null;
   },
 
-  async loadData() {
+  // ── The list, and whole lots ─────────────────────────────────────────
+  // getProductionList leaves out what only an opened lot needs -- its
+  // materials, its saved sheet and its edit version -- and marks each lot
+  // `brief`. They were 10 of the 12.8 MB every opening of this tab waited
+  // for (2026-12-26). Whatever reads them, the lot form and the production
+  // sheets, asks for whole lots first: withWholeLots.
+
+  LOTS_PER_CALL: 100,
+
+  // Fills in the brief ones among `lots`, in place. Throws when it can't:
+  // a form or a sheet made from half a lot must never open.
+  async _fillIn(lots) {
+    const brief = lots.filter(p => p && p.brief);
+    for (let i = 0; i < brief.length; i += this.LOTS_PER_CALL) {
+      const some = brief.slice(i, i + this.LOTS_PER_CALL);
+      const res = await Api.call('getProductionLots', some.map(p => p.rowIdx));
+      if (!res || !res.success) throw new Error((res && res.message) || 'The server did not send the lot.');
+      const whole = new Map((res.data || []).map(r => [String(r.rowIdx), r]));
+      const gone = some.filter(p => !whole.has(String(p.rowIdx)));
+      if (gone.length) {
+        this.loadData({ quiet: true });
+        throw new Error(`Lot ${gone.map(p => p.lotNumber || p.rowIdx).join(', ')} is not there any more.`);
+      }
+      some.forEach(p => {
+        const row = whole.get(String(p.rowIdx));
+        // Its row too: what the lot says now may not be what the list said.
+        this.patchRowInPlace(row);
+        Object.assign(p, row);
+      });
+    }
+  },
+
+  // True once every one of `lots` is whole. False, with the reason on
+  // screen, when that failed.
+  async withWholeLots(lots) {
+    if (!lots.some(p => p && p.brief)) return true;
+    document.body.style.cursor = 'progress';
+    try {
+      await this._fillIn(lots);
+      return true;
+    } catch (err) {
+      App.Utils.showToast(`Could not load ${lots.length === 1 ? 'this lot' : 'these lots'}: ${err.message || 'no answer from the server'}`, true);
+      return false;
+    } finally {
+      document.body.style.cursor = '';
+    }
+  },
+
+  // Which load of the list is the newest, and how many saves have been
+  // answered since the page opened (the listener at the end of this file).
+  _listSeq: 0,
+  _listLoading: null,
+  _writes: 0,
+
+  // `quiet`: opening the tab again. The list read last time is shown at once
+  // and the new one takes its place when it lands, keeping whatever page,
+  // filters and ticks have been set by then. Without it, or with nothing
+  // read yet, the table says it is loading: after a save or a delete the old
+  // rows would look as if nothing had happened.
+  loadData(opts) {
+    const quiet = !!(opts && opts.quiet) && App.State.globalProduction.length > 0;
+    const seq = ++this._listSeq;
+    this._listLoading = this._loadList(seq, quiet);
+    return this._listLoading;
+  },
+
+  async _loadList(seq, quiet) {
     const tbody = document.getElementById('productionTableBody');
-    if (tbody) App.Utils.tableLoading(tbody, 10, 'Loading Production Logs...');
+    if (quiet) {
+      App.State.selectedProduction = [];
+      this.filterData(App.State.productionSearchTerm || '');
+      this.renderAllActivity();
+      this._showUpdating(true);
+    } else {
+      this._showUpdating(false);
+      if (tbody) App.Utils.tableLoading(tbody, 10, 'Loading Production Logs...');
+    }
 
     try {
       // Items Master is needed for more than the item pickers: component
@@ -481,7 +557,7 @@ App.Production = {
       // render time (_resolveDisplayNarration / _resolveDisplayUnit), so
       // without it every component falls back to its stored narration and
       // a blanket 'Pcs' unit.
-      const [, , , , response] = await Promise.all([
+      const lookups = [
         App.Process.ensureLoaded(),
         App.Color.ensureLoaded(),
         App.Item.ensureLoaded(),
@@ -494,25 +570,70 @@ App.Production = {
         // tagged at all, and Dispatch could never find it. Loading it here
         // (idempotent, cost-free, needs no BOM password) covers both the
         // Create and the Edit path, which are only reachable after this.
-        typeof App.BOM !== 'undefined' ? App.BOM.ensureProductListLoaded() : Promise.resolve(),
-        Api.call('getProductionData')
-      ]);
+        typeof App.BOM !== 'undefined' ? App.BOM.ensureProductListLoaded() : Promise.resolve()
+      ];
+      // A list asked for before a save and answered after it shows the lot
+      // as it was: ask again. Three times at most, for a busy moment.
+      let response;
+      for (let tries = 0; tries < 3; tries += 1) {
+        const writes = this._writes;
+        [response] = await Promise.all([Api.call('getProductionList'), ...lookups]);
+        // Overtaken by a later load, whose list is the one to show. Whoever
+        // waits for this one waits for that.
+        if (seq !== this._listSeq) return this._listLoading;
+        if (this._writes === writes) break;
+      }
       if (!response.success) {
         App.Utils.showToast(response.message, true);
-        App.Utils.tableError(tbody, response.message);
+        if (!quiet) App.Utils.tableError(tbody, response.message);
         return;
       }
-      App.State.globalProduction = response.data;
-      App.State.productionCurrentPage = 1;
       App.State.productionSortBy = App.State.productionSortBy || 'dateDesc';
-      App.State.selectedProduction = [];
       this.updateColumnFilterIcons();
-      this.filterData(App.State.productionSearchTerm || '');
+      if (quiet) {
+        this._replaceList(response.data);
+      } else {
+        App.State.globalProduction = response.data;
+        App.State.productionCurrentPage = 1;
+        App.State.selectedProduction = [];
+        this.filterData(App.State.productionSearchTerm || '');
+      }
       this.renderAllActivity();
     } catch (err) {
-      App.Utils.tableError(tbody, err && err.message);
-      App.Utils.showToast(err.message || 'Failed to load production logs', true);
+      if (seq !== this._listSeq) return this._listLoading;
+      if (quiet) {
+        App.Utils.showToast(`The production list could not be refreshed and may be out of date: ${err.message || 'no answer from the server'}`, true);
+      } else {
+        App.Utils.tableError(tbody, err && err.message);
+        App.Utils.showToast(err.message || 'Failed to load production logs', true);
+      }
+    } finally {
+      if (seq === this._listSeq) this._showUpdating(false);
     }
+  },
+
+  // Puts a fresh list under the operator's hands: same page, same filters,
+  // ticks kept on the lots still there. The table is left alone when its
+  // rows come out the same, so an open status box is not shut for nothing.
+  _replaceList(rows) {
+    const shown = () => this._pageItems().map(p => this.rowHtml(p, App.State.globalProduction.indexOf(p))).join('');
+    const before = shown();
+    const total = App.State.filteredProduction.length;
+    const page = App.State.productionCurrentPage;
+
+    App.State.globalProduction = rows;
+    const there = new Set(rows.map(p => String(p.rowIdx)));
+    App.State.selectedProduction = App.State.selectedProduction.filter(key => there.has(String(key)));
+    this._applyFilters();
+    App.State.productionCurrentPage = App.Utils.clampPage(page, App.State.filteredProduction.length, App.State.productionRowsPerPage);
+    if (App.State.filteredProduction.length !== total || shown() !== before) this.renderTable();
+    else this.updateBulkButtons();
+  },
+
+  // Says that a newer list is on its way.
+  _showUpdating(on) {
+    const el = document.getElementById('productionUpdating');
+    if (el) el.hidden = !on;
   },
 
   switchSubTab(id) {
@@ -629,7 +750,14 @@ App.Production = {
 
   filterData(searchTerm) {
     App.State.productionSearchTerm = searchTerm || '';
-    const term = String(searchTerm || '').toLowerCase().trim();
+    this._applyFilters();
+    App.State.productionCurrentPage = 1;
+    this.renderTable();
+  },
+
+  // The lots the search, the column filters and the dates leave, sorted.
+  _applyFilters() {
+    const term = String(App.State.productionSearchTerm || '').toLowerCase().trim();
     const base = term
       ? App.State.globalProduction.filter(p => {
         const haystack = [p.date, p.lotNumber, p.outputItemName, p.color, p.productId, p.productName, p.status, p.assignedBy, p.assignedTo, p.remarks].join(' ');
@@ -643,8 +771,6 @@ App.Production = {
     App.State.filteredProduction = this.applyColumnFilters(base)
       .filter(p => App.Utils.inDateRange(p.dateRaw, p.date, range.from, range.to));
     this.sortFiltered();
-    App.State.productionCurrentPage = 1;
-    this.renderTable();
   },
 
   // Computes the value list for a column's filter dropdown. Status uses
@@ -1366,6 +1492,12 @@ App.Production = {
     return m ? m[2] : key;
   },
 
+  // The lots on the page showing.
+  _pageItems() {
+    const { filteredProduction, productionCurrentPage: cur, productionRowsPerPage: rpp } = App.State;
+    return filteredProduction.slice((cur - 1) * rpp, cur * rpp);
+  },
+
   renderTable() {
     const tbody = document.getElementById('productionTableBody');
     if (!tbody) return;
@@ -1381,8 +1513,7 @@ App.Production = {
     if (emptyState) emptyState.style.display = 'none';
 
     const { filteredProduction, productionCurrentPage: cur, productionRowsPerPage: rpp } = App.State;
-    const start = (cur - 1) * rpp;
-    const pageItems = filteredProduction.slice(start, start + rpp);
+    const pageItems = this._pageItems();
 
     const selectAllChk = document.getElementById('selectAllProduction');
     if (selectAllChk) {
@@ -1404,7 +1535,7 @@ App.Production = {
 
   // Where each lot's inspection stands, as a tag under its status (asked
   // 2026-12-12). The stage is inspection_service.stage()'s word, which
-  // getProductionData sends as inspectionStage. "All checked" -- every item
+  // getProductionList sends as inspectionStage. "All checked" -- every item
   // ticked, not yet cleared -- reads as partially complete: the inspection
   // is not done until the lot is cleared. A Cancelled lot that was never
   // inspected has no stage and no tag. Colours are the Inspections list's.
@@ -1481,7 +1612,7 @@ App.Production = {
 
   // Patches one already-loaded row's data + its rendered <tr> after an
   // Edit Lot save, instead of a full loadData() reload (a full
-  // getProductionData round-trip + rebuilding every row's HTML), which
+  // getProductionList round-trip + rebuilding every row's HTML), which
   // flashes "Loading Production Logs..." over the whole table and resets
   // scroll position on every single-row edit.
   //
@@ -1846,16 +1977,13 @@ App.Production = {
   // different table layout depending on whether it was reached through "Print
   // Sheet" or "Print Selected". There is one layout now, and Download PDFs
   // shares it too.
-  bulkPrint() {
+  async bulkPrint() {
     if (typeof App.Print === 'undefined') {
       App.Utils.notPortedYet('Printing');
       return;
     }
 
-    const selected = App.State.selectedProduction;
-    if (selected.length === 0) return;
-
-    const lots = App.State.globalProduction.filter(p => App.Selection.isSelected(selected, String(p.rowIdx)));
+    const lots = this._selectedLots();
     if (lots.length === 0) return;
 
     const container = document.getElementById('print-production-sheet-container');
@@ -1863,6 +1991,7 @@ App.Production = {
       console.warn('[Print] Production sheet container not found');
       return;
     }
+    if (lots.some(p => p.brief) && !(await this.withWholeLots(lots))) return;
 
     // The dialog may have a sheet open behind this; put it back afterwards so
     // printing a selection does not change what the user is looking at.
@@ -1897,7 +2026,9 @@ App.Production = {
   // from "Download PDFs" had a different table layout from the one you got
   // from "Print Sheet" for the very same lot.
   async bulkDownloadPDF() {
-    const documents = this._selectedSheetDocuments();
+    const lots = this._selectedLots();
+    if (lots.some(p => p.brief) && !(await this.withWholeLots(lots))) return;
+    const documents = this._selectedSheetDocuments(lots);
     if (!documents.length) return;
     await App.Print.downloadMany(documents, App.Print.bulkZipName('PRD'),
       { buttonId: 'btnBulkDownloadPdfProduction' });
@@ -1905,22 +2036,26 @@ App.Production = {
 
   // "Share Selected" -- the same files, handed to the share sheet.
   async bulkShare() {
-    const documents = this._selectedSheetDocuments();
+    const lots = this._selectedLots();
+    if (lots.some(p => p.brief) && !(await this.withWholeLots(lots))) return;
+    const documents = this._selectedSheetDocuments(lots);
     if (!documents.length) return;
     await App.Print.shareMany(documents, App.Print.bulkZipName('PRD'),
       { buttonId: 'btnBulkShareProduction' });
   },
 
+  _selectedLots() {
+    const selected = App.State.selectedProduction || [];
+    if (selected.length === 0) return [];
+    return App.State.globalProduction.filter(p => App.Selection.isSelected(selected, String(p.rowIdx)));
+  },
+
   // The selected lots' sheets as separately-named documents, [] when there
-  // is nothing to export.
+  // is nothing to export. `lots` are whole ones (withWholeLots).
   //
   // Sequential on purpose -- every iteration reuses the one shared container,
   // so overlapping builds would interleave and corrupt each other's output.
-  _selectedSheetDocuments() {
-    const selected = App.State.selectedProduction;
-    if (!selected || selected.length === 0) return [];
-
-    const lots = App.State.globalProduction.filter(p => App.Selection.isSelected(selected, String(p.rowIdx)));
+  _selectedSheetDocuments(lots = this._selectedLots()) {
     if (lots.length === 0) return [];
 
     const container = document.getElementById('print-production-sheet-container');
@@ -2023,14 +2158,10 @@ App.Production = {
           const res = await Api.mutate('refreshProductionComponentsFromItemsMaster');
           App.Utils.showToast(res.message, !res.success);
           if (res.success) {
-            // Captured BEFORE the reload -- currentProductionSheet.idx is an
-            // index into globalProduction, which loadData() replaces
-            // wholesale, so the open sheet is re-found by its stable
-            // rowIdx afterwards instead.
             const openSheetKey = this._openProductionSheetRowKey();
             if (typeof App.Item !== 'undefined') await App.Item.loadData();
             await this.loadData();
-            this._rerenderOpenProductionSheet(openSheetKey);
+            await this._rerenderOpenProductionSheet(openSheetKey);
           }
         } catch (err) {
           App.Utils.showToast(err.message || 'Failed to refresh production lots from Items Master', true);
@@ -2046,16 +2177,21 @@ App.Production = {
 
   // The stable rowIdx of the lot whose Production Sheet dialog is
   // currently open, or null if the dialog is closed. Used to re-render
-  // that sheet after a refresh: currentProductionSheet.idx is a position
-  // in globalProduction, which loadData() replaces wholesale, so the
-  // position can point at a different lot (or nothing) afterwards.
+  // that sheet after a refresh.
   _openProductionSheetRowKey() {
     const modalEl = document.getElementById('productionSheetModal');
     if (!modalEl || !modalEl.classList.contains('show')) return null;
-    const sheet = App.State.currentProductionSheet;
-    if (!sheet || sheet.idx === undefined || sheet.idx === null) return null;
-    const p = App.State.globalProduction[sheet.idx];
+    const p = this._lotOfSheet(App.State.currentProductionSheet);
     return p ? String(p.rowIdx) : null;
+  },
+
+  // The lot a sheet was made for, as the list has it now. Found by the lot
+  // and not by its place in the list: a refresh behind the open dialog can
+  // move every lot along by one, and Save would write this sheet onto the
+  // lot that took its place.
+  _lotOfSheet(sheet) {
+    if (!sheet || !sheet.rowKey) return null;
+    return (App.State.globalProduction || []).find(p => String(p.rowIdx) === sheet.rowKey) || null;
   },
 
   // Repaints an already-open Production Sheet dialog from the freshly
@@ -2063,11 +2199,13 @@ App.Production = {
   // the sheet the operator is looking at instead of only on the next
   // reopen. No-op when the dialog is closed (it rebuilds from scratch on
   // every open anyway) or when the lot is no longer present.
-  _rerenderOpenProductionSheet(rowKey) {
+  async _rerenderOpenProductionSheet(rowKey) {
     if (!rowKey) return;
-    const idx = (App.State.globalProduction || []).findIndex(r => String(r.rowIdx) === String(rowKey));
-    if (idx === -1) return;
-    this._populateProductionSheetData(App.State.globalProduction[idx], idx);
+    const p = (App.State.globalProduction || []).find(r => String(r.rowIdx) === String(rowKey));
+    if (!p) return;
+    if (p.brief && !(await this.withWholeLots([p]))) return;
+    if (this._openProductionSheetRowKey() !== String(rowKey)) return;
+    this._populateProductionSheetData(p);
   },
 
   // Trims floating-point noise (e.g. 0.1 * 3 = 0.30000000000000004) for
@@ -8095,7 +8233,11 @@ App.Production = {
       const partReceived = (Number(lot.receivedQty) || 0) > 0;
       return { judged: !partReceived, completed: false, partReceived, drawn };
     }
-    (lot.componentsConsumed || []).forEach(c => {
+    // Its materials from the lot the form was opened with, if the list has
+    // been read again since: a listed lot carries none.
+    const opened = this._formLot;
+    const whole = lot.brief && opened && String(opened.rowIdx) === String(rowIdx) ? opened : lot;
+    (whole.componentsConsumed || []).forEach(c => {
       const src = this._stockSourceOf(c);
       if (src) drawn.set(src.key, (drawn.get(src.key) || 0) + this._qtyInStockUnit(c));
     });
@@ -8612,6 +8754,14 @@ App.Production = {
     if (!p) return;
 
     const seq = ++this._compLoadSeq;
+    if (p.brief) {
+      const whole = await this.withWholeLots([p]);
+      if (seq !== this._compLoadSeq) return;
+      // Closed, not left as it was: moving on from the lot before this one
+      // may have stopped that one halfway through filling the form.
+      if (!whole) { safeModalHide('editProductionModal'); return; }
+    }
+    this._formLot = p;
     this._resetProcDataCache();
     App.LotRef?.reset();
 
@@ -8871,11 +9021,16 @@ App.Production = {
   // requirement (e.g. a substitution), without touching the lot's real
   // saved consumption record.
 
-  viewProductionSheet(idx) {
+  async viewProductionSheet(idx) {
     const p = App.State.globalProduction[idx];
     if (!p) return;
 
-    this._populateProductionSheetData(p, idx);
+    // Only the last sheet asked for opens.
+    const seq = this._sheetSeq = (this._sheetSeq || 0) + 1;
+    if (p.brief && !(await this.withWholeLots([p]))) return;
+    if (seq !== this._sheetSeq) return;
+
+    this._populateProductionSheetData(p);
 
     const modalEl = document.getElementById('productionSheetModal');
     if (modalEl && typeof bootstrap !== 'undefined') {
@@ -8889,11 +9044,9 @@ App.Production = {
   // reuse the exact same rich rendering (Common table + Per-Color matrix,
   // including Pool-sourced per-color components -- see
   // groupComponentsForSheet) for every selected lot in turn, without
-  // flashing the modal open/closed once per lot. `idx` is only used to
-  // remember this lot's position for the popup's own Save/Reset/Add
-  // actions (see currentProductionSheet); a bulk-export caller that never
-  // touches those can pass it undefined.
-  _populateProductionSheetData(p, idx) {
+  // flashing the modal open/closed once per lot. `p` is a whole lot
+  // (withWholeLots).
+  _populateProductionSheetData(p) {
     // This lot's own recorded consumption (set when it was logged) is
     // the source of truth -- production lots are tied to a Process
     // recipe, not a Product BOM, so there is no BOM to fall back to.
@@ -8927,7 +9080,7 @@ App.Production = {
     // PRESENTATION only: which of those groups are real colors, and which
     // are packing/variant sub-groups. See _isColorGroupName.
     App.State.currentProductionSheet = {
-      idx, lotQty: p.qty, defaultComponents, colors,
+      rowKey: String(p.rowIdx), lotQty: p.qty, defaultComponents, colors,
       lotColor: p.color || '', lotNumber: p.lotNumber,
       // The operator's own Output Item Name -- this is what the exported
       // PDF is named after, so it has to travel with the sheet.
@@ -9573,9 +9726,11 @@ App.Production = {
 
   // Persists the customized component list + remarks with this production lot.
   async saveProductionSheet() {
-    const state = App.State.currentProductionSheet;
-    const p = state ? App.State.globalProduction[state.idx] : null;
-    if (!p) return;
+    const p = this._lotOfSheet(App.State.currentProductionSheet);
+    if (!p) {
+      App.Utils.showToast('This lot is not in the list any more, so its sheet was not saved.', true);
+      return;
+    }
 
     const { components, remarks } = this.serializeProductionSheet();
 
@@ -9794,6 +9949,10 @@ App.Production = {
 // the flat Common table with the (Round 13: always-empty for a
 // guard-passing process) Per-Color Matrix and Pool Color Group tables,
 // same shape source submits.
+// A save anywhere in the app makes a list still on its way out of date
+// (App.Production._loadList). Api.mutate says when one has been answered.
+document.addEventListener('app:mutation', () => { App.Production._writes += 1; });
+
 document.addEventListener('DOMContentLoaded', function () {
   const prodForm = document.getElementById('productionForm');
   if (!prodForm) return;

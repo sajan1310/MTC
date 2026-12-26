@@ -269,7 +269,7 @@ describe('Create/Edit Production Lot form: Product tag dropdown', () => {
     ];
     global.Api = {
       call: jest.fn().mockImplementation(method =>
-        Promise.resolve(method === 'getProductionData'
+        Promise.resolve(method === 'getProductionList'
           ? { success: true, data: [] }
           : { success: true, data: products })),
     };
@@ -401,7 +401,7 @@ describe('Create/Edit Production Lot form: opened from the Dashboard tile', () =
 
     await App.Production.openCreateModal();
 
-    expect(Api.call).not.toHaveBeenCalledWith('getProductionData');
+    expect(Api.call).not.toHaveBeenCalledWith('getProductionList');
     expect(App.State.globalItems).toEqual(items);
     const productOptions = Array.from(document.querySelectorAll('#productionProductId option')).map(o => o.value);
     expect(productOptions).toEqual(['', 'P-001']);

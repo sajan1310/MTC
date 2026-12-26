@@ -362,7 +362,11 @@
 // v135: the Materials List puts each item in one place, from its own pool
 // bucket, with a box to tick at every quantity and a Checked by line.
 // mobile.js and print-templates.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v135';
+// v136: Production opens on the list this phone already has and swaps in the
+// new one when it lands; the list comes without every lot's materials
+// (getProductionList), and the phone keeps those of open and recent lots.
+// mobile.js and offline-cache.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v136';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so
