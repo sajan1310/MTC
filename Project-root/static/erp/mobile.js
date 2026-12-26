@@ -13811,12 +13811,13 @@ MApp.MaterialsList = {
         <div class="mb-matlist-name">${e(l.itemName)}${sub(join(l.size, bucket ? l.bucket : '', l.narration))}</div>
         <div class="mb-matlist-qty">${qty(l)}</div>
       </div>`).join('');
-    // The printed page's matrix, as a list: each item with its total, then
-    // a line per colour with what it is in that colour (its tag).
+    // The printed page's matrix, as a list: each item with its total (one
+    // per unit when its colours are in two), then a line per colour with
+    // what it is in that colour (its tag). Common is what every colour shares.
     const matrixRows = m => m.rows.map(r => `
       <div class="mb-matlist-row">
         <div class="mb-matlist-name">${e(r.name)}${sub(join(r.size, r.narration))}</div>
-        <div class="mb-matlist-qty">${r.total ? qty(r.total) : ''}</div>
+        <div class="mb-matlist-qty">${(r.totals || []).map(qty).join(' + ')}</div>
       </div>${m.columns.filter(c => r.cells.has(c.key)).map(c => r.cells.get(c.key).map(l => `
       <div class="mb-matlist-row mb-matlist-colour">
         <div class="mb-matlist-name">${e(c.label)}${l.tag ? ` <span class="mb-matlist-tag">(${e(l.tag)})</span>` : ''}</div>
@@ -18398,7 +18399,9 @@ MApp.SheetGrouping = {
     kept.forEach((t, i) => {
       if (i === 0) { out = t.text; return; }
       const sep = kept[i - 1].sep;
-      out += /^[-_]$/.test(sep) ? `-${t.text}` : ` ${t.text}`;
+      // A point or a slash between two kept words stays: "MEGWHEEL-2.80"
+      // rejoined with a space read as "MEGWHEEL-2 80".
+      out += /^[-_]$/.test(sep) ? `-${t.text}` : /^[./]$/.test(sep) ? `${sep}${t.text}` : ` ${t.text}`;
     });
     out = out.trim();
     return out || raw;

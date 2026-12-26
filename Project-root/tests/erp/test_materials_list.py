@@ -152,12 +152,11 @@ def test_the_days_lots_for_the_contractor_are_added_up(erp_app, erp_client, name
     assert [lot["lotNumber"] for lot in data["lots"]] == [first, second]
     assert data["date"] == "2031-03-14"
     assert _lines(data["stock"]) == {(n["seat"], "20 inch", "", ""): (15, "Pcs")}
-    # A pool item Items Master does not have shows no unit, as on the
-    # Production Sheet.
+    # The pool counts pieces, recorded with a unit or not.
     assert _lines(data["pool"]) == {
-        (n["frame"], "", "", ""): (2, ""),
-        (n["frame"], "", "Blue", ""): (4, ""),
-        (n["frame"], "", "Red", ""): (9, ""),
+        (n["frame"], "", "", ""): (2, "Pcs"),
+        (n["frame"], "", "Blue", ""): (4, "Pcs"),
+        (n["frame"], "", "Red", ""): (9, "Pcs"),
     }
     assert data["other"] == []
     seat_line = data["stock"][0]
@@ -245,7 +244,7 @@ def test_a_saved_sheet_is_what_the_lot_needs(erp_app, erp_client, names):
         (n["seat"], "20 inch", "", ""): (12, "Pcs"),
         (n["spoke"], "", "", ""): (36, "Pcs"),
     }
-    assert _lines(data["pool"]) == {(n["frame"], "", "Red", ""): (10, "")}
+    assert _lines(data["pool"]) == {(n["frame"], "", "Red", ""): (10, "Pcs")}
     assert _lines(data["other"]) == {(n["odd"], "", "", ""): (3, "")}
 
 
@@ -300,19 +299,101 @@ def test_a_pool_item_is_in_pieces_whatever_its_base_unit(erp_app, erp_client, na
 
 
 def test_a_different_specification_is_a_different_line(erp_app, erp_client, names):
+    """Of an item Items Master does not know -- a pool item, whose
+    specification is the lot's own."""
     n = names
-    _item(erp_client, n["spoke"], "26 inch")
     _lot(
         erp_app,
         n["contractor"],
         [
-            _component(n["spoke"], 36, "26 inch", narration="Zinc"),
-            _component(n["spoke"], 36, "26 inch", narration="Chrome"),
-            _component(n["spoke"], 36, "26 inch", narration="zinc"),
+            _component(n["frame"], 36, source="POOL", narration="Zinc"),
+            _component(n["frame"], 36, source="POOL", narration="Chrome"),
+            _component(n["frame"], 36, source="POOL", narration="zinc"),
         ],
     )
-    stock = _list(erp_client, n["contractor"])["stock"]
-    assert [(x["narration"], x["qty"]) for x in stock] == [("Chrome", 36), ("Zinc", 72)]
+    pool = _list(erp_client, n["contractor"])["pool"]
+    assert [(x["narration"], x["qty"]) for x in pool] == [("Chrome", 36), ("Zinc", 72)]
+
+
+def test_an_items_master_item_has_the_specification_items_master_gives_it(
+    erp_app, erp_client, names
+):
+    """As the Production Sheet shows it. A lot keeps a copy from the day it
+    was logged: lots from before the narration changed printed the old
+    text, and the item as two lines (CRYSTA-RIM-PAPER---ORANGE, 3 Dec)."""
+    n = names
+    _ok(
+        _rpc(
+            erp_client,
+            "saveItem",
+            [{"itemName": n["spoke"], "itemSize": "26 inch", "itemNarration": "Zinc"}],
+            mutation=True,
+        )
+    )
+    _item(erp_client, n["seat"], "20 inch")  # no narration at all
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(n["spoke"], 36, "26 inch", narration="Chrome (old)"),
+            _component(n["seat"], 10, "20 inch", narration='LOVE MAHARAJA (8")'),
+        ],
+    )
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(n["spoke"], 36, "26 inch"),
+            _component(n["seat"], 5, "20 inch"),
+        ],
+    )
+    assert _lines(_list(erp_client, n["contractor"])["stock"]) == {
+        (n["seat"], "20 inch", "", ""): (15, "Pcs"),
+        (n["spoke"], "26 inch", "", "Zinc"): (72, "Pcs"),
+    }
+
+
+def test_each_row_draws_on_its_own_bucket(erp_app, erp_client, names):
+    """LOT-FTD024-0005 drew one mudguard from three buckets, every row
+    COMMON: the list put all 20 on Red, the first row's bucket."""
+    n = names
+    _lot(
+        erp_app,
+        n["contractor"],
+        [
+            _component(n["frame"], 10, source="POOL", poolColor="Red"),
+            _component(n["frame"], 5, source="POOL", poolColor="Orange"),
+            _component(n["frame"], 5, source="POOL", poolColor="Blue"),
+        ],
+    )
+    pool = _list(erp_client, n["contractor"])["pool"]
+    assert [(x["bucket"], x["qty"]) for x in pool] == [
+        ("Blue", 5),
+        ("Orange", 5),
+        ("Red", 10),
+    ]
+
+
+def test_a_checklist_row_borrows_from_its_own_component():
+    """The second row of one item, size and colour (key "#2") is the second
+    such component -- for the inspection's stock column and photo too."""
+    from app.erp.services import inspection_service as service
+
+    consumed = [
+        _component("Mudguard", qty, source="POOL", poolColor=colour)
+        for qty, colour in ((10, "Red"), (5, "Orange"), (5, "Blue"))
+    ]
+    rows = service.sheet_rows([], consumed)
+    recorded = service._recorded_components(consumed)
+    assert [r["key"] for r in rows] == ["mudguard||", "mudguard||#2", "mudguard||#3"]
+    assert [service._component_for(recorded, r)["poolColor"] for r in rows] == [
+        "Red",
+        "Orange",
+        "Blue",
+    ]
+    # A saved sheet with more such rows than the lot recorded borrows the first.
+    extra = {"itemName": "Mudguard", "size": "", "color": "", "key": "mudguard||#4"}
+    assert service._component_for(recorded, extra)["poolColor"] == "Red"
 
 
 def test_lines_sort_by_item_then_size_as_numbers(erp_app, erp_client, names):
@@ -455,6 +536,9 @@ def test_it_belongs_to_the_production_page():
         # A longer Color Master name goes first, and words between stay joined.
         ("Grip Sky Blue Long", "Grip Long"),
         ("Grip-Sky-Blue-Long", "Grip-Long"),
+        # A point or a slash inside a figure stays: "2.80" is a tyre width.
+        ("MEGWHEEL-2.80---BLUE", "MEGWHEEL-2.80"),
+        ("Chain Cover 14/16 Blue", "Chain Cover 14/16"),
         # Nothing left is the name itself.
         ("White", "White"),
     ],

@@ -91,7 +91,9 @@ test('the header is one band: no address, the contractor beside the title, the l
   expect(text).toContain('Ramesh Kumar');
   expect(text).toContain('14/03/2031');
   expect(text).toMatch(/Lots\s*2/);
-  expect(text).not.toMatch(/LUDHIANA|Contractor|Date/);
+  // The band itself: Date is the sign-off's, at the foot of the page.
+  const band = page.querySelector('.materials-list-page').firstElementChild.textContent;
+  expect(band).not.toMatch(/LUDHIANA|Contractor|Date/);
 });
 
 test('a logo replaces the company name, at a fixed height', () => {
@@ -197,7 +199,7 @@ test('coloured items print as a matrix: a column per colour, the tag under each 
   const all = tables(page);
   // Lots, the Stock list (COMMON items, first), the Stock matrix, the pool matrix.
   expect(all).toHaveLength(4);
-  expect(body(all[1])).toEqual([['1', 'Spoke', '300', 'Pcs']]);
+  expect(body(all[1])).toEqual([['1', 'Spoke', '300', 'Pcs', '']]);
 
   expect(heads(all[2])).toEqual(['Item', 'BLUE-SKY BLUE / BCP', 'RED-BLACK / BCP', 'Total']);
   expect(body(all[2])).toEqual([
@@ -236,7 +238,7 @@ test('colours that never share an item get tables of their own; one item using b
   expect(body(all[1])[0]).toEqual(['Seat', '–', '–', `1${NBSP}Pcs`, `1${NBSP}Pcs`, `2${NBSP}Pcs`]);
 });
 
-test('a matrix of one colour has no total, and a row in two units totals nothing', () => {
+test('a matrix of one colour has no total, and a row in two units totals each unit', () => {
   const page = render({
     ...LIST,
     stock: [
@@ -253,8 +255,11 @@ test('a matrix of one colour has no total, and a row in two units totals nothing
   // Rows keep the server's order (it sorts them).
   expect(body(redBlue)).toEqual([
     ['Primer', '–', `2${NBSP}Ltr`, `2${NBSP}Ltr`],
-    ['Grip', `1${NBSP}Dozen`, `4${NBSP}Pcs`, '–']
+    ['Grip', `1${NBSP}Dozen`, `4${NBSP}Pcs`, `4${NBSP}Pcs1${NBSP}Dozen`]
   ]);
+  // One under the other, in the order the units come.
+  const gripTotal = [...redBlue.querySelectorAll('tbody tr')][1].lastElementChild.innerHTML;
+  expect(gripTotal).toContain('4&nbsp;Pcs<br>1&nbsp;Dozen');
 });
 
 test('more colours than the type allows split a matrix; a split row prints its total once, the tables before point down', () => {
@@ -287,7 +292,7 @@ test('once the page needs the room, narrow things sit side by side: a short list
   const grids = [...page.querySelectorAll('div[style*="display:grid"]')];
   expect(grids).toHaveLength(1);
   const [left, right] = [...grids[0].children];
-  expect(body(left)).toEqual([['1', 'Chain Guard', `18${NBSP}Pcs`]]);
+  expect(body(left)).toEqual([['1', 'Chain Guard', `18${NBSP}Pcs`, '']]);
   expect(heads(right)).toEqual(['Item', 'Blue', 'Red', 'Total']);
   // Four colours are too many for half the page: full width, on its own.
   const big = tables(page).find(t => heads(t).includes('A'));
@@ -308,10 +313,105 @@ test('materialsListParts is the page\'s grouping, for the tablet\'s list too', (
   const [m] = parts.matrices;
   // Colours and rows match whatever their case; each keeps its first spelling.
   expect(m.columns).toEqual([{ key: 'blue', label: 'BLUE' }, { key: 'red', label: 'Red' }]);
-  expect(m.rows.map(r => [r.name, r.size, r.total])).toEqual([
-    ['Seat', '', null],
-    ['Seat', '20 inch', { qty: 4, unit: 'Pcs' }]
+  expect(m.rows.map(r => [r.name, r.size, r.total, r.totals])).toEqual([
+    ['Seat', '', null, [{ qty: 5, unit: 'Pcs' }, { qty: 1, unit: 'Set' }]],
+    ['Seat', '20 inch', { qty: 4, unit: 'Pcs' }, [{ qty: 4, unit: 'Pcs' }]]
   ]);
   // One colour holding the item in two units keeps both.
   expect(m.rows[0].cells.get('red').map(l => l.unit)).toEqual(['Pcs', 'Set']);
+});
+
+// ── Checked against (2026-12-26: "inspector will be asked to check the
+// materials from this list") ──────────────────────────────────────────
+
+test('an item every colour shares and also has a matrix row goes into that row, under Common', () => {
+  // Mohan, 26 Dec: one lot's rims are COMMON, another's Black.
+  const lots = [{ lotNumber: 'LOT-RF20-0108' }, { lotNumber: 'LOT-RF20ZB-0029' }];
+  const parts = PrintTemplates.materialsListParts([
+    line('RIM---BLACK', 80, { size: '20 inch', lots: ['LOT-RF20ZB-0029'] }),
+    line('Spoke', 300),
+    cell('RIM---BLACK', 'Black', 6, { size: '20 inch', lots: ['LOT-RF20-0108'] }),
+    cell('RIM---BLACK', 'Black', 120, { size: '14 inch', lots: ['LOT-RF20-0108'] })
+  ], lots);
+  // The rim is in one place; the spoke, which no colour uses, stays listed.
+  expect(parts.flat.map(l => l.itemName)).toEqual(['Spoke']);
+  const [m] = parts.matrices;
+  expect(m.columns).toEqual([{ key: '', label: 'Common' }, { key: 'black', label: 'Black' }]);
+  expect(m.rows.map(r => [r.size, r.total])).toEqual([
+    ['20 inch', { qty: 86, unit: 'Pcs' }],
+    ['14 inch', { qty: 120, unit: 'Pcs' }]
+  ]);
+  expect(m.rows[0].cells.get('')[0].qty).toBe(80);
+
+  // Printed: one matrix with a Common column, and the row's total.
+  const all = tables(render({ ...LIST, lots, stock: [
+    line('RIM---BLACK', 80, { size: '20 inch', lots: ['LOT-RF20ZB-0029'] }),
+    cell('RIM---BLACK', 'Black', 6, { size: '20 inch', lots: ['LOT-RF20-0108'] })
+  ], pool: [] }));
+  expect(heads(all[1])).toEqual(['Item', 'Common', 'Black', 'Total']);
+  expect(body(all[1])).toEqual([['RIM BLACK 20 inch', `80${NBSP}Pcs`, `6${NBSP}Pcs`, `86${NBSP}Pcs`]]);
+});
+
+test('Common ties no colours together: each matrix with such a row gets its own Common column', () => {
+  const parts = PrintTemplates.materialsListParts([
+    line('Grip', 5), line('Bell', 2),
+    cell('Grip', 'Red', 1), cell('Bell', 'Green', 1)
+  ], LIST.lots);
+  expect(parts.flat).toEqual([]);
+  expect(parts.matrices.map(m => m.columns.map(c => c.label))).toEqual([['Common', 'Red'], ['Common', 'Green']]);
+});
+
+test('a frame-and-rim colour prints under its frame colour when that is a column too', () => {
+  // Anil, 22 Dec: the 14 and 20 inch lots are "Blue-White / Black", the 16
+  // inch lot "Blue-White"; the same seat was 25 in one column, 10 in another.
+  const parts = PrintTemplates.materialsListParts([
+    cell('Seat', 'Blue-White / Black', 25, { itemName: 'Seat BLUE-WHITE', tag: 'BLUE-WHITE', lots: ['LOT-PNT-0041'] }),
+    cell('Seat', 'Blue-White', 10, { itemName: 'Seat BLUE-WHITE', tag: 'BLUE-WHITE', lots: ['LOT-PNT-0042'] }),
+    cell('Seat', 'Red-White / Black', 25, { itemName: 'Seat RED-WHITE', tag: 'RED-WHITE', lots: ['LOT-PNT-0041'] }),
+    cell('Fitted Frame', 'Blue-White / Black', 15, { bucket: 'Blue-White / Black', tag: 'Blue-White / Black' })
+  ], LIST.lots);
+  const [m] = parts.matrices;
+  expect(m.columns.map(c => c.label)).toEqual(['Blue-White', 'Red-White / Black']);
+  const [seat, frame] = m.rows;
+  // One seat, one line: added up, both lots named; its tag only repeated
+  // the column, so it is left off.
+  expect(seat.cells.get('blue-white')).toEqual([
+    expect.objectContaining({ qty: 35, tag: '', lots: ['LOT-PNT-0041', 'LOT-PNT-0042'] })
+  ]);
+  expect(seat.cells.get('red-white / black')[0].tag).toBe('RED-WHITE');
+  // A pool cell still says which bucket it draws on.
+  expect(frame.cells.get('blue-white')[0].tag).toBe('Blue-White / Black');
+
+  // With no plain frame colour, the rims tell the columns apart.
+  const apart = PrintTemplates.materialsListParts([
+    cell('Seat', 'Blue-White / Black', 5), cell('Seat', 'Blue-White / Grey', 5)
+  ], LIST.lots);
+  expect(apart.matrices[0].columns.map(c => c.label)).toEqual(['Blue-White / Black', 'Blue-White / Grey']);
+  // "B/T Green" is one colour, not a frame and a rim.
+  const bt = PrintTemplates.materialsListParts([cell('Seat', 'B/T Green', 5), cell('Seat', 'B', 5)], LIST.lots);
+  expect(bt.matrices[0].columns.map(c => c.label)).toEqual(['B', 'B/T Green']);
+});
+
+test('a tag that only repeats its column is left off', () => {
+  const page = render({ ...LIST, stock: [], pool: [
+    cell('Fitted Rim 16 inch', 'Black', 24, { bucket: 'Black', tag: 'Black' }),
+    cell('Fitted Rim 16 inch', 'Blue', 4, { bucket: 'Black', tag: 'Black' })
+  ] });
+  expect(body(tables(page)[1])).toEqual([['Fitted Rim 16 inch', `24${NBSP}Pcs`, `4${NBSP}Pcs(Black)`, `28${NBSP}Pcs`]]);
+});
+
+test('every quantity has a box to tick, and the page ends with who checked it', () => {
+  const page = render({
+    ...LIST,
+    stock: [line('Spoke', 300), cell('Seat', 'Red', 2), cell('Seat', 'Blue', 3)],
+    pool: [line('Mudguard', 40, { bucket: 'Red', unit: '' })]
+  });
+  const boxes = page.querySelectorAll('span[style*="border:1.5px solid"]');
+  // Spoke, the two seat cells and the mudguard; never a total.
+  expect(boxes).toHaveLength(4);
+  const all = tables(page);
+  expect(heads(all[1]).at(-1)).toBe('✓');
+  expect([...all[2].querySelectorAll('tbody td')].at(-1).querySelector('span[style*="border:1.5px"]')).toBeNull();
+  const foot = page.querySelector('.materials-list-page').lastElementChild;
+  expect([...foot.children].map(c => c.textContent.trim())).toEqual(['Checked by', 'Signature', 'Date']);
 });

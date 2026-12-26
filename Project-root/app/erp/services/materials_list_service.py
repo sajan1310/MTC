@@ -29,11 +29,20 @@ Per-Color Components do (asked 2026-12-12). The colour is the sheet row's
 own (inspection_service._color_key): its colour group, blank for COMMON,
 which every colour of the lot shares. A pool line is also one bucket
 (`bucket`): the bucket its rows draw on (production_service
-._pool_bucket_color), blank for COMMON, which draws on any colour.
+._pool_bucket_color), blank for COMMON, which draws on any colour. Each row
+takes the bucket of its own component, so a lot drawing one item from three
+buckets lists three lines (inspection_service._component_for).
 
-Quantities are added in the item's Base Unit, the unit Stock and the
-Warehouse Pool count in and the Production Sheet labels its figures with: a
-row in another unit (2 Dozen) is converted first, as the inspection's stock
+The specification is Items Master's, as the Production Sheet shows it
+(production.js _resolveDisplayNarration): a lot keeps a copy from the day it
+was logged, and lots logged before the item's narration changed printed the
+old text, and one item as two lines. Only an item Items Master does not know
+(a pool item) keeps the lot's own.
+
+Quantities are added in the item's Base Unit, the unit Stock counts in and
+the Production Sheet labels its figures with, and a pool item's in pieces,
+the unit the Warehouse Pool counts in (items_service.pool_unit_info): a row
+in another unit (2 Dozen) is converted first, as the inspection's stock
 column and the pool's own debit do. A row that cannot be converted stays a
 line of its own, in its own unit, rather than being added to the wrong
 thing.
@@ -117,13 +126,22 @@ def _tokens(text) -> list[tuple[str, str]]:
     ]
 
 
-def _join(kept: list[tuple[str, str]]) -> str:
+def _join(kept: list[tuple[str, str]], points: bool = False) -> str:
+    """`points`: a point or a slash between two words stays, as the strip
+    keeps it ("MEGWHEEL-2.80", not "MEGWHEEL-2 80"); a tag still joins on
+    hyphens alone, as _cellItemTag does."""
     out = ""
     for i, (word, _sep) in enumerate(kept):
         if i == 0:
             out = word
+            continue
+        sep = kept[i - 1][1]
+        if _JOINER.fullmatch(sep):
+            out += "-" + word
+        elif points and sep in (".", "/"):
+            out += sep + word
         else:
-            out += ("-" if _JOINER.fullmatch(kept[i - 1][1]) else " ") + word
+            out += " " + word
     return out.strip()
 
 
@@ -149,7 +167,7 @@ def _strip_colours(item_name, vocab) -> str:
         for tok, gone, low in zip(tokens, drop, lower)
         if not gone and low not in words
     ]
-    return _join(kept) or raw
+    return _join(kept, points=True) or raw
 
 
 def _cell_tag(row_label, item_name) -> str:
@@ -259,23 +277,26 @@ def _classify(cur, lots_rows, unit_maps) -> list[tuple[str, str]]:
 def _in_base_unit(row, source, unit_maps) -> tuple[float, str]:
     """The row's quantity and the unit it is then in: the item's Base Unit
     whenever it can be, or pieces for a pool item (items_service.
-    pool_unit_info)."""
+    pool_unit_info). A pool row is in pieces with or without a unit: one
+    lot's "Pcs" beside another's blank split one bucket into two lines."""
     name = row["itemName"]
-    size = row["size"] if source != "pool" else ""
-    key = f"{name.lower()}|{size.lower()}"
-    known = key in unit_maps["items"]
-    info = (
-        items_service.pool_unit_info(unit_maps["items"], unit_maps["units"], name)
-        if source == "pool"
-        else items_service.lookup_item_unit_info(unit_maps["items"], name, size)
-    )
     unit = _text(row.get("unit"))
     qty = float(row.get("qty") or 0)
-    if not unit:
-        # A saved sheet's row: its figure is already in the Base Unit.
-        return qty, info["baseUnit"] if known else ""
-    if not known and source == "":
-        return qty, unit
+    if source == "pool":
+        if not unit:
+            return qty, "Pcs"
+        info = items_service.pool_unit_info(
+            unit_maps["items"], unit_maps["units"], name
+        )
+    else:
+        size = row["size"]
+        known = f"{name.lower()}|{size.lower()}" in unit_maps["items"]
+        info = items_service.lookup_item_unit_info(unit_maps["items"], name, size)
+        if not unit:
+            # A saved sheet's row: its figure is already in the Base Unit.
+            return qty, info["baseUnit"] if known else ""
+        if not known and source == "":
+            return qty, unit
     try:
         return (
             units_service.convert_qty_to_base_unit(qty, unit, info, unit_maps["units"]),
@@ -293,6 +314,7 @@ def build_list(cur, lots) -> dict:
         "items": items_service.get_item_unit_info_map(cur),
         "units": units_service.get_units_map(cur),
     }
+    master = items_service.get_item_master_refresh_map(cur)
     lots_rows = [
         (lot, row)
         for lot in lots
@@ -306,13 +328,15 @@ def build_list(cur, lots) -> dict:
     ):
         section = source or "other"
         qty, unit = _in_base_unit(row, source, unit_maps)
+        known = master.get(f"{row['itemName'].lower()}|{row['size'].lower()}")
+        narration = known["narration"] if known else row["narration"]
         key = (
             section,
             row["itemName"].lower(),
             row["size"].lower(),
             row["color"].lower(),
             bucket.lower(),
-            row["narration"].lower(),
+            narration.lower(),
             unit.lower(),
         )
         line = lines.get(key)
@@ -322,7 +346,7 @@ def build_list(cur, lots) -> dict:
                 "size": row["size"],
                 "color": row["color"],
                 "bucket": bucket,
-                "narration": row["narration"],
+                "narration": narration,
                 "qty": 0.0,
                 "unit": unit,
                 "lots": [],

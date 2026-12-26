@@ -2287,6 +2287,12 @@ const PrintTemplates = {
   // A list too long for one page even at the smallest setting takes the
   // fewest pages it can, at the largest type that still needs no more.
   //
+  // It is read by whoever checks the materials against it (2026-12-26:
+  // "inspector will be asked to check the materials from this list"):
+  // every quantity has a box to tick, an item is in one place with one
+  // total (see materialsListParts), a row whose cells are in two units
+  // totals each unit, and the page ends with Checked by / Signature / Date.
+  //
   // The type is 35% larger than it first was (2026-12-14: "the print out is
   // very small to read"): 18px at most, 11px at least. The page is marked
   // data-fits-itself, so the print paths' column-count density tiers
@@ -2303,71 +2309,127 @@ const PrintTemplates = {
   // One section's lines as the page lays them out; the tablet's on-screen
   // list reads them too. `flat` is the lines every colour shares, in order.
   // `matrices` is [{ columns: [{ key, label }], rows }], a row being
-  // { name, size, narration, cells, total }: `cells` maps a colour's key to
-  // its lines (more than one only when one colour holds the same item in
-  // two units or buckets), and `total` is { qty, unit } when every cell is
-  // in one unit, else null. Two colours share a matrix when some row uses
-  // both, directly or through another row -- the Production Sheet's
-  // clusterMatrixTables -- so lots in colours that never meet do not widen
-  // each other's table with dashes. Columns go lot by lot, in the order of
-  // `lots` (the list's own, each line naming its lots), then by name: when
-  // one item ties two lots into one matrix, each lot's colours still sit
-  // together rather than interleaved by spelling. Matrices go lot by lot
-  // too.
+  // { name, size, narration, cells, totals, total }: `cells` maps a column's
+  // key to its lines (more than one only when one column holds two items, or
+  // one item in two units or buckets), `totals` is the row's quantity per
+  // unit, in the order the units first appear, and `total` is that one total
+  // when every cell is in one unit, else null. Two colours share a matrix
+  // when some row uses both, directly or through another row -- the
+  // Production Sheet's clusterMatrixTables -- so lots in colours that never
+  // meet do not widen each other's table with dashes. Columns go lot by lot,
+  // in the order of `lots` (the list's own, each line naming its lots), then
+  // by name: when one item ties two lots into one matrix, each lot's colours
+  // still sit together rather than interleaved by spelling. Matrices go lot
+  // by lot too.
+  //
+  // Made to be checked against (2026-12-26), so each thing is in one place:
+  //  - A line every colour shares whose item also has a matrix row is put in
+  //    that row, in a Common column (key ''), first. Printed apart, one
+  //    lot's COMMON rims and another's Black ones were two lines on two
+  //    tables (Mohan, 26 Dec 2026: 80 RIM---BLACK 20 inch in the list and 6
+  //    more under Black). Common joins no colours into one matrix: each
+  //    matrix that has such a row gets it.
+  //  - A frame-and-rim colour ("Blue-White / Black") is printed under its
+  //    frame colour when that colour is a column of its own: Anil's 22 Dec
+  //    packing had the same seat under "Blue-White / Black" (14 and 20 inch)
+  //    and "Blue-White" (16 inch), eight columns where four said it. Only
+  //    then, so "Blue-White / Black" and "Blue-White / Grey" stay apart.
+  //  - One item in one column is one line, its lots added together.
+  //  - A tag that only repeats its column's name ("(Black)" under Black) is
+  //    left off.
   materialsListParts(lines, lots) {
     const key = v => String(v == null ? '' : v).trim().toLowerCase();
     const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+    const COMMON = '';
     const lotAt = new Map((lots || []).map((l, i) => [key(l.lotNumber), i]));
+    const itemKey = l => [l.itemName, l.size, l.narration].map(key).join('|');
+    const colours = new Set((lines || []).map(l => key(l.color)).filter(Boolean));
+    const columnOf = colour => {
+      const frame = colour.split(' / ')[0].trim();
+      return frame !== colour && colours.has(key(frame)) ? frame : colour;
+    };
+    // Into a cell, adding to the same item in the same bucket and unit.
+    const addTo = (row, ck, l) => {
+      if (!row.cells.has(ck)) row.cells.set(ck, []);
+      const cell = row.cells.get(ck);
+      const at = cell.findIndex(o => key(o.itemName) === key(l.itemName) &&
+        key(o.bucket) === key(l.bucket) && key(o.unit) === key(l.unit));
+      if (at === -1) { cell.push(l); return; }
+      const o = cell[at];
+      cell[at] = {
+        ...o,
+        qty: Math.round(((Number(o.qty) || 0) + (Number(l.qty) || 0)) * 1e4) / 1e4,
+        lots: [...new Set([...(o.lots || []), ...(l.lots || [])])]
+      };
+    };
+    const shared = [];
     const flat = [];
     const rows = [];
     const rowByKey = new Map();
+    const rowOfItem = new Map();
     const labels = new Map();
     const firstLot = new Map();
     (lines || []).forEach(l => {
       const colour = String(l.color || '').trim();
-      if (!colour) { flat.push(l); return; }
-      const ck = key(colour);
-      if (!labels.has(ck)) labels.set(ck, colour);
+      if (!colour) { shared.push(l); return; }
+      const column = columnOf(colour);
+      const ck = key(column);
+      if (!labels.has(ck)) labels.set(ck, column);
       const at = Math.min(Infinity, ...(l.lots || []).map(n => lotAt.has(key(n)) ? lotAt.get(key(n)) : Infinity));
       firstLot.set(ck, Math.min(firstLot.has(ck) ? firstLot.get(ck) : Infinity, at));
       const name = String(l.row || l.itemName || '').trim();
       const rk = [name, l.size, l.narration].map(key).join('|');
       let row = rowByKey.get(rk);
       if (!row) {
-        row = { name, size: l.size || '', narration: l.narration || '', cells: new Map(), total: null };
+        row = { name, size: l.size || '', narration: l.narration || '', cells: new Map(), totals: [], total: null };
         rowByKey.set(rk, row);
         rows.push(row);
       }
-      if (!row.cells.has(ck)) row.cells.set(ck, []);
-      row.cells.get(ck).push(l);
+      addTo(row, ck, l);
+      if (!rowOfItem.has(itemKey(l))) rowOfItem.set(itemKey(l), { row, line: l });
+    });
+    shared.forEach(l => {
+      const hit = rowOfItem.get(itemKey(l));
+      if (!hit) { flat.push(l); return; }
+      // Its tag is what the row's other cells of this item say -- or, for a
+      // pool line, its own bucket, which for a COMMON draw is none.
+      const tag = String(hit.line.bucket || '').trim() ? String(l.bucket || '') : String(hit.line.tag || '');
+      addTo(hit.row, COMMON, tag === String(l.tag || '') ? l : { ...l, tag });
     });
 
     const parent = new Map([...labels.keys()].map(k => [k, k]));
     const find = k => { while (parent.get(k) !== k) k = parent.get(k); return k; };
     rows.forEach(row => {
-      const all = [...row.cells.values()].flat();
-      if (new Set(all.map(l => key(l.unit))).size === 1) {
-        const qty = all.reduce((sum, l) => sum + (Number(l.qty) || 0), 0);
-        row.total = { qty: Math.round(qty * 1e4) / 1e4, unit: all[0].unit || '' };
-      }
-      const keys = [...row.cells.keys()];
+      const byUnit = new Map();
+      row.cells.forEach((cell, ck) => {
+        const label = ck === COMMON ? 'Common' : labels.get(ck);
+        cell.forEach((l, i) => {
+          if (key(l.tag) && key(l.tag) === key(label)) cell[i] = { ...l, tag: '' };
+          if (!byUnit.has(key(l.unit))) byUnit.set(key(l.unit), { qty: 0, unit: l.unit || '' });
+          byUnit.get(key(l.unit)).qty += Number(l.qty) || 0;
+        });
+      });
+      row.totals = [...byUnit.values()].map(t => ({ qty: Math.round(t.qty * 1e4) / 1e4, unit: t.unit }));
+      row.total = row.totals.length === 1 ? row.totals[0] : null;
+      const keys = [...row.cells.keys()].filter(k => k !== COMMON);
       keys.forEach(k => { const a = find(keys[0]), b = find(k); if (a !== b) parent.set(b, a); });
     });
     const clusters = new Map();
     rows.forEach(row => {
-      const root = find(row.cells.keys().next().value);
+      const root = find([...row.cells.keys()].find(k => k !== COMMON));
       if (!clusters.has(root)) clusters.set(root, { keys: new Set(), rows: [] });
       const cluster = clusters.get(root);
       cluster.rows.push(row);
       row.cells.forEach((_lines, k) => cluster.keys.add(k));
     });
     // Matrices go lot by lot too, then in the order of their first row.
-    const lotOf = c => Math.min(...[...c.keys].map(k => firstLot.get(k)));
+    const lotOf = c => Math.min(...[...c.keys].filter(k => k !== COMMON).map(k => firstLot.get(k)));
     const matrices = [...clusters.values()]
       .sort((a, b) => (lotOf(a) - lotOf(b)) || 0)
       .map(c => ({
-        columns: [...c.keys].map(k => ({ key: k, label: labels.get(k) }))
-          .sort((a, b) => (firstLot.get(a.key) - firstLot.get(b.key)) || natural(a.label, b.label)),
+        columns: [...c.keys].map(k => ({ key: k, label: k === COMMON ? 'Common' : labels.get(k) }))
+          .sort((a, b) => ((b.key === COMMON) - (a.key === COMMON)) ||
+            (firstLot.get(a.key) - firstLot.get(b.key)) || natural(a.label, b.label)),
         rows: c.rows
       }));
     return { flat, matrices };
@@ -2458,6 +2520,12 @@ const PrintTemplates = {
     // the figure.
     const qtyText = q => esc(fmtQty(q.qty)) + (q.unit ? '&nbsp;' + esc(q.unit) : '');
     const dash = `<span style="color:${INK_MUTED};font-weight:400;">&#8211;</span>`;
+    // The box ticked beside a quantity once it is checked: drawn, not a
+    // character, so every print engine has it.
+    const box = (t, o = {}) => {
+      const side = Math.round(t.qty * 0.72);
+      return `<span style="display:inline-block;width:${side}px;height:${side}px;border:1.5px solid ${INK_PRIMARY};border-radius:2px;box-sizing:border-box;vertical-align:-2px;${o.gap ? 'margin-right:4px;' : ''}background:#fff;${EXACT}"></span>`;
+    };
 
     const heading = (s, t) => `<div style="font-size:${t.font}px;line-height:${t.line}px;font-weight:800;color:${BRAND};text-transform:uppercase;letter-spacing:0.7px;margin:0 0 3px 0;">${esc(s.title)} <span style="color:${INK_MUTED};font-weight:700;">(${s.count})</span>${s.count ? '' : ` <span style="color:${INK_MUTED};font-weight:400;font-style:italic;text-transform:none;letter-spacing:0;">none</span>`}</div>`;
 
@@ -2472,14 +2540,16 @@ const PrintTemplates = {
       const showUnit = lines.some(l => String(l.unit || '').trim());
       const head = th('#', t, { align: 'right', fit: true }) + th('Item', t) +
         cols.map(c => th(c.label, t)).join('') +
-        th('Qty', t, { align: 'right', fit: true }) + (showUnit ? th('Unit', t, { fit: true }) : '');
+        th('Qty', t, { align: 'right', fit: true }) + (showUnit ? th('Unit', t, { fit: true }) : '') +
+        th('&#10003;', t, { align: 'center', fit: true });
       const body = lines.map((l, i) => {
         const zebra = i % 2 === 1;
         return '<tr>' + td(String(i + 1), t, { align: 'right', fit: true, zebra }) +
           td(nameHtml(l.itemName), t, { strong: true, bold: true, zebra }) +
           cols.map(c => td(esc(c.get(l) || ''), t, { zebra })).join('') +
           td(esc(fmtQty(l.qty)), t, { align: 'right', fit: true, strong: true, bold: true, qty: true, zebra }) +
-          (showUnit ? td(esc(l.unit || ''), t, { fit: true, zebra }) : '') + '</tr>';
+          (showUnit ? td(esc(l.unit || ''), t, { fit: true, zebra }) : '') +
+          td(box(t), t, { align: 'center', fit: true, zebra }) + '</tr>';
       }).join('');
       return table(head, body);
     };
@@ -2487,12 +2557,14 @@ const PrintTemplates = {
     // Half a page wide: the details ride beside the name, the unit beside
     // the quantity. Numbered straight on from the left half.
     const halfTable = (s, lines, from, t) => {
-      const head = th('#', t, { align: 'right', fit: true }) + th('Item', t) + th('Qty', t, { align: 'right', fit: true });
+      const head = th('#', t, { align: 'right', fit: true }) + th('Item', t) + th('Qty', t, { align: 'right', fit: true }) +
+        th('&#10003;', t, { align: 'center', fit: true });
       const body = lines.map((l, i) => {
         const zebra = i % 2 === 1;
         return '<tr>' + td(String(from + i + 1), t, { align: 'right', fit: true, zebra }) +
           td(`<span style="font-weight:700;color:${INK_PRIMARY};">${nameHtml(l.itemName)}</span>${small(details(l.size, s.bucket ? l.bucket : '', l.narration), t)}`, t, { zebra }) +
-          td(qtyText(l), t, { align: 'right', fit: true, strong: true, bold: true, qty: true, zebra }) + '</tr>';
+          td(qtyText(l), t, { align: 'right', fit: true, strong: true, bold: true, qty: true, zebra }) +
+          td(box(t), t, { align: 'center', fit: true, zebra }) + '</tr>';
       }).join('');
       return table(head, body);
     };
@@ -2523,7 +2595,7 @@ const PrintTemplates = {
     // Production Sheet tags its cells.
     const cellHtml = (cellLines, t) => cellLines.map((l, i) => {
       const tag = String(l.tag || '').trim();
-      return `<div style="white-space:nowrap;font-weight:700;color:${INK_PRIMARY};font-size:${t.qty}px;line-height:${t.line}px;${i ? `margin-top:2px;padding-top:2px;border-top:1px dotted ${GRID_STRONG};` : ''}">${qtyText(l)}</div>` +
+      return `<div style="white-space:nowrap;font-weight:700;color:${INK_PRIMARY};font-size:${t.qty}px;line-height:${t.line}px;${i ? `margin-top:2px;padding-top:2px;border-top:1px dotted ${GRID_STRONG};` : ''}">${box(t, { gap: true })}${qtyText(l)}</div>` +
         (tag ? `<div style="font-size:${t.small}px;line-height:1.15;font-weight:700;color:${INK_MUTED};">(${esc(tag)})</div>` : '');
     }).join('');
 
@@ -2546,7 +2618,9 @@ const PrintTemplates = {
         }).join('');
         if (m.total) {
           let total = `<span style="color:${INK_MUTED};font-weight:400;">&#8595;</span>`;
-          if (m.totalHere(r)) total = r.total ? qtyText(r.total) : dash;
+          if (m.totalHere(r)) {
+            total = r.total ? qtyText(r.total) : (r.totals || []).map(qtyText).join('<br>') || dash;
+          }
           cells += td(`<div style="white-space:nowrap;">${total}</div>`, t, { align: 'right', strong: true, bold: true, qty: true, zebra });
         }
         return `<tr>${cells}</tr>`;
@@ -2641,6 +2715,15 @@ const PrintTemplates = {
   </div>
   <div style="height:2px;background:${BRAND};margin:0 0 8px 0;${EXACT}"></div>`;
 
+    // Who checked the materials, and when: three ruled blanks under the
+    // lists. display:table, as the header, for WeasyPrint.
+    const signOff = t => `<div style="display:table;width:100%;table-layout:fixed;margin:${t.gap + 6}px 0 0 0;">` +
+      [['Checked by', 40], ['Signature', 34], ['Date', 26]].map(([label, width], i) =>
+        `<div style="display:table-cell;width:${width}%;padding-right:${i < 2 ? 16 : 0}px;">` +
+        `<div style="display:table;width:100%;"><div style="display:table-cell;width:1px;white-space:nowrap;padding-right:6px;font-size:${t.font}px;line-height:${t.line + 6}px;font-weight:700;color:${INK_PRIMARY};">${label}</div>` +
+        `<div style="display:table-cell;border-bottom:1px solid ${INK_PRIMARY};"></div></div></div>`).join('') +
+      '</div>';
+
     // Every text-bearing element sets its own colour: the desktop preview
     // sits in the page's own DOM, and in the dark theme it would otherwise
     // inherit near-white text onto this white paper.
@@ -2648,6 +2731,7 @@ const PrintTemplates = {
   ${header}
   ${lotsHtml(t)}
   ${sections.map(s => sectionHtml(s, t)).join('')}
+  ${signOff(t)}
 </div>`;
 
     const host = typeof document !== 'undefined' ? document.body : null;

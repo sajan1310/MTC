@@ -4798,7 +4798,9 @@ App.Production = {
     kept.forEach((t, i) => {
       if (i === 0) { out = t.text; return; }
       const sep = kept[i - 1].sep;
-      out += /^[-_]$/.test(sep) ? `-${t.text}` : ` ${t.text}`;
+      // A point or a slash between two kept words stays: "MEGWHEEL-2.80"
+      // rejoined with a space read as "MEGWHEEL-2 80".
+      out += /^[-_]$/.test(sep) ? `-${t.text}` : /^[./]$/.test(sep) ? `${sep}${t.text}` : ` ${t.text}`;
     });
     out = out.trim();
     return out || raw;
@@ -9362,7 +9364,9 @@ App.Production = {
       const tagHtml = tag
         ? `<div class="small fw-semibold text-muted text-end prod-sheet-color-tag" data-color="${escapeHtml(color)}" title="${escapeHtml(tagTitle)}">(${escapeHtml(tag)})</div>`
         : '';
-      return `<td><input type="number" class="form-control form-control-sm text-end prod-sheet-color-qty" data-color="${escapeHtml(color)}" value="${display}" step="any" min="0" placeholder="-">${tagHtml}</td>`;
+      // data-item: the literal item, which serializeProductionSheet saves
+      // for this colour in place of the row's label.
+      return `<td><input type="number" class="form-control form-control-sm text-end prod-sheet-color-qty" data-color="${escapeHtml(color)}" data-item="${escapeHtml(cellItemName || '')}" value="${display}" step="any" min="0" placeholder="-">${tagHtml}</td>`;
     };
 
     let html = `<tr>
@@ -9542,11 +9546,19 @@ App.Production = {
 
       const size = row.querySelector('.prod-sheet-size')?.value.trim() || '';
       const narration = row.querySelector('.prod-sheet-narration')?.value.trim() || '';
+      // Each colour saves the item it really uses (its input's data-item),
+      // not the row's label. A row folds "Maharaja-SEAT---PINK-WHITE" and
+      // "Maharaja-SEAT---SeaGreen-WHITE" under one label no Items Master
+      // item has, and saving the label left the lot's sheet -- its
+      // inspection checklist and its Materials List -- with neither seat:
+      // both fell under "Other Items" with no unit. A name typed over the
+      // label is the item for every colour, as before.
+      const renamed = nameInput.value.trim() !== nameInput.defaultValue.trim();
 
       row.querySelectorAll('.prod-sheet-color-qty').forEach(input => {
         if (input.value === '') return;
         components.push({
-          itemName,
+          itemName: (!renamed && String(input.dataset.item || '').trim()) || itemName,
           size,
           narration,
           color: input.dataset.color || '',
