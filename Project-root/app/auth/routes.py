@@ -27,6 +27,7 @@ from oauthlib.oauth2 import WebApplicationClient
 from requests.adapters import HTTPAdapter
 from requests.exceptions import HTTPError, RequestException
 from urllib3.util.retry import Retry
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from flask_limiter.util import get_remote_address
 from flask_mail import Connection as FlaskMailConnection
@@ -463,6 +464,10 @@ def _login_account_key() -> str:
     return "acct:" + hashlib.sha256(email.encode("utf-8")).hexdigest()[:32]
 
 
+# Made the way every stored hash is, so checking against it takes as long.
+_NO_ACCOUNT = generate_password_hash(secrets.token_urlsafe(32))
+
+
 def _login_address_limit() -> str:
     return current_app.config.get("RATELIMIT_LOGIN_PER_ADDRESS", "30 per minute")
 
@@ -522,11 +527,20 @@ def api_login():
             f"[AUTH] DB lookup failed, continuing to fallback if enabled: {type(e).__name__}: {e}"
         )
 
-    if row and row.get("password_hash"):
-        from werkzeug.security import check_password_hash
+    # The check runs for every address, against a hash nobody has the password
+    # of when there is no account or it has none. It takes about 0.1 s, so
+    # skipping it answered an unknown address twenty times faster than a known
+    # one and told a stranger who has an account here.
+    stored_hash = row.get("password_hash") if row else None
+    try:
+        password_matches = check_password_hash(stored_hash or _NO_ACCOUNT, password)
+    except Exception as e:
+        current_app.logger.error(f"[AUTH] Password check failed: {e}")
+        password_matches = False
 
+    if stored_hash:
         try:
-            if check_password_hash(row["password_hash"], password):
+            if password_matches:
                 user_obj = User(row)
                 login_user(user_obj, remember=remember)
                 session.permanent = bool(remember)
@@ -538,7 +552,7 @@ def api_login():
                 )
                 return jsonify({"success": True, "redirect_url": url_for("main.home")})
         except Exception as e:
-            current_app.logger.error(f"[AUTH] Password check failed: {e}")
+            current_app.logger.error(f"[AUTH] Sign-in failed: {e}")
 
     # Demo fallback in dev/test
     if current_app.debug or current_app.config.get("TESTING"):
@@ -625,8 +639,6 @@ def api_signup():
                     jsonify({"error": "An account with this email already exists."}),
                     409,
                 )
-
-            from werkzeug.security import generate_password_hash
 
             password_hash = generate_password_hash(password)
             cur.execute(
@@ -817,8 +829,6 @@ def api_reset_password():
     ok, msg = _validate(password)
     if not ok:
         return jsonify({"error": msg}), 400
-
-    from werkzeug.security import generate_password_hash
 
     try:
         with database.get_conn(cursor_factory=psycopg2.extras.DictCursor) as (
