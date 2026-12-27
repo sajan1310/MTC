@@ -165,6 +165,17 @@ _OAUTH_ERROR_MESSAGES = {
     "pass": "That link does not work, or no longer. Open the company from My Companies again.",
 }
 
+# What Google can answer instead of a sign-in code (RFC 6749, 4.1.2.1).
+_GOOGLE_ERRORS = (
+    "access_denied",
+    "invalid_request",
+    "invalid_scope",
+    "server_error",
+    "temporarily_unavailable",
+    "unauthorized_client",
+    "unsupported_response_type",
+)
+
 # Google's OpenID discovery document, cached per process.
 # (fetched_at_monotonic, document) or None.
 _GOOGLE_CFG_CACHE: tuple[float, dict] | None = None
@@ -1036,11 +1047,12 @@ def auth_google_callback():
     # Not the whole address: it carries the sign-in code.
     current_app.logger.info("[OAuth] Callback received at %s", request.base_url)
 
-    # Anybody can write what follows ?error= and send the link, so it is
-    # never put in a page. %r keeps it on one line of the log.
+    # Anybody can write what follows ?error= and send the link, so it goes
+    # neither into a page nor into the log unless it is one of Google's.
     error = request.args.get("error")
     if error:
-        current_app.logger.error("[OAuth] Google returned error: %r", error[:100])
+        known = next((name for name in _GOOGLE_ERRORS if name == error), "not known")
+        current_app.logger.error("[OAuth] Google returned error: %s", known)
         return redirect(url_for(SIGN_IN_PAGE, oauth_error="google"))
 
     # SEC-003. This check now fails CLOSED, and runs under TESTING too.

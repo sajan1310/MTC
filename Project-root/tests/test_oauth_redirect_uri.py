@@ -95,11 +95,12 @@ def test_callback_route_handles_missing_code(client):
     )
 
 
-def test_callback_route_handles_google_error(client):
+def test_callback_route_handles_google_error(client, caplog):
     """Test that callback route properly handles error from Google."""
     response = client.get(
         "/auth/google/callback?error=access_denied", follow_redirects=True
     )
+    assert "Google returned error: access_denied" in caplog.text
 
     assert response.request.path == "/auth/login"
     assert "Google rejected that sign-in attempt" in response.text
