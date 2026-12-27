@@ -366,7 +366,10 @@
 // new one when it lands; the list comes without every lot's materials
 // (getProductionList), and the phone keeps those of open and recent lots.
 // mobile.js and offline-cache.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v136';
+// v137: a stack of PDFs too long for one request is made over several. A list
+// that has not changed since it was read is not sent again. mobile.js and
+// api.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v137';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

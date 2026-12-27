@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import datetime, timezone
 
 import psycopg2.errors
 from flask import current_app, jsonify, request
@@ -24,7 +25,7 @@ from app.middleware.request_id import get_request_id
 
 from . import erp_rpc_bp
 from .envelope import build_response
-from . import mutations
+from . import mutations, unchanged
 from .registry import RPC_METHODS, RpcSpec
 from .services import activity_service
 from .services.financials import (
@@ -252,6 +253,20 @@ def call(method: str):
     payload = request.get_json(silent=True) or {}
     args = payload.get("args") or []
 
+    # A whole list that has not changed since this page was sent it is one
+    # line instead (see unchanged.py).
+    data_version = None
+    if method in unchanged.WHOLE_LISTS and not args:
+        data_version = unchanged.version(current_user, prices)
+        if data_version and payload.get("known") == data_version:
+            return jsonify(
+                {
+                    "success": True,
+                    "unchanged": True,
+                    "at": datetime.now(timezone.utc).isoformat(),
+                }
+            ), 200
+
     # Tracks whether the claim taken above has been resolved. If the request
     # dies in a way that stores no envelope -- including a BaseException such
     # as a SIGTERM landing mid-execution during a gunicorn recycle -- the
@@ -373,4 +388,7 @@ def call(method: str):
                 method,
             )
 
-    return jsonify(_for_viewer(method, result, prices)), 200
+    reply = jsonify(_for_viewer(method, result, prices))
+    if data_version and isinstance(result, dict) and result.get("success"):
+        reply.headers["X-Data-Version"] = data_version
+    return reply, 200
