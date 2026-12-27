@@ -309,6 +309,40 @@ def _server_hung_up(conn) -> bool:
     return bool(readable)
 
 
+class _DictCursor(psycopg2.extensions.cursor):
+    """RealDictCursor's rows, {column: value}, as plain dicts.
+
+    RealDictRow is filled in one column at a time by a __setitem__ written in
+    Python: 660,000 calls for a year of bills, and half the time of building
+    that list. psycopg2's own tuples, zipped with the column names here, are
+    the same rows without them. get_conn() uses this wherever a caller asks
+    for a RealDictCursor.
+    """
+
+    def _names(self):
+        return [column.name for column in self.description]
+
+    def fetchone(self):
+        row = super().fetchone()
+        return None if row is None else dict(zip(self._names(), row))
+
+    def fetchmany(self, size=None):
+        rows = super().fetchmany(self.arraysize if size is None else size)
+        names = self._names()
+        return [dict(zip(names, row)) for row in rows]
+
+    def fetchall(self):
+        rows = super().fetchall()
+        names = self._names()
+        return [dict(zip(names, row)) for row in rows]
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return dict(zip(self._names(), super().__next__()))
+
+
 @contextmanager
 def get_conn(cursor_factory=None, autocommit=False):
     """
@@ -374,6 +408,8 @@ def get_conn(cursor_factory=None, autocommit=False):
             conn = db_pool.getconn()
 
         conn.autocommit = autocommit
+        if cursor_factory is psycopg2.extras.RealDictCursor:
+            cursor_factory = _DictCursor
         cur = conn.cursor(cursor_factory=cursor_factory)
 
         yield conn, cur
