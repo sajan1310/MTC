@@ -360,6 +360,10 @@ path, plus the audit and backup threads. `provision.sh` sets
   the same as importing WeasyPrint, since that succeeds without the C
   libraries and only fails at render time. A bad deploy aborts while the old
   workers are still serving.
+- **`deploy.sh` writes `static/erp/min/`**, copies of our scripts and
+  stylesheets without comments (`app/erp/minified.py`), about half the
+  download. Each is used only for the exact source it was made from, so after a
+  hand-run `git pull` the app serves the sources until the next deploy.
 - **`PROXY_FIX=x_for=1,x_proto=1`.** Without it Flask trusts no proxy header,
   so every request looks like `127.0.0.1` over http. Limits on callers who are
   not signed in (login, password reset) count per `remote_addr`, putting
