@@ -1033,12 +1033,15 @@ def _oauth_retry(code: str, state: str | None):
 
 @auth_bp.route("/google/callback")
 def auth_google_callback():
-    current_app.logger.info(f"[OAuth] Callback received at {request.url}")
+    # Not the whole address: it carries the sign-in code.
+    current_app.logger.info("[OAuth] Callback received at %s", request.base_url)
 
+    # Anybody can write what follows ?error= and send the link, so it is
+    # never put in a page. %r keeps it on one line of the log.
     error = request.args.get("error")
     if error:
-        current_app.logger.error(f"[OAuth] Google returned error: {error}")
-        return f"Google OAuth error: {error}", 400
+        current_app.logger.error("[OAuth] Google returned error: %r", error[:100])
+        return redirect(url_for(SIGN_IN_PAGE, oauth_error="google"))
 
     # SEC-003. This check now fails CLOSED, and runs under TESTING too.
     #

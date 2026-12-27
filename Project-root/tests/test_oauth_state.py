@@ -146,9 +146,9 @@ def test_state_is_consumed_and_cannot_be_replayed(client, monkeypatch):
 
 def test_google_error_is_reported_before_state_is_considered(client):
     """A user who clicked Deny should see that, not a confusing CSRF error."""
-    response = client.get(f"{CALLBACK}?error=access_denied")
-    assert response.status_code == 400
-    assert b"access_denied" in response.data
+    response = client.get(f"{CALLBACK}?error=access_denied", follow_redirects=True)
+    assert response.request.path == "/auth/login"
+    assert "Google rejected that sign-in attempt" in response.text
 
 
 @pytest.mark.parametrize(
