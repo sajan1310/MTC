@@ -72,10 +72,12 @@ def test_the_file(erp_super_admin_client, item):
     )
 
     sheets = _sheets(answer.data)
-    assert "Items" in sheets["Contents"] and "Users" in sheets["Contents"]
+    assert "Items" in sheets["Contents"]
+    assert "Users" in sheets["Contents"]
     assert item in sheets["Items"]
     assert "<f>" not in "".join(sheets.values()), "a name became a formula"
-    assert "(picture)" in sheets["Items"] and "base64" not in sheets["Items"]
+    assert "(picture)" in sheets["Items"]
+    assert "base64" not in sheets["Items"]
 
 
 def test_no_secrets_in_it(erp_super_admin_client):
@@ -89,4 +91,5 @@ def test_no_secrets_in_it(erp_super_admin_client):
     assert not [stored for stored in hashes if stored in everything]
     assert "Password hash" not in everything
     for left_out in ("App settings", "Bom access tokens", "Password reset tokens"):
-        assert left_out not in sheets and left_out not in sheets["Contents"]
+        assert left_out not in sheets
+        assert left_out not in sheets["Contents"]

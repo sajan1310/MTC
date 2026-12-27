@@ -20,7 +20,10 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 [[ $EUID -eq 0 ]] || { echo "Run with sudo." >&2; exit 1; }
 
-setting() { sed -n "s/^$1=//p" "$ENV_FILE" | head -1; }
+setting() {
+    local name="$1"
+    sed -n "s/^$name=//p" "$ENV_FILE" | head -1
+}
 
 # As the app's own user, never as root: that user can write to the code. The
 # settings go in the environment, not on the command line, where `ps` shows them.

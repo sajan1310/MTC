@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from flask import Flask  # noqa: E402
+from flask_wtf.csrf import CSRFProtect  # noqa: E402
 
 import database  # noqa: E402
 from app.auth.companies import trust  # noqa: E402
@@ -38,13 +39,14 @@ parser.add_argument("--replace", action="store_true")
 parser.add_argument("--key", help="as My Companies shows it in your own installation")
 wanted = parser.parse_args()
 email = wanted.email.strip().lower()
-if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+if not re.fullmatch(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", email):
     parser.error("Please give your e-mail address first.")
 if not Config.SECRET_KEY:
     sys.exit("SECRET_KEY is not set, so no link can be made.")
 
 # Not create_app(): that starts the nightly backup's scheduler as well.
 app = Flask(__name__)
+CSRFProtect(app)  # as everywhere, though this one serves no page
 app.config.from_object(Config)
 database.init_app(app)
 with app.app_context():

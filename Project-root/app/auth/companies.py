@@ -13,7 +13,6 @@ others hold only its public half, stored on their server by scripts/super_admin.
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import hmac
 import json
@@ -43,7 +42,7 @@ import database
 from .. import limiter
 from ..erp.services import activity_service
 from ..models.user import User
-from .routes import _record_auth, auth_bp
+from .routes import HOME_PAGE, SIGN_IN_PAGE, _record_auth, auth_bp
 
 PASS_SECONDS = 60
 
@@ -64,7 +63,7 @@ def _text(data: bytes) -> str:
 def _bytes(text: str) -> bytes:
     try:
         return base64.b64decode(text + "=" * (-len(text) % 4), b"-_", validate=True)
-    except (binascii.Error, ValueError) as exc:
+    except ValueError as exc:
         raise Refused("Not a pass") from exc
 
 
@@ -180,7 +179,7 @@ def accept_pass(text: str):
 # ── In a company's installation ──────────────────────────────────────────
 
 
-@auth_bp.route("/super-admin")
+@auth_bp.route("/super-admin", methods=["GET"])
 @limiter.limit("20 per minute")
 def super_admin():
     try:
@@ -188,7 +187,7 @@ def super_admin():
     except Refused as exc:
         current_app.logger.warning("[My Companies] Refused: %s", exc)
         _record_auth("login", activity_service.STATUS_DENIED, detail=f"Pass: {exc}")
-        return redirect(url_for("auth.login", oauth_error="pass"))
+        return redirect(url_for(SIGN_IN_PAGE, oauth_error="pass"))
     login_user(user)
     session.permanent = False
     # Needs no password of its own here, so the page does not ask for one.
@@ -199,7 +198,7 @@ def super_admin():
         user=user,
         detail="From the provider's My Companies",
     )
-    return redirect(url_for("main.home"))
+    return redirect(url_for(HOME_PAGE))
 
 
 # ── In the provider's own ────────────────────────────────────────────────
@@ -229,7 +228,7 @@ def _page(error: str = "", status: int = 200):
     return page, status
 
 
-@auth_bp.route("/companies")
+@auth_bp.route("/companies", methods=["GET"])
 @login_required
 def companies():
     _home()
@@ -268,7 +267,7 @@ def remove_company(company_id):
     return redirect(url_for("auth.companies"))
 
 
-@auth_bp.route("/companies/<int:company_id>/open")
+@auth_bp.route("/companies/<int:company_id>/open", methods=["GET"])
 @login_required
 def open_company(company_id):
     _home()

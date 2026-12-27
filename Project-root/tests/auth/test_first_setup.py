@@ -89,7 +89,8 @@ def test_one_form_makes_the_company_and_its_administrator(new_installation):
 
     # Signed in, as somebody who may change the details again.
     page = client.get("/erp").get_data(as_text=True)
-    assert "Falcon Cycles ERP" in page and 'id="companyForm"' in page
+    assert "Falcon Cycles ERP" in page
+    assert 'id="companyForm"' in page
 
     signed_in = new_installation.test_client().post(
         "/auth/api/login", json={"email": answers["email"], "password": PASSWORD}
@@ -196,7 +197,8 @@ def test_of_two_at_once_one_wins(new_installation):
         thread.join()
     assert sorted(results.values()) == [201, 409]
     company, users = _stored()
-    assert results[company[0]] == 201 and len(users) == 1
+    assert results[company[0]] == 201
+    assert len(users) == 1
 
 
 def test_without_a_database_the_sign_in_page_opens(new_installation, monkeypatch):
@@ -314,7 +316,8 @@ def test_the_companys_administrator_sees_that_one_was_added(new_installation):
     log = client.post(
         "/api/erp/rpc/getActivityLog", json={"args": [{"action": "super_admin_added"}]}
     ).get_json()
-    assert log["success"] and "setup-provider@example.com" in str(log["data"])
+    assert log["success"]
+    assert "setup-provider@example.com" in str(log["data"])
     users = client.post("/api/erp/rpc/getUsersData", json={"args": []}).get_json()
     assert "setup-provider@example.com" in str(users["data"])
 
@@ -407,4 +410,5 @@ def test_no_address_no_account():
         capture_output=True,
         text=True,
     )
-    assert done.returncode == 2 and "your e-mail address" in done.stderr
+    assert done.returncode == 2
+    assert "your e-mail address" in done.stderr

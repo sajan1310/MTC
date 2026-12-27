@@ -3451,7 +3451,7 @@ const App = {
     if (this.Notify) this.Notify.load();
     // Only administrators have the form. An installation whose first one was
     // made by hand never saw the setup page.
-    if (window.COMPANY && !window.COMPANY.name && document.getElementById('companyForm')) this.Company.openModal();
+    if (window.COMPANY && !window.COMPANY.name && document.getElementById('companyForm')) void this.Company.openModal();
 
     const promises = [App.Navigation.showTab(targetTab || 'dashboardTab', opts)];
 

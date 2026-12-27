@@ -889,10 +889,9 @@ def test_an_admin_can_let_the_super_admin_back_in(
 
 
 def test_the_database_refuses_a_second_super_admin(erp_app, erp_super_admin_user):
+    email = _unique_email("second")
     with pytest.raises(psycopg2.errors.UniqueViolation):
-        _insert_user(
-            erp_app, name="Second", email=_unique_email("second"), role="super_admin"
-        )
+        _insert_user(erp_app, name="Second", email=email, role="super_admin")
 
 
 def test_a_former_super_admin_cannot_come_back_as_a_second(

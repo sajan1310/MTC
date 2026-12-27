@@ -209,7 +209,8 @@ def test_a_new_installation_names_nobody(erp_app, erp_client, settings):
         assert page.status_code == 200, page.request.path
         seen = re.sub(r"maharaja-erp-[\w-]+", "", page.text)
         assert "maharaja" not in seen.lower(), page.request.path
-        assert "img/logo" not in seen and "erp/icons/" not in seen, page.request.path
+        assert "img/logo" not in seen, page.request.path
+        assert "erp/icons/" not in seen, page.request.path
     assert pages[4].get_json()["name"] == "ERP"
 
 

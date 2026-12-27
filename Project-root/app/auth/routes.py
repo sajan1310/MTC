@@ -48,6 +48,9 @@ from . import first_setup
 
 auth_bp = Blueprint("auth", __name__)
 
+SIGN_IN_PAGE = "auth.login"
+HOME_PAGE = "main.home"
+
 
 def _record_auth(
     action: str,
@@ -481,11 +484,11 @@ def signup():
     return render_template("signup.html")
 
 
-@auth_bp.route("/setup")
+@auth_bp.route("/setup", methods=["GET"])
 def setup():
     found = first_setup.state()
     if found == first_setup.DONE:
-        return redirect(url_for("auth.login"))
+        return redirect(url_for(SIGN_IN_PAGE))
     first_setup.log_code(current_app.config["SECRET_KEY"])
     return render_template("setup.html", has_super_admin=found == first_setup.AWAITED)
 
@@ -533,7 +536,7 @@ def api_setup():
         user=user,
         detail="Set up the company and its administrator",
     )
-    return jsonify({"success": True, "redirect_url": url_for("main.home")}), 201
+    return jsonify({"success": True, "redirect_url": url_for(HOME_PAGE)}), 201
 
 
 @auth_bp.route("/forgot-password")
@@ -646,7 +649,7 @@ def api_login():
                     user=user_obj,
                     detail="Password sign-in",
                 )
-                return jsonify({"success": True, "redirect_url": url_for("main.home")})
+                return jsonify({"success": True, "redirect_url": url_for(HOME_PAGE)})
         except Exception:
             current_app.logger.exception("[AUTH] Sign-in failed")
 
@@ -664,7 +667,7 @@ def api_login():
                 user=user_obj,
                 detail="Demo account sign-in",
             )
-            return jsonify({"success": True, "redirect_url": url_for("main.home")})
+            return jsonify({"success": True, "redirect_url": url_for(HOME_PAGE)})
 
     # Every way of getting here is a rejected sign-in. Recorded with the
     # address that was typed and WITHOUT saying whether that address exists --
@@ -748,7 +751,8 @@ def api_signup():
             login_user(user_obj)
             session.permanent = False
             current_app.logger.info(
-                "[Signup] New account %s created awaiting admin approval", email
+                "[Signup] New account %s awaits an administrator's approval",
+                user_obj.id,
             )
             # cur=, not a second connection: this is inside the INSERT's own
             # transaction (see activity_service.record's `cur` note), so the
@@ -976,7 +980,7 @@ def api_reset_password():
         user_id_override=updated["user_id"],
         detail="Password changed via reset link; all sessions invalidated",
     )
-    return jsonify({"success": True, "redirect_url": url_for("auth.login")})
+    return jsonify({"success": True, "redirect_url": url_for(SIGN_IN_PAGE)})
 
 
 @auth_bp.route("/google")
@@ -1024,7 +1028,7 @@ def _oauth_retry(code: str, state: str | None):
     """
     if state:
         session["oauth_state"] = state
-    return redirect(url_for("auth.login", oauth_error=code))
+    return redirect(url_for(SIGN_IN_PAGE, oauth_error=code))
 
 
 @auth_bp.route("/google/callback")
@@ -1109,7 +1113,7 @@ def auth_google_callback():
                 user=user_obj,
                 detail="Google sign-in (test mode)",
             )
-            return redirect(url_for("main.home"))
+            return redirect(url_for(HOME_PAGE))
         return "User creation failed", 500
 
     google_cfg = _google_cfg()
@@ -1195,7 +1199,7 @@ def auth_google_callback():
                     user=user_obj,
                     detail="Google sign-in",
                 )
-                return redirect(url_for("main.home"))
+                return redirect(url_for(HOME_PAGE))
         return "User email not available or not verified by Google.", 400
 
     # Each of these used to answer with a bare string and a 5xx, which left
@@ -1254,7 +1258,7 @@ def logout():
     # the user is silently re-authenticated on the very next request.
     # Deleting it here, on the response object itself, is unconditional and
     # does not depend on any session state.
-    resp = redirect(url_for("auth.login"))
+    resp = redirect(url_for(SIGN_IN_PAGE))
     remember_cookie = current_app.config.get("REMEMBER_COOKIE_NAME", "remember_token")
     resp.delete_cookie(
         remember_cookie,

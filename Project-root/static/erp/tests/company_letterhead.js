@@ -6,8 +6,8 @@
 
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const COMPANY = Object.freeze({
   name: 'Shiv & Sons Cycles',
@@ -24,8 +24,11 @@ function loadLetterhead() {
   window.COMPANY = { ...COMPANY };
   global.escapeHtml = global.escapeHtml || (value => String(value ?? '').replace(/[&<>"']/g, ch => ESCAPED[ch]));
   const code = fs.readFileSync(path.join(__dirname, '..', 'print-templates.js'), 'utf8');
-  // eslint-disable-next-line no-eval
-  eval(code.replace(/^const PrintTemplates = /m, 'global.PrintTemplates = '));
+  // As the pages load it. A `const` would stay inside its script.
+  const script = document.createElement('script');
+  script.textContent = code.replace(/^const PrintTemplates = /m, 'window.PrintTemplates = ');
+  document.head.append(script);
+  script.remove();
   return global.PrintTemplates;
 }
 

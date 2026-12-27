@@ -63,7 +63,8 @@ def _refused(client, text, why):
     assert answer.headers["Location"].endswith("/auth/login?oauth_error=pass")
     assert "/auth/login" in client.get("/erp").headers["Location"], "signed in anyway"
     status, _email, detail = _last_sign_in()
-    assert status == "denied" and why in detail, detail
+    assert status == "denied"
+    assert why in detail
 
 
 # ── In the provider's own installation ───────────────────────────────────
@@ -139,7 +140,8 @@ def test_what_cannot_be_added(home, erp_super_admin_client, name, address, says)
     answer = erp_super_admin_client.post(
         "/auth/companies", data={"name": name, "address": address}
     )
-    assert answer.status_code == 400 and says in answer.text
+    assert answer.status_code == 400
+    assert says in answer.text
 
 
 # ── In a company's installation ──────────────────────────────────────────
