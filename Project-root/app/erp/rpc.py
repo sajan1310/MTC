@@ -258,6 +258,20 @@ def call(method: str):
     # finally block drops the claim, so a legitimate retry is not made to wait
     # out STALE_CLAIM_SECONDS for nothing.
     claim_settled = False
+
+    # The envelope goes into the method's own transaction, so a save can never
+    # be stored without its id saying so (see mutations.py). The few saves
+    # that are not one transaction -- an audit run, a backup, a password --
+    # never call this and are recorded after they return, as is a refusal,
+    # whose transaction was rolled back; none of those stores anything twice
+    # when repeated.
+    stored_with_the_save = False
+
+    def _store_with_the_save(cur, envelope):
+        nonlocal stored_with_the_save
+        mutations.complete(mutation_id, envelope, cur)
+        stored_with_the_save = True
+
     # AUDIT-001 bookkeeping. `unhandled` distinguishes "the user was told no"
     # (a domain error -- expected, their input) from "this is broken" (any
     # other exception -- a bug), which the {success:false} envelope alone
@@ -266,7 +280,12 @@ def call(method: str):
     started_at = time.perf_counter()
     try:
         try:
-            result = _run(spec, args)
+            if spec.mutation:
+                with database.before_commit(spec.func, _store_with_the_save):
+                    result = _run(spec, args)
+                claim_settled = stored_with_the_save
+            else:
+                result = _run(spec, args)
         except _DOMAIN_ERROR_TYPES as exc:
             # Expected, user-correctable (bad input, business-rule violation) --
             # safe to show verbatim, same behaviour as before this change.
@@ -300,7 +319,7 @@ def call(method: str):
                 f"quote reference {request_id} to support.",
             )
 
-        if spec.mutation:
+        if spec.mutation and not claim_settled:
             # Both success and domain-failure envelopes are stored,
             # deliberately: a replayed duplicate of a rejected save must fail
             # identically rather than get a second attempt (see

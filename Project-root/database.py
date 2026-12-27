@@ -231,6 +231,26 @@ def commit_count() -> int:
 
 
 @contextmanager
+def before_commit(func, hook):
+    """While this block runs, call `hook(cur, result)` inside the transaction
+    of `func` -- a @transactional function -- once it has returned `result`
+    and before anything is committed.
+
+    What the hook writes and what `func` wrote are then stored together or not
+    at all: a hook that raises undoes `func`'s work as well. It fires for
+    `func` alone, not for another transactional function `func` may call. A
+    function that is not @transactional has no one transaction to join, so for
+    it the hook never fires.
+    """
+    previous = getattr(_nesting, "before_commit", None)
+    _nesting.before_commit = (func, hook)
+    try:
+        yield
+    finally:
+        _nesting.before_commit = previous
+
+
+@contextmanager
 def allow_nested_connections():
     """Suspend the nesting guard for a block that genuinely needs two
     connections.
@@ -453,6 +473,9 @@ def transactional(func):
             try:
                 # Call the wrapped function with conn and cur
                 result = func(conn, cur, *args, **kwargs)
+                bound = getattr(_nesting, "before_commit", None)
+                if bound is not None and bound[0] is wrapper:
+                    bound[1](cur, result)
                 # Transaction is committed by get_conn context manager
                 return result
             except Exception as e:
