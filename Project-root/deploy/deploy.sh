@@ -181,6 +181,8 @@ if [[ $PULL -eq 1 && -d "$SRC_DIR/.git" ]]; then
     if [[ -n "$REF" ]]; then
         code checkout --force "$REF"
     else
+        # An earlier --ref left the checkout on no branch, with nothing to pull.
+        [[ -n "$PREVIOUS_BRANCH" ]] || code checkout --quiet main
         code pull --ff-only
     fi
 elif [[ $PULL -eq 1 ]]; then

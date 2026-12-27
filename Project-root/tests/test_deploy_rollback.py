@@ -304,6 +304,24 @@ def test_the_monitor_is_turned_on_once(server):
     assert turned_on() == 1
 
 
+def test_after_a_named_version_a_plain_deploy_is_the_newest_again(server):
+    first = server.git("rev-parse", "HEAD")
+    server.release("good 2")
+    assert server.deploy()[0] == 0
+    assert server.deploy("--ref", first)[0] == 0
+    assert server.on_disk[0] == "good 1"
+    server.release("good 3")
+    code, said = server.deploy()
+    assert code == 0, said
+    assert server.on_disk[0] == "good 3"
+
+    # One that fails goes back to the named version all the same.
+    assert server.deploy("--ref", first)[0] == 0
+    server.release("will-not-start")
+    assert server.deploy()[0] == 1
+    assert server.on_disk[0] == "good 1"
+
+
 def test_a_version_from_before_the_monitor_can_be_named(server):
     server.git("rm", "-qr", "Project-root/deploy", at=server.box / "origin")
     server.git("commit", "-qm", "before it", at=server.box / "origin")
