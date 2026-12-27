@@ -30,10 +30,16 @@ BOOK = b"PK" + os.urandom(50_000)
 COMPANY = "Shiv\u2019s 'Best' & Sons [1] \u0a38\u0a3e\u0a08\u0a15\u0a32"
 
 
+# CI's own shell is the newer PowerShell, whose modules this one cannot load.
+_AS_ON_A_PC = {
+    name: value for name, value in os.environ.items() if name != "PSModulePath"
+}
+
+
 def _powershell(*args, **env):
     return subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", *map(str, args)],
-        env={**os.environ, **{name: str(value) for name, value in env.items()}},
+        env={**_AS_ON_A_PC, **{name: str(value) for name, value in env.items()}},
         capture_output=True,
         text=True,
         errors="replace",

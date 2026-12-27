@@ -811,7 +811,7 @@ data.
 
 ### Copies on the Company's Own Computer
 
-For when the server is lost, or you are: the company has its own data in its own
+For when the server is lost, or you cannot be reached: the company has its own data in its own
 office. It needs a Windows 10 or 11 PC that can open the ERP and is on for a part
 of most days.
 
@@ -840,7 +840,7 @@ and the PC goes on collecting from it. A new address needs a new link.
 
 The PC's key opens the newest backup and the Excel file and nothing else, and
 **Remove** ends it. The copies hold everything, so the PC should have a password
-and, better, [BitLocker](https://support.microsoft.com/windows/device-encryption-in-windows-cf7e2b6f-3e70-4882-9532-18633605b7df).
+and, better, BitLocker.
 
 ### What Keeps Companies Apart
 

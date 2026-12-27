@@ -2934,7 +2934,7 @@ App.Stock = {
         left.push({ row: at, why: `${label} has no quantity` });
         continue;
       }
-      const qty = Number(/^\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?$/.test(figure) ? figure.replace(/,/g, '') : figure);
+      const qty = Number(/^\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?$/.test(figure) ? figure.replaceAll(',', '') : figure);
       if (!Number.isFinite(qty) || qty < 0) {
         left.push({ row: at, why: `${label}: "${figure}" is not a quantity` });
         continue;
