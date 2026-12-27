@@ -248,6 +248,30 @@ def test_run_internal_ledger_audit_skips_when_lock_already_held(erp_app):
     assert result.get("skipped") is not True
 
 
+def test_the_hourly_audit_is_one_however_many_workers_have_the_clock(erp_app):
+    def summaries():
+        with database.get_conn() as (_conn, cur):
+            cur.execute(
+                "SELECT count(*) FROM erp.ledger_audit_log "
+                "WHERE action = 'LEDGER_AUDIT_SUMMARY'"
+            )
+            return cur.fetchone()[0]
+
+    with erp_app.app_context():
+        ledger_audit_service.run_internal_ledger_audit()
+        before = summaries()
+        for _another_worker in range(3):
+            ledger_audit_service._run_audit_safely()
+        assert summaries() == before
+        # An hour later it is due again.
+        with database.get_conn() as (_conn, cur):
+            cur.execute(
+                "UPDATE erp.ledger_audit_log SET logged_at = logged_at - interval '1 hour'"
+            )
+        ledger_audit_service._run_audit_safely()
+        assert summaries() == before + 1
+
+
 def test_get_recent_notification_logs_returns_success_envelope(erp_client):
     resp = _rpc(erp_client, "getRecentNotificationLogs")
     assert resp.status_code == 200

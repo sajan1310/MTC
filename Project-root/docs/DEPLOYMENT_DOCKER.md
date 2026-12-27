@@ -490,6 +490,9 @@ kubectl get services
 
 #### Horizontal Pod Autoscaler
 
+What several copies need from each other, and from whatever is in front of them,
+is in [SCALING.md](SCALING.md): read that first, and set `MULTIPLE_SERVERS=true`.
+
 ```yaml
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler

@@ -7,6 +7,7 @@ though most visits found nothing new. See app/erp/unchanged.py.
 
 from __future__ import annotations
 
+import os
 import inspect
 import uuid
 from datetime import datetime
@@ -142,6 +143,19 @@ def test_one_persons_copy_is_not_anothers(monkeypatch):
     ]
     assert len(set(versions)) == 4
     assert unchanged.version(_Someone("8", "admin"), "edit") == versions[-1]
+
+
+def test_servers_running_the_same_code_give_the_same_version(monkeypatch, tmp_path):
+    """Whatever the dates of their files; and other code gives another."""
+    versions = []
+    for name, code, date in [("a", "x = 1", 1), ("b", "x = 1", 2), ("c", "x = 2", 2)]:
+        module = tmp_path / name / "app" / "erp" / "unchanged.py"
+        module.parent.mkdir(parents=True)
+        module.write_text(code)
+        os.utime(module, (date, date))
+        monkeypatch.setattr(unchanged, "__file__", str(module))
+        versions.append(unchanged._code_version())
+    assert versions[0] == versions[1] != versions[2]
 
 
 def test_nothing_is_kept_past_midnight(monkeypatch):

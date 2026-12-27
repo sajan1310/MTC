@@ -19,6 +19,7 @@ import sys
 import zipfile
 
 import pytest
+from redis import exceptions as redis_errors
 
 from app.erp.services import pdf_render_service as svc
 
@@ -608,6 +609,50 @@ class TestBatchInParts:
         rounds, archive = self._ask_until_done(self.DOCS)
         assert rounds == []
         assert len(archive.namelist()) == 5
+
+    @pytest.fixture
+    def redis(self, erp_app, monkeypatch):
+        """Several servers: a dict in place of the Redis they share."""
+
+        class _Redis(dict):
+            down = False
+            asked = 0
+
+            def _answer(self):
+                self.asked += 1
+                if self.down:
+                    raise redis_errors.ConnectionError("refused")
+
+            def get(self, name):
+                self._answer()
+                return super().get(name)
+
+            def set(self, name, value, ex):
+                self._answer()
+                assert ex == svc.KEPT_SECONDS
+                self[name] = value
+
+        shared = _Redis()
+        monkeypatch.setitem(erp_app.config, "MULTIPLE_SERVERS", True)
+        monkeypatch.setattr(svc, "_redis", lambda url: shared)
+        svc._SHARED.reset()
+        with erp_app.app_context():
+            yield shared
+        svc._SHARED.reset()
+
+    def test_several_servers_go_on_with_each_others_batch(self, redis, tmp_path):
+        rounds, archive = self._ask_until_done(self.DOCS)
+        assert rounds == [(3, 5)]
+        assert archive.read("PO_4.pdf") == b"%PDF-<p>PO-4</p>"
+        assert self.rendered == [d["html"] for d in self.DOCS]
+        assert list(tmp_path.iterdir()) == []  # nothing only one of them has
+
+    def test_without_their_redis_the_batch_is_one_request(self, redis):
+        redis.down = True
+        rounds, archive = self._ask_until_done(self.DOCS)
+        assert rounds == []
+        assert len(archive.namelist()) == 5
+        assert redis.asked == 2  # not once per document
 
     def test_the_endpoint_says_how_far_it_got(self, erp_client):
         body = {"documents": self.DOCS, "zipName": "PO.zip", "inParts": True}

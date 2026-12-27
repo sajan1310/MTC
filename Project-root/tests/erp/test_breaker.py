@@ -139,7 +139,7 @@ def test_a_dead_database_is_not_waited_for_by_every_request(dead_database):
     # Never 401: the browser would tell everybody to sign in again.
     assert {reply.status_code for reply in replies} == {503}
     assert "database" in replies[0].get_json()["message"].lower()
-    assert dead.asked == 5
+    assert dead.asked == 3
 
 
 def test_it_is_used_again_as_soon_as_it_is_back(dead_database, monkeypatch, clock):

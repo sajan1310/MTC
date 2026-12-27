@@ -110,7 +110,7 @@ def test_secrets_in_an_address_are_not_sent_or_logged(erp_client, sent, caplog):
 
 
 def test_no_value_of_a_statement_is_sent(erp_app, sent):
-    with erp_app.app_context():
+    with erp_app.app_context(), telemetry.span("a request"):
         for factory in (
             None,
             psycopg2.extras.RealDictCursor,
@@ -152,7 +152,7 @@ def test_a_bug_shows_although_the_reply_is_an_envelope(erp_client, sent, monkeyp
 
 def test_health_checks_are_not_traced(erp_client, sent):
     assert erp_client.get("/health").status_code == 200
-    assert not [s for s in sent() if s.name.startswith("GET")]
+    assert not sent()  # and neither is what they ask the database
 
 
 def test_the_log_leads_to_the_trace(erp_client, sent):

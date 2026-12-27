@@ -58,11 +58,16 @@ KEPT_SECONDS = 600
 
 
 def _code_version() -> str:
-    """The newest change to the application's own code. A deploy that brings
-    no migration leaves the database as it was, and may still answer
-    differently."""
+    """A hash of the application's own code. A deploy that brings no migration
+    leaves the database as it was, and may still answer differently. Of the
+    contents, not the dates: those differ between servers running the same
+    release, and each would answer the other's version with the whole list."""
     app_folder = Path(__file__).resolve().parents[1]
-    return str(max(p.stat().st_mtime_ns for p in app_folder.rglob("*.py")))
+    code = hashlib.sha256()
+    for path in sorted(app_folder.rglob("*.py")):
+        code.update(path.relative_to(app_folder).as_posix().encode("utf-8"))
+        code.update(path.read_bytes())
+    return code.hexdigest()
 
 
 _CODE = _code_version()

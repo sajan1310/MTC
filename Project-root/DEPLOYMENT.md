@@ -923,6 +923,10 @@ Comprehensive pre-launch and post-launch checklist covering:
 - **Incident Response**: Rollback procedures, status pages, post-mortems
 - **Scalability**: Horizontal/vertical scaling, load balancing strategies
 
+### 🧩 [Running on several servers](docs/SCALING.md)
+Several copies behind a load balancer, updates without interruption, what happens
+when a part stops, and traces and metrics through OpenTelemetry.
+
 ### 📊 [UPF Inventory Alerts Usage](docs/UPF_INVENTORY_ALERTS_USAGE.md)
 Complete guide for the Universal Process Framework inventory alert system:
 - API endpoints for alert management and monitoring

@@ -828,6 +828,12 @@ def create_app(config_name: str | None = None) -> Flask:
     storage = str(app.config.get("RATELIMIT_STORAGE_URL", "")).strip()
     is_production = config_name == "production" or app.config.get("ENV") == "production"
 
+    if app.config.get("MULTIPLE_SERVERS") and not storage.startswith("redis"):
+        raise RuntimeError(
+            "MULTIPLE_SERVERS needs a Redis that all of them can reach: "
+            "set RATELIMIT_STORAGE_URL=redis://... (docs/SCALING.md)"
+        )
+
     if storage and not storage.startswith("memory://"):
         try:
             from redis import Redis, ConnectionPool  # type: ignore
@@ -1347,6 +1353,11 @@ def create_app(config_name: str | None = None) -> Flask:
             .isoformat()
             .replace("+00:00", "Z")
         )
+        # About to be stopped (deploy/rolling-update.sh): the load balancer is
+        # told so first, and sends new requests to the others while this one
+        # finishes those it has.
+        if os.path.exists("/tmp/mtc-draining"):
+            return jsonify({"status": "draining", "timestamp": timestamp}), 503
         try:
             with database.get_conn() as (_conn, cur):
                 cur.execute("SELECT 1")

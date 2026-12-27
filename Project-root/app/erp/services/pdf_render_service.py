@@ -45,6 +45,7 @@ and a local file reader (`file:///etc/passwd`). So:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import json
@@ -59,7 +60,10 @@ import tempfile
 import time
 import zipfile
 
+from flask import current_app, has_app_context
+
 import telemetry
+from breaker import Breaker
 
 # Generous next to a purchase order (~4 KB) but far below anything that would
 # tie up a worker. Rejected before the renderer is involved at all.
@@ -569,13 +573,21 @@ class BatchUnfinished(Exception):
         self.total = total
 
 
+def _name_of(document: dict) -> str:
+    """A hash of everything it is made from, so what is kept under it only
+    ever answers a request that already holds the document's whole content,
+    and an edited record is a different one."""
+    made_from = [
+        document.get(key) for key in ("html", "landscape", "density", "onePage")
+    ]
+    return hashlib.sha256(json.dumps(made_from).encode("utf-8")).hexdigest()
+
+
 class _KeptRenders:
     """Documents rendered for a batch that is still being asked for.
 
     Files rather than memory, because the next request for the batch can land
-    on any of the workers. Each is named by a hash of everything it was made
-    from, so it only ever answers a request that already holds the document's
-    whole content, and an edited record is a different file.
+    on any of the workers.
     """
 
     def __init__(self):
@@ -600,11 +612,7 @@ class _KeptRenders:
                 pass  # another worker was tidying too
 
     def _path(self, document: dict) -> pathlib.Path:
-        made_from = [
-            document.get(key) for key in ("html", "landscape", "density", "onePage")
-        ]
-        name = hashlib.sha256(json.dumps(made_from).encode("utf-8")).hexdigest()
-        return self.folder / f"{name}.pdf"
+        return self.folder / f"{_name_of(document)}.pdf"
 
     def get(self, document: dict) -> bytes | None:
         try:
@@ -620,7 +628,46 @@ class _KeptRenders:
         os.replace(part, self._path(document))
 
 
-def _kept_renders() -> _KeptRenders | None:
+_SHARED = Breaker("pdf store", failures=3, wait=10, on=OSError)
+
+
+@functools.lru_cache(maxsize=1)
+def _redis(url: str):
+    from redis import Redis
+
+    return Redis.from_url(url, socket_connect_timeout=1, socket_timeout=2)
+
+
+class _SharedRenders:
+    """The same for several servers (MULTIPLE_SERVERS), where the next request
+    can land on another machine: in the Redis they already share."""
+
+    def __init__(self, url: str):
+        self.redis = _redis(url)
+
+    def _ask(self, command, *args, **kwargs):
+        from redis.exceptions import RedisError
+
+        with _SHARED.guard():
+            try:
+                return command(*args, **kwargs)
+            except RedisError as exc:
+                raise OSError(f"{type(exc).__name__} from Redis") from exc
+
+    def get(self, document: dict) -> bytes | None:
+        try:
+            return self._ask(self.redis.get, f"mtc-pdf:{_name_of(document)}")
+        except OSError:
+            return None  # made again
+
+    def keep(self, document: dict, pdf: bytes) -> None:
+        name = f"mtc-pdf:{_name_of(document)}"
+        self._ask(self.redis.set, name, pdf, ex=KEPT_SECONDS)
+
+
+def _kept_renders() -> _KeptRenders | _SharedRenders | None:
+    if has_app_context() and current_app.config.get("MULTIPLE_SERVERS"):
+        return _SharedRenders(current_app.config["RATELIMIT_STORAGE_URL"])
     try:
         return _KeptRenders()
     except OSError as exc:
@@ -632,7 +679,7 @@ def _kept_renders() -> _KeptRenders | None:
         return None
 
 
-def _render_all(documents: list[dict], kept: _KeptRenders | None):
+def _render_all(documents: list[dict], kept: _KeptRenders | _SharedRenders | None):
     """The PDF of each document in turn. With somewhere to keep them, stops at
     BATCH_SECONDS by raising BatchUnfinished."""
     answer_by = time.monotonic() + BATCH_SECONDS
@@ -652,7 +699,7 @@ def _render_all(documents: list[dict], kept: _KeptRenders | None):
                 try:
                     kept.keep(doc, pdf)
                     made += 1
-                except OSError:  # a full disk: finish it in this request
+                except OSError:  # a full disk, no Redis: finish it in this request
                     kept = None
         yield pdf
 

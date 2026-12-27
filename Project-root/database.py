@@ -17,7 +17,7 @@ db_pool = None
 # without asking the server anything, so what is counted here is failing to
 # connect. One second, because a restart of Postgres is over in two.
 _CONNECTING = Breaker(
-    "database", failures=5, wait=1, on=(psycopg2.OperationalError, OSError)
+    "database", failures=3, wait=1, on=(psycopg2.OperationalError, OSError)
 )
 
 

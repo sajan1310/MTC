@@ -266,16 +266,30 @@ def get_recent_notification_logs():
     return build_response(True, results, f"{len(results)} recent issue(s).")
 
 
-def run_internal_ledger_audit() -> dict:
+def run_internal_ledger_audit(unless_within: float = 0) -> dict:
     """Backend-only entry point -- bound to the scheduler (see
     start_ledger_audit_scheduler()). Not exposed as an RPC method and not
     called from the web app, matching source's own explicit scope.
+
+    `unless_within`: skip it if one was made in the last so many seconds.
     """
     with database.get_conn() as (_conn, cur):
         cur.execute("SELECT pg_try_advisory_xact_lock(%s)", (_AUDIT_LOCK_KEY,))
         if not cur.fetchone()[0]:
             # Another worker/process already grabbed this hour's run.
             return {"success": True, "skipped": True}
+        if unless_within:
+            # ...or has finished it. Every worker of every server has this
+            # clock, each started at its own moment, so the lock alone let the
+            # audit run once an hour per worker.
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM erp.ledger_audit_log "
+                "WHERE action = 'LEDGER_AUDIT_SUMMARY' "
+                "AND logged_at > now() - make_interval(secs => %s))",
+                (unless_within,),
+            )
+            if cur.fetchone()[0]:
+                return {"success": True, "skipped": True}
 
         try:
             # A deliberate, documented exception to the PERF-003 nesting guard.
@@ -335,7 +349,7 @@ def run_internal_ledger_audit() -> dict:
 
 def _run_audit_safely() -> None:
     try:
-        run_internal_ledger_audit()
+        run_internal_ledger_audit(unless_within=_RUN_INTERVAL_SECONDS * 0.9)
     except Exception:  # noqa: BLE001 -- must never kill the scheduler thread
         logger.exception("[ledger_audit] Unexpected error in scheduled run")
 

@@ -251,6 +251,13 @@ def _describe(statement: str) -> tuple[str, str]:
 
 @contextmanager
 def _statement(statement):
+    from opentelemetry.trace import get_current_span
+
+    # Not those of a health check or of the schedulers, nor of a request that
+    # was not chosen by the sampler.
+    if not get_current_span().is_recording():
+        yield
+        return
     # Only a plain string still has its values apart from it. Bytes come from
     # execute_values(), which has written them in.
     if isinstance(statement, str):

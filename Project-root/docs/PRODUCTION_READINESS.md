@@ -734,10 +734,8 @@ Use services like:
 
 ### Horizontal Scaling
 
-- **Stateless application**: Ensure no local session storage
-- **Database connection pooling**: Increase max connections as you scale
-- **Load balancer**: Distribute traffic across multiple instances
-- **Session storage**: Use Redis for shared session storage
+Built in and tested: see [SCALING.md](SCALING.md) for running several copies
+behind a load balancer, updating them without interruption, and OpenTelemetry.
 
 ### Vertical Scaling
 

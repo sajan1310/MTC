@@ -82,6 +82,15 @@ class Config:
         "RATELIMIT_STORAGE_URL", "redis://localhost:6379/0"
     )
 
+    # Several servers behind a load balancer (docs/SCALING.md). What one server
+    # may keep on its own disk between two requests then goes to that Redis.
+    MULTIPLE_SERVERS = os.getenv("MULTIPLE_SERVERS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
     # The ceiling for a route that names none of its own: the pages and the
     # service workers. Per user, or per address for a caller
     # who has not signed in (user_or_address_key in app/__init__.py), and per
