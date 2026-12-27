@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Offline — Maharaja Bikes Mobile</title>
-  <link rel="icon" href="{{ url_for('static', filename='erp/icons/favicon.ico') }}">
+  <title>Offline — ERP</title>
+  <link rel="icon" href="{{ company().icon_url(48) }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='erp/mobile_styles.css') }}">
   <style>
     body {
@@ -37,7 +37,7 @@
   <div class="offline-card">
     <div class="offline-icon">📡</div>
     <h1>You're offline</h1>
-    <p>Maharaja Bikes Mobile couldn't reach the server. Check your connection and try again -- any screen you had already opened will keep working once you're back online.</p>
+    <p>The ERP couldn't reach the server. Check your connection and try again -- any screen you had already opened will keep working once you're back online.</p>
     <button type="button" class="mb-btn mb-btn-primary" onclick="window.location.reload()">Retry</button>
   </div>
 </body>

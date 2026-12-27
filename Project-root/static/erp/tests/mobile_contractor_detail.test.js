@@ -14,6 +14,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { loadLetterhead } = require('./company_letterhead');
 
 function loadAsGlobal(relPath, exportName) {
   const code = fs
@@ -53,7 +54,7 @@ describe('MApp.ContractorDetail', () => {
     loadAsGlobal('api.js', 'Api');
     // The printed statement -- opening row, period line, ledger body --
     // is built in print-templates.js, which mobile.html loads too.
-    loadAsGlobal('print-templates.js', 'PrintTemplates');
+    loadLetterhead();
     loadAsGlobal('mobile.js', 'MApp');
     MApp.Sheet._stack = [];
     window.confirm = jest.fn(() => true);
@@ -249,7 +250,7 @@ describe('MApp.ContractorDetail print and multi-select', () => {
     loadAsGlobal('api.js', 'Api');
     // The printed statement -- opening row, period line, ledger body --
     // is built in print-templates.js, which mobile.html loads too.
-    loadAsGlobal('print-templates.js', 'PrintTemplates');
+    loadLetterhead();
     loadAsGlobal('mobile.js', 'MApp');
     MApp.Sheet._stack = [];
     window.print = jest.fn();

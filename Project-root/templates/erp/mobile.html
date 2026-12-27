@@ -11,18 +11,18 @@
        tab bar under the home indicator. -->
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="csrf-token" content="{{ csrf_token() }}">
-  <title>Maharaja Bikes — Mobile</title>
+  <title>{{ company().name or 'ERP' }} — Mobile</title>
 
   <!-- PWA installability (Phase 5) -->
-  <link rel="manifest" href="{{ url_for('static', filename='erp/manifest-mobile.json') }}">
+  <link rel="manifest" href="{{ url_for('erp.mobile_manifest') }}">
   <!-- Two, so the OS chrome around the PWA follows the theme the app is
        actually rendering. A single dark value leaves a near-black status
        bar sitting above a near-white app in light mode. -->
   <meta name="theme-color" content="#14181c" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0c1014" media="(prefers-color-scheme: dark)">
   <meta name="color-scheme" content="light dark">
-  <link rel="icon" href="{{ url_for('static', filename='erp/icons/favicon.ico') }}">
-  <link rel="apple-touch-icon" href="{{ url_for('static', filename='erp/icons/apple-touch-icon.png') }}">
+  <link rel="icon" href="{{ company().icon_url(48) }}">
+  <link rel="apple-touch-icon" href="{{ company().icon_url(180) }}">
 
   <!-- Oswald (display/titles/big numbers) & Inter (body), self-hosted from
        static/erp/vendor/ rather than fonts.googleapis.com: this app runs on
@@ -232,6 +232,7 @@
        UX only. Set before mobile.js loads since MApp.Admin reads it.
        tabLevels is null for every built-in role and {tab: level} for a
        custom role; MApp.Access builds the shell from it and seesFigures. -->
+  <script>window.COMPANY = {{ company().details | tojson }};</script>
   <script>window.MOBILE_CURRENT_USER = {{ { 'id': current_user.id, 'name': current_user.name, 'email': current_user.email, 'role': current_user.role, 'tabLevels': tab_levels, 'seesFigures': sees_figures, 'seesMoney': sees_money, 'entersPrices': enters_prices, 'appVersion': app_version } | tojson }};</script>
 
   <!-- Shared google.script.run-equivalent wrapper (same as desktop's Api.call) -->

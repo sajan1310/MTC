@@ -740,6 +740,23 @@ pytest tests/test_smoke.py -v
 
 ---
 
+## A New Installation for Another Company
+
+One installation serves one company: its own server or containers, its own
+database, its own backups. Nothing in the code names a company, so a new database
+starts without one.
+
+1. Install as described above, and give yourself the `super_admin` role.
+2. Sign in, open the account menu at the top right, and choose **Company
+   Details**: name, address, phone numbers, e-mail and GSTIN. They head every
+   printed document, and name the sign-in page and the phone app.
+3. Upload the logo with the **Logo** button at the top. It then stands on the
+   documents and the sign-in page, and becomes the app's icon. Without one, the
+   documents show the name and the icon its initials.
+
+People see a change when they next open or reload the app. A phone that has the
+app installed keeps its old name and icon until the browser refreshes them.
+
 ## Monitoring & Maintenance
 
 On a server set up with `deploy/`, a monitor mails when the app is down, slow or

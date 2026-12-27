@@ -16,6 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { COMPANY, loadLetterhead } = require('./company_letterhead');
 
 function loadAsGlobal(relPath, exportName) {
   const code = fs
@@ -38,13 +39,14 @@ describe('MApp.Print logo injection', () => {
     // mobile page includes the very same print.html partial.
     document.body.innerHTML = `
       <div class="print-container" id="print-dispatch-container">
-        <div class="print-brand-text">Maharaja Bikes</div>
+        <div class="print-brand-text"></div>
       </div>
       <div class="print-container" id="print-bill-container">
-        <div class="print-brand-text">Maharaja Bikes</div>
+        <div class="print-brand-text"></div>
       </div>`;
 
     loadAsGlobal('api.js', 'Api');
+    loadLetterhead();
     loadAsGlobal('mobile.js', 'MApp');
     MApp.Print.companyLogo = null;
   });
@@ -73,7 +75,7 @@ describe('MApp.Print logo injection', () => {
 
     document.querySelectorAll('.print-brand-text').forEach(el => {
       expect(el.querySelector('img')).toBeNull();
-      expect(el.textContent).toBe('Maharaja Bikes');
+      expect(el.textContent).toBe(COMPANY.name);
     });
   });
 

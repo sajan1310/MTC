@@ -30,7 +30,7 @@ def test_test_connection_returns_success_envelope(erp_client):
     assert resp.status_code == 200
     body = resp.get_json()
     assert body["success"] is True
-    assert body["data"]["appTitle"] == "Maharaja Bikes ERP"
+    assert body["data"]["appTitle"].endswith("ERP")
     assert body["data"]["dbAvailable"] is True
 
 

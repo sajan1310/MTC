@@ -13,8 +13,7 @@ import psycopg2.extras
 import database
 from ..envelope import build_response
 from ..registry import rpc_method
-
-APP_TITLE = "Maharaja Bikes ERP"
+from .company_settings_service import company
 
 
 @rpc_method("testConnection")
@@ -27,7 +26,7 @@ def test_connection():
             True,
             {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-                "appTitle": APP_TITLE,
+                "appTitle": company().app_title,
                 "dbAvailable": True,
             },
             "Connection successful",
@@ -55,7 +54,7 @@ def get_system_status():
         return build_response(
             True,
             {
-                "appTitle": APP_TITLE,
+                "appTitle": company().app_title,
                 "environment": "production",
                 "schema": "erp",
                 "tables": tables,

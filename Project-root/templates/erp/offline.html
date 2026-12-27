@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Offline — Maharaja Bikes ERP</title>
-  <link rel="icon" href="{{ url_for('static', filename='erp/icons/favicon.ico') }}">
+  <title>Offline — ERP</title>
+  <link rel="icon" href="{{ company().icon_url(48) }}">
   <style>
     body {
       font-family: 'Segoe UI', Arial, sans-serif;
@@ -56,7 +56,7 @@
   <div class="offline-card">
     <div class="offline-icon">📡</div>
     <h1>You're offline</h1>
-    <p>Maharaja Bikes ERP couldn't reach the server. Check your connection and try again -- any page you had already opened will keep working once you're back online.</p>
+    <p>The ERP couldn't reach the server. Check your connection and try again -- any page you had already opened will keep working once you're back online.</p>
     <button onclick="window.location.reload()">Retry</button>
   </div>
 </body>

@@ -2556,11 +2556,12 @@ MApp.Print = {
   // customer unbranded. Ported now, including the text fallback, so both
   // surfaces produce the same document.
   injectLogo() {
+    PrintTemplates.fillCompany();
     document.querySelectorAll('.print-brand-text').forEach(el => {
       if (this.companyLogo) {
         el.innerHTML = `<img src="${MApp.Util.escapeHtml(this.companyLogo)}" style="max-height:60px;max-width:220px;object-fit:contain;-webkit-print-color-adjust:exact;print-color-adjust:exact;">`;
       } else {
-        el.textContent = 'Maharaja Bikes';
+        el.innerHTML = PrintTemplates.companyName();
       }
     });
   },
@@ -2596,7 +2597,7 @@ MApp.Print = {
     if (this.companyLogo) {
       return `<img src="${MApp.Util.escapeHtml(this.companyLogo)}" style="max-height:60px;max-width:220px;object-fit:contain;display:block;margin:0 auto;-webkit-print-color-adjust:exact;print-color-adjust:exact;">`;
     }
-    return `<div style="font-size:32px;font-weight:800;color:${BRAND};letter-spacing:2px;text-transform:uppercase;font-family:'Segoe UI',Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">Maharaja Bikes</div>`;
+    return `<div style="font-size:32px;font-weight:800;color:${BRAND};letter-spacing:2px;text-transform:uppercase;font-family:'Segoe UI',Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">${PrintTemplates.companyName()}</div>`;
   },
 
   // callCached, not call: printing is a shop-floor action and the factory
@@ -24125,12 +24126,12 @@ MApp.Handoff = {
       methods: ['syncVendorsFromPOHistory']
     },
     {
-      title: 'Company logo',
-      body: 'The logo that heads every printed document — upload a new one, or remove it.',
-      where: 'Top bar, beside the company name',
+      title: 'Company details and logo',
+      body: 'The name, address, GSTIN and logo that head every printed document.',
+      where: 'Company Details in the account menu; Logo in the top bar',
       tab: '',
       why: 'Needs a file picker and a look at the result on a full-size print preview.',
-      methods: ['saveLogo', 'clearLogo']
+      methods: ['getCompany', 'saveCompany', 'saveLogo', 'clearLogo']
     },
     {
       // Not a handoff: there is nothing on desktop worth going to. Listed
@@ -24254,7 +24255,8 @@ MApp.More = {
     const version = data.appVersion || '1.0.0';
     const email = data.userEmail || 'unknown user';
     // .textContent (not innerHTML) — no HTML-escaping needed or wanted here.
-    el.textContent = `Maharaja Bikes ERP — Mobile v${version} — Signed in as ${email}`;
+    const company = window.COMPANY?.name;
+    el.textContent = `${company ? `${company} ` : ''}ERP — Mobile v${version} — Signed in as ${email}`;
   }
 };
 

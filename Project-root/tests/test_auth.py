@@ -78,7 +78,7 @@ def test_google_login(
         follow_redirects=True,
     )
     assert response.status_code == 200
-    assert b"Maharaja Bikes" in response.data
+    assert b'id="app-container"' in response.data
 
 
 def test_api_login_demo_credentials(client, app):

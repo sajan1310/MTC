@@ -358,12 +358,15 @@ def send_reset_email(to_email: str, reset_url: str) -> bool:
     """
     from flask_mail import Message
 
+    from ..erp.services.company_settings_service import company
+
     try:
+        app_title = company().app_title
         msg = Message(
-            subject="Reset your MTC password",
+            subject=f"Reset your {app_title} password",
             recipients=[to_email],
             body=(
-                "Someone (hopefully you) requested a password reset for your MTC account.\n\n"
+                f"Someone (hopefully you) requested a password reset for your {app_title} account.\n\n"
                 f"Reset your password: {reset_url}\n\n"
                 "This link expires in 1 hour. If you didn't request this, you can ignore this email."
             ),

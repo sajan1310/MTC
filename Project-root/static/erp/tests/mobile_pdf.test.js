@@ -22,6 +22,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { loadLetterhead } = require('./company_letterhead');
 
 function loadAsGlobal(relPath, exportName) {
   const code = fs
@@ -45,6 +46,7 @@ function mount() {
     <div class="mb-toast-stack" id="mapp-toast-stack"></div>`;
   global.fetch = jest.fn();
   loadAsGlobal('api.js', 'Api');
+  loadLetterhead();
   loadAsGlobal('mobile.js', 'MApp');
   MApp.Sheet._stack = [];
   MApp.Print.serverPdfAvailable = null;

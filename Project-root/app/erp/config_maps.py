@@ -19,7 +19,6 @@ import re
 # APPLICATION METADATA
 # ─────────────────────────────────────────────────────────────────────────
 
-APP_TITLE = "Maharaja Bikes ERP"
 APP_VERSION = "1.0.0"
 
 # Sheet keys -> sheet display names (APP_CONFIG.SHEETS)

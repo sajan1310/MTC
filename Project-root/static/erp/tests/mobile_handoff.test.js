@@ -108,7 +108,7 @@ describe('the screen', () => {
     const text = document.getElementById('desktop-only-list').textContent;
     expect(text).toContain('Items Master → Sync Review');
     expect(text).toContain('Products & Processes');
-    expect(text).toContain('Top bar, beside the company name');
+    expect(text).toContain('Company Details in the account menu; Logo in the top bar');
   });
 
   test('a link lands on that screen, not on the dashboard', () => {

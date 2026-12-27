@@ -50,6 +50,28 @@
     width: auto;
 }
 
+/* An uploaded logo: most are drawn for paper. */
+.login-page .logo-badge.logo-badge-light {
+    background: #fff;
+}
+
+.logo-badge .logo-img {
+    max-width: 100%;
+    object-fit: contain;
+}
+
+/* No logo yet: the company's name in its place. */
+.logo-name {
+    color: #fff;
+    font-size: 1.25rem;
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.login-brand-panel .logo-name {
+    font-size: 2rem;
+}
+
 .login-title {
     font-size: 1.5rem;
     font-weight: 700;

@@ -101,17 +101,18 @@ App.Print = {
     if (App.companyLogo) {
       return `<img src="${escapeHtml(App.companyLogo)}" style="max-height:60px;max-width:220px;object-fit:contain;display:block;margin:0 auto;-webkit-print-color-adjust:exact;print-color-adjust:exact;">`;
     }
-    return `<div style="font-size:32px;font-weight:800;color:${BRAND};letter-spacing:2px;text-transform:uppercase;font-family:'Segoe UI',Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">Maharaja Bikes</div>`;
+    return `<div style="font-size:32px;font-weight:800;color:${BRAND};letter-spacing:2px;text-transform:uppercase;font-family:'Segoe UI',Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">${PrintTemplates.companyName()}</div>`;
   },
 
   // Swaps .print-brand-text content with logo or fallback text in the
   // static print.html templates (single-record print path).
   injectLogo() {
+    PrintTemplates.fillCompany();
     document.querySelectorAll('.print-brand-text').forEach(el => {
       if (App.companyLogo) {
         el.innerHTML = `<img src="${escapeHtml(App.companyLogo)}" style="max-height:60px;max-width:220px;object-fit:contain;-webkit-print-color-adjust:exact;print-color-adjust:exact;">`;
       } else {
-        el.textContent = 'Maharaja Bikes';
+        el.innerHTML = PrintTemplates.companyName();
       }
     });
   },
