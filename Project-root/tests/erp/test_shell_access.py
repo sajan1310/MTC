@@ -126,14 +126,15 @@ def test_the_figures_are_for_admin_and_super_admin():
     assert DASHBOARD_FIGURE_ROLES == frozenset({"admin", "super_admin"})
 
 
-@pytest.mark.parametrize("role", ["admin", "super_admin"])
-def test_an_admin_gets_the_figures(client_as, role):
-    html = _desktop(client_as(role))
+@pytest.mark.parametrize("who", ["erp_admin_client", "erp_super_admin_client"])
+def test_an_admin_gets_the_figures(request, who):
+    client = request.getfixturevalue(who)
+    html = _desktop(client)
 
     for element in FIGURES + CHROME:
         assert f'id="{element}"' in html
     assert 'name="current-user-figures" content="yes"' in html
-    assert _phone_user(client_as(role))["seesFigures"] is True
+    assert _phone_user(client)["seesFigures"] is True
 
 
 def test_a_user_keeps_every_page_and_quick_actions_without_the_figures(client_as):
@@ -330,9 +331,9 @@ def _early_at(html: str) -> int:
     return html.index("window.__erpEarlyCalls = ")
 
 
-@pytest.mark.parametrize("role", ["admin", "super_admin"])
-def test_an_admins_page_asks_for_its_figures_before_its_scripts(client_as, role):
-    client = client_as(role)
+@pytest.mark.parametrize("who", ["erp_admin_client", "erp_super_admin_client"])
+def test_an_admins_page_asks_for_its_figures_before_its_scripts(request, who):
+    client = request.getfixturevalue(who)
 
     desktop = _desktop(client)
     assert _early_methods(desktop) == ["getDashboardData"]

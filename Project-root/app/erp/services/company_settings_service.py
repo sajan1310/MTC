@@ -254,7 +254,7 @@ def get_logo():
     return build_response(True, row["logo_data_url"] if row else None)
 
 
-@rpc_method("saveLogo", mutation=True)
+@rpc_method("saveLogo", mutation=True, roles=frozenset({"admin"}))
 @database.transactional
 def save_logo(conn, cur, chunks):
     data_url = "".join(chunks or [])
@@ -265,7 +265,7 @@ def save_logo(conn, cur, chunks):
     return build_response(True)
 
 
-@rpc_method("clearLogo", mutation=True)
+@rpc_method("clearLogo", mutation=True, roles=frozenset({"admin"}))
 @database.transactional
 def clear_logo(conn, cur):
     store_logo(cur, None, get_current_user_id())

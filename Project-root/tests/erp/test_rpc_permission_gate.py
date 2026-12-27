@@ -239,8 +239,6 @@ SHARED = [
     ),
     ("deleteColor", NOBODY, LIST_PAGES | {"productionTab"}),
     ("deleteColorsBulk", [NOBODY], LIST_PAGES | {"productionTab"}),
-    ("saveLogo", [["not", "a", "logo"]], set()),
-    ("clearLogo", [], set()),
 ]
 SHARED_IDS = [method for method, _args, _pages in SHARED]
 PAGES = [

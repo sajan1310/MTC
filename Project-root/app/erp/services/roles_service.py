@@ -113,9 +113,7 @@ TAB_BY_SERVICE_MODULE = {
 # Editors may make them. The lists are shared by several pages, so Editor on
 # any page that links to one is enough: the header shows Units, Colors, Models
 # and Process Types to a role that has Items Master or Products & Processes,
-# and the lot form links to the colours too. The logo heads every printed
-# document and only the built-in roles are shown the button for it, so no
-# custom role may change it.
+# and the lot form links to the colours too.
 _LIST_TABS = frozenset({"itemMaster", "productsTab"})
 
 SHARED_SAVES = {
@@ -132,8 +130,6 @@ SHARED_SAVES = {
     "saveColor": _LIST_TABS | {"productionTab"},
     "deleteColor": _LIST_TABS | {"productionTab"},
     "deleteColorsBulk": _LIST_TABS | {"productionTab"},
-    "saveLogo": frozenset(),
-    "clearLogo": frozenset(),
 }
 
 # The saves every role may call: a person's own name and password, and the one

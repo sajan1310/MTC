@@ -38,6 +38,24 @@ def _insert_user(erp_app, *, name, email, role):
 
 
 @pytest.fixture
+def several_super_admins(erp_app):
+    """Migration 065 allows one super admin. A database that had several before
+    it keeps them, without the index, until somebody settles it."""
+    with erp_app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute("DROP INDEX IF EXISTS users_one_super_admin")
+    yield
+    with erp_app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute(
+            "UPDATE users SET role = 'user' WHERE role = 'super_admin'"
+            " AND email <> 'erp-super-admin-test-user@example.invalid'"
+        )
+        cur.execute(
+            "CREATE UNIQUE INDEX users_one_super_admin ON users (role)"
+            " WHERE role = 'super_admin' AND deleted_at IS NULL"
+        )
+
+
+@pytest.fixture
 def custom_role_key(erp_app):
     """A real custom_roles row, removed afterwards. is_valid_custom_role does
     a live SELECT, so a fabricated key would not exercise the same branch."""
@@ -299,10 +317,11 @@ def test_bulk_deactivate_skips_the_caller_and_deactivates_the_rest(
     assert _active(erp_super_admin_client, erp_super_admin_user) is True
 
 
-def test_bulk_deactivate_skips_other_super_admins(erp_app, erp_super_admin_client):
-    """super_admin is assigned directly in the database, so deactivating
-    every super_admin is not recoverable from inside the app. Single
-    deactivation has no such rule -- bulk is where one click could do it."""
+def test_bulk_deactivate_skips_other_super_admins(
+    erp_app, several_super_admins, erp_super_admin_client
+):
+    """Nobody can make a super_admin from inside the app. Single deactivation
+    has no such rule -- bulk is where one click could shut them all out."""
     peer_id = _insert_user(
         erp_app, name="Peer Super", email=_unique_email("peersuper"), role="super_admin"
     )
@@ -719,13 +738,10 @@ def test_an_ordinary_admin_cannot_demote_another_admin(erp_app, erp_admin_client
             assert cur.fetchone()[0] == "admin", "role changed despite the refusal"
 
 
-def test_an_ordinary_admin_cannot_demote_a_super_admin(erp_app, erp_admin_client):
-    target_id = _insert_user(
-        erp_app,
-        name="Peer Super",
-        email=_unique_email("peer-super"),
-        role="super_admin",
-    )
+def test_an_ordinary_admin_cannot_demote_a_super_admin(
+    erp_app, erp_admin_client, erp_super_admin_user
+):
+    target_id = erp_super_admin_user
     resp = _rpc(erp_admin_client, "updateUserRole", [target_id, "user"], mutation=True)
     assert resp.get_json()["success"] is False
 
@@ -816,7 +832,9 @@ def _set_active(erp_app, user_id, active):
 
 
 @pytest.mark.parametrize("role", ["admin", "super_admin"])
-def test_an_ordinary_admin_cannot_deactivate_an_admin(erp_app, erp_admin_client, role):
+def test_an_ordinary_admin_cannot_deactivate_an_admin(
+    erp_app, several_super_admins, erp_admin_client, role
+):
     target_id = _insert_user(
         erp_app, name="Above Me", email=_unique_email("above"), role=role
     )
@@ -827,12 +845,11 @@ def test_an_ordinary_admin_cannot_deactivate_an_admin(erp_app, erp_admin_client,
     assert _active(erp_admin_client, target_id) is True
 
 
-@pytest.mark.parametrize("role", ["admin", "super_admin"])
 def test_a_super_admin_can_deactivate_an_admin_and_let_them_back_in(
-    erp_app, erp_super_admin_client, role
+    erp_app, erp_super_admin_client
 ):
     target_id = _insert_user(
-        erp_app, name="Leaver", email=_unique_email("leaver"), role=role
+        erp_app, name="Leaver", email=_unique_email("leaver"), role="admin"
     )
     for method, active in [("deactivateUser", False), ("reactivateUser", True)]:
         resp = _rpc(erp_super_admin_client, method, [target_id], mutation=True)
@@ -842,7 +859,7 @@ def test_a_super_admin_can_deactivate_an_admin_and_let_them_back_in(
 
 @pytest.mark.parametrize("role", ["admin", "super_admin"])
 def test_an_ordinary_admin_cannot_let_back_in_an_admin_who_was_shut_out(
-    erp_app, erp_admin_client, erp_super_admin_client, role
+    erp_app, several_super_admins, erp_admin_client, erp_super_admin_client, role
 ):
     target_id = _insert_user(
         erp_app, name="Shut Out", email=_unique_email("shut-out"), role=role
@@ -855,24 +872,43 @@ def test_an_ordinary_admin_cannot_let_back_in_an_admin_who_was_shut_out(
     assert _active(erp_admin_client, target_id) is False
 
 
-def test_an_admin_can_let_the_owner_back_in_when_no_super_admin_is_left(
-    erp_app, erp_admin_client
+def test_an_admin_can_let_the_super_admin_back_in(
+    erp_app, erp_admin_client, erp_super_admin_user
 ):
-    """Otherwise an owner who was deactivated could only be let back in from
-    the database."""
-    owner = _insert_user(
-        erp_app, name="Owner", email=_unique_email("owner"), role="super_admin"
+    """Otherwise one who was deactivated could only be let back in from the
+    server."""
+    _set_active(erp_app, erp_super_admin_user, False)
+    try:
+        resp = _rpc(
+            erp_admin_client, "reactivateUser", [erp_super_admin_user], mutation=True
+        )
+        assert resp.get_json()["success"] is True, resp.get_json()
+        assert _active(erp_admin_client, erp_super_admin_user) is True
+    finally:
+        _set_active(erp_app, erp_super_admin_user, True)
+
+
+def test_the_database_refuses_a_second_super_admin(erp_app, erp_super_admin_user):
+    with pytest.raises(psycopg2.errors.UniqueViolation):
+        _insert_user(
+            erp_app, name="Second", email=_unique_email("second"), role="super_admin"
+        )
+
+
+def test_a_former_super_admin_cannot_come_back_as_a_second(
+    erp_app, erp_super_admin_client
+):
+    former = _insert_user(
+        erp_app, name="Former", email=_unique_email("former"), role="user"
     )
     with erp_app.app_context(), database.get_conn() as (_conn, cur):
         cur.execute(
-            "UPDATE users SET deleted_at = NOW() "
-            "WHERE role = 'super_admin' AND deleted_at IS NULL RETURNING user_id"
+            "UPDATE users SET role = 'super_admin', deleted_at = NOW()"
+            " WHERE user_id = %s",
+            (former,),
         )
-        everyone = [row[0] for row in cur.fetchall()]
-    try:
-        resp = _rpc(erp_admin_client, "reactivateUser", [owner], mutation=True)
-        assert resp.get_json()["success"] is True, resp.get_json()
-        assert _active(erp_admin_client, owner) is True
-    finally:
-        for user_id in everyone:
-            _set_active(erp_app, user_id, True)
+    resp = _rpc(erp_super_admin_client, "reactivateUser", [former], mutation=True)
+    body = resp.get_json()
+    assert body["success"] is False
+    assert body["message"] == "There can be only one Super Admin, and there is one."
+    assert _active(erp_super_admin_client, former) is False

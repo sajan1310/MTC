@@ -28,7 +28,7 @@
        such an account cannot log in at all. core.js turns "no" into a
        standing prompt. A bool, never anything derived from the hash. -->
   <meta name="current-user-has-password"
-        content="{{ 'yes' if current_user.has_password else 'no' }}">
+        content="{{ 'yes' if current_user.has_password or session.from_my_companies else 'no' }}">
   <!-- What this account's shell shows, read by App.Dashboard.hasFigures and
        App.Navigation.isLimited. "limited" is a custom role: only its granted
        pages exist here. UX only; app/erp/rpc.py is the real gate. -->
@@ -479,7 +479,7 @@
       {% endif %}
 
       <!-- Logo Upload -->
-      {% if permitted_tabs is none %}
+      {% if current_user.is_admin %}
       <div class="d-flex align-items-center gap-2 me-2">
         <label for="logo-upload-input" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1" title="Upload company logo" style="font-size:12px;padding:5px 10px;border-radius:8px;cursor:pointer;">
           <i class="bi bi-camera"></i>
@@ -577,6 +577,21 @@
             <button type="button" class="dropdown-item" data-action="show-tab" data-tab="activityTab">
               <i class="bi bi-clock-history me-2"></i>Activity Log
             </button>
+          </li>
+          {% endif %}
+          {% if current_user.is_super_admin %}
+          <li>
+            <a class="dropdown-item" href="{{ url_for('auth.companies') }}">
+              <i class="bi bi-buildings me-2"></i>My Companies
+            </a>
+          </li>
+          <li>
+            <form method="post" action="{{ url_for('erp.company_data') }}" onsubmit="App.Utils.showToast('Preparing the Excel file. It downloads by itself.')">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="dropdown-item">
+                <i class="bi bi-file-earmark-excel me-2"></i>Download All Data
+              </button>
+            </form>
           </li>
           {% endif %}
           <li><hr class="dropdown-divider"></li>

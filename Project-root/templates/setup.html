@@ -55,7 +55,8 @@
             </fieldset>
 
             <fieldset data-step="2" data-title="Step 2 of 2: your own account" hidden>
-                <p class="form-text">You will be the administrator: you approve or add everybody else.</p>
+                <p class="form-text">You will be your company's administrator: you approve or add everybody else.
+                    {%- if has_super_admin %} The provider of this system has an account here too, the super admin, and can see all its data.{% endif %}</p>
                 <div class="form-group">
                     <label for="name">Full name *</label>
                     <input type="text" id="name" class="form-control" maxlength="150" autocomplete="name" required>

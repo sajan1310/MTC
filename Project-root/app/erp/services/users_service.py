@@ -14,8 +14,8 @@ but was never enforced anywhere and had no admin surface to move a user out
 of it -- see rpc.py's blanket pending_approval gate and this module's
 update_user_role, which together are what actually close that gap.
 
-A fourth value, "super_admin", exists above these three (assigned directly
-in the database, not through this file's ROLES/CREATE_ROLES -- see
+A fourth value, "super_admin", exists above these three (made on the server
+with scripts/super_admin.py, not through this file's ROLES/CREATE_ROLES -- see
 User.has_role()/is_admin in app/models/user.py) and is a strict superset of
 admin everywhere EXCEPT where a method says otherwise: only a super_admin
 can hand out the "admin" role itself (create_user, update_user_role), so an
@@ -254,12 +254,10 @@ def bulk_deactivate_users(conn, cur, user_ids):
 
       * the caller's own account -- deactivate_user's rule, which exists so
         nobody can lock themselves out mid-action;
-      * any OTHER super_admin -- this one has no equivalent in single
-        deactivation, and is here because bulk changes the stakes.
-        super_admin is assigned directly in the database (see the module
-        docstring), so deactivating every super_admin cannot be undone from
-        inside the app at all. One careless "select all" should not be able
-        to do it.
+      * any OTHER super_admin -- there is one only, but a database from
+        before migration 065 may still have several, and only the server's
+        command line can make one again. One careless "select all" should not
+        be able to shut them out.
 
     Skips, and ids that were already inactive, are counted back in the
     message rather than silently dropped: the caller asked for N accounts
@@ -366,6 +364,14 @@ def reactivate_user(conn, cur, user_id):
         )
         if cur.fetchone():
             raise ValueError("Only a Super Admin can reactivate another Admin.")
+
+    if row["role"] == "super_admin":
+        # The index users_one_super_admin refuses it too, in fewer words.
+        cur.execute(
+            "SELECT 1 FROM users WHERE role = 'super_admin' AND deleted_at IS NULL"
+        )
+        if cur.fetchone():
+            raise ValueError("There can be only one Super Admin, and there is one.")
 
     cur.execute(
         "UPDATE users SET deleted_at = NULL, updated_at = NOW() WHERE user_id = %s",

@@ -30,9 +30,9 @@ def _rpc(client, method, args=None, mutation=False):
     )
 
 
-def test_save_then_get_logo_round_trips(erp_client):
+def test_save_then_get_logo_round_trips(erp_client, erp_admin_client):
     chunks = ["data:image/png;base64,AAAA", "BBBB", "CCCC"]
-    saved = _rpc(erp_client, "saveLogo", [chunks], mutation=True)
+    saved = _rpc(erp_admin_client, "saveLogo", [chunks], mutation=True)
     assert saved.status_code == 200
     assert saved.get_json()["success"] is True
 
@@ -45,9 +45,9 @@ def test_save_then_get_logo_round_trips(erp_client):
     )  # chunks rejoined, not chunked server-side
 
 
-def test_save_logo_overwrites_previous_value(erp_client):
-    _rpc(erp_client, "saveLogo", [["first-value"]], mutation=True)
-    _rpc(erp_client, "saveLogo", [["second-value"]], mutation=True)
+def test_save_logo_overwrites_previous_value(erp_client, erp_admin_client):
+    _rpc(erp_admin_client, "saveLogo", [["first-value"]], mutation=True)
+    _rpc(erp_admin_client, "saveLogo", [["second-value"]], mutation=True)
 
     fetched = _rpc(erp_client, "getLogo").get_json()
     assert (
@@ -55,15 +55,15 @@ def test_save_logo_overwrites_previous_value(erp_client):
     )  # singleton row -- second save replaces, doesn't append
 
 
-def test_save_logo_rejects_empty_chunks(erp_client):
-    resp = _rpc(erp_client, "saveLogo", [[]], mutation=True)
+def test_save_logo_rejects_empty_chunks(erp_admin_client):
+    resp = _rpc(erp_admin_client, "saveLogo", [[]], mutation=True)
     body = resp.get_json()
     assert body["success"] is False
 
 
-def test_clear_logo_removes_it(erp_client):
-    _rpc(erp_client, "saveLogo", [["some-logo-data"]], mutation=True)
-    cleared = _rpc(erp_client, "clearLogo", mutation=True)
+def test_clear_logo_removes_it(erp_client, erp_admin_client):
+    _rpc(erp_admin_client, "saveLogo", [["some-logo-data"]], mutation=True)
+    cleared = _rpc(erp_admin_client, "clearLogo", mutation=True)
     assert cleared.get_json()["success"] is True
 
     fetched = _rpc(erp_client, "getLogo").get_json()
@@ -71,9 +71,9 @@ def test_clear_logo_removes_it(erp_client):
     assert fetched["data"] is None
 
 
-def test_get_logo_before_any_save_is_null_not_an_error(erp_client):
+def test_get_logo_before_any_save_is_null_not_an_error(erp_client, erp_admin_client):
     _rpc(
-        erp_client, "clearLogo", mutation=True
+        erp_admin_client, "clearLogo", mutation=True
     )  # guarantee a clean slate regardless of test order
 
     fetched = _rpc(erp_client, "getLogo").get_json()
@@ -182,6 +182,17 @@ def test_only_an_admin_may_change_them(erp_client, settings):
     assert "Company Details" not in erp_client.get("/erp").text
 
 
+@pytest.mark.parametrize("method, args", [("saveLogo", [["x"]]), ("clearLogo", [])])
+def test_only_an_admin_may_change_the_logo(
+    erp_client, erp_admin_client, erp_super_admin_client, method, args
+):
+    assert _rpc(erp_client, method, args, mutation=True).status_code == 403
+    assert "logo-upload-input" not in erp_client.get("/erp").text
+    for allowed in (erp_admin_client, erp_super_admin_client):
+        assert _rpc(allowed, method, args, mutation=True).status_code == 200
+        assert "logo-upload-input" in allowed.get("/erp").text
+
+
 def test_a_new_installation_names_nobody(erp_app, erp_client, settings):
     """No other company's name, address or logo may turn up in one."""
     visitor = erp_app.test_client()
@@ -203,7 +214,7 @@ def test_a_new_installation_names_nobody(erp_app, erp_client, settings):
 
 
 def test_an_uploaded_logo_replaces_the_one_that_came_with_the_code(
-    erp_app, erp_client, settings
+    erp_app, erp_admin_client, settings
 ):
     visitor = erp_app.test_client()
     settings(name="First", logo_file="img/logo.webp")
@@ -211,7 +222,7 @@ def test_an_uploaded_logo_replaces_the_one_that_came_with_the_code(
     icons = visitor.get("/erp/manifest.json").get_json()["icons"]
     assert icons[0]["src"] == "/static/erp/icons/icon-192.png"
 
-    _rpc(erp_client, "saveLogo", [[PNG]], mutation=True)
+    _rpc(erp_admin_client, "saveLogo", [[PNG]], mutation=True)
     page = visitor.get("/auth/login").text
     assert "/static/img/logo.webp" not in page
     logo = visitor.get(re.search(r'src="(/erp/company/logo\?v=\d+)"', page)[1])

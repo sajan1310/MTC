@@ -5,16 +5,19 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from datetime import date
 from urllib.parse import quote
 
 from flask import (
     Response,
+    abort,
     current_app,
     g,
     jsonify,
     redirect,
     render_template,
     request,
+    send_file,
     send_from_directory,
     url_for,
 )
@@ -537,6 +540,37 @@ def fresh_csrf_token():
 
 def _pdf_rate_limit() -> str:
     return current_app.config.get("RATELIMIT_PDF", "30 per minute")
+
+
+@erp_bp.route("/erp/company/data", methods=["POST"])
+@limiter.limit("10 per hour", key_func=user_or_address_key)
+@login_required
+def company_data():
+    """Everything as one Excel file, for a super admin only. An ordinary form
+    posts here, so the browser saves the file by itself."""
+    from .services import activity_service, data_export
+
+    def log(status, detail):
+        activity_service.record(
+            category=activity_service.CATEGORY_AUTH,
+            action="download_all_data",
+            status=status,
+            detail=detail,
+        )
+
+    if not getattr(current_user, "is_super_admin", False):
+        log(activity_service.STATUS_DENIED, "Only a super admin may")
+        abort(403)
+    book, rows = data_export.workbook()
+    log(activity_service.STATUS_SUCCESS, f"{rows:,} rows")
+    company = company_settings_service.company().name or "Company"
+    name = re.sub(r'[\\/:*?"<>|]+', " ", company).strip()
+    response = send_file(
+        book,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return _attachment(response, f"{name} data {date.today().isoformat()}.xlsx")
 
 
 @erp_bp.route("/erp/render-pdf", methods=["POST"])

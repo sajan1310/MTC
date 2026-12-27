@@ -720,20 +720,20 @@ livenessProbe:
 3. Verify redirect to Google
 4. Verify callback success
 
-### 3. Set Up the Company and the First Administrator
+### 3. Set Up the Company and Its Administrator
 
 A new database has no users. Open the app: the sign-in page leads to the setup
-page, which asks for the company's details and logo and for the first
-administrator's account. It also asks for the **setup code**, so that nobody who
-finds the server first can take it over. The code is in:
+page, which asks for the company's details and logo and for its administrator's
+account. It also asks for the **setup code**, so that nobody who finds the
+server first can take it over. The code is in:
 
 - the link `deploy/install.sh` prints at the end, which fills it in by itself;
 - the output of `python scripts/setup_link.py`, run where the app runs
   (`docker compose exec app python scripts/setup_link.py`);
 - the app's log, once the setup page has been opened: look for "setup code".
 
-The page closes for good when the first administrator exists. That account is a
-`super_admin`: it approves or adds the other users, under **Users**.
+The page closes for good when the company has an administrator. They approve or
+add the other users, under **Users**.
 
 ### 4. Run Smoke Tests
 
@@ -745,25 +745,87 @@ pytest tests/test_smoke.py -v
 
 ## A New Installation for Another Company
 
-One installation serves one company: its own server or containers, its own
-database, its own backups. Nothing in the code names a company, so a new database
-starts without one.
+One installation serves one company. Nothing in the code names a company, so a
+new database starts without one.
 
-1. Install as described above.
-2. Open the setup link (see
-   [the first administrator](#3-set-up-the-company-and-the-first-administrator)),
+1. In your own installation open **My Companies** (account menu; on a phone:
+   More, then Admin) and add the company's name and the address its ERP will
+   have. The page shows your key.
+2. On the company's server, install as described above with two more options:
+   `--super-admin you@example.com --super-admin-key KEY`.
+3. Open the setup link it prints (see
+   [the company and its administrator](#3-set-up-the-company-and-its-administrator)),
    or send it to the customer. They enter the name, address, phone numbers,
-   e-mail, GSTIN and logo, and create their own account.
+   e-mail, GSTIN and logo, and create their administrator's account.
 
 The details head every printed document, and name the sign-in page and the phone
 app. The logo also becomes the app's icon. Without one, the documents show the
 name and the icon its initials.
 
 An administrator changes them later under **Company Details** in the account
-menu at the top right, and the logo with the **Logo** button.
+menu at the top right, and the logo with the **Logo** button. People see a change
+when they next open or reload the app. A phone that has the app installed keeps
+its old name and icon until the browser refreshes them.
 
-People see a change when they next open or reload the app. A phone that has the
-app installed keeps its old name and icon until the browser refreshes them.
+### Who Sees What
+
+| | Their own company | Company Details, logo, users | Other companies |
+|---|---|---|---|
+| User, or a role you define | The pages their role has | No | Never |
+| Administrator (the company's owner) | Everything | Yes, but cannot add administrators | Never |
+| Super admin (you) | Everything, and **Download All Data** | Yes, and adds administrators | Every one, from **My Companies** |
+
+There is **one** super admin: you, who provide the system. The same e-mail
+address is it in every installation, and each database refuses a second. The app
+has no way to make one; it is done on the server:
+
+```bash
+# On a server set up by deploy/install.sh
+sudo /opt/mtc/src/Project-root/deploy/super-admin.sh you@example.com "Your Name" --key KEY
+# In a container
+docker compose exec app python scripts/super_admin.py you@example.com "Your Name" --key KEY
+```
+
+Leave `--key` out in your own installation, the one with the list. If somebody
+else is the super admin, the command says who. With `--replace` you take over,
+and they become an ordinary user.
+
+**My Companies** opens a company in a new tab, signed in. Your installation signs
+a pass for your e-mail address and that company's `BASE_URL`; it lasts a minute
+and works once. The two must match what the company's server has, and both
+servers need the right time. If a company does not open, its Activity Log and
+its server's log say why.
+
+**Download All Data** saves one Excel file with a sheet for each list. Passwords,
+sign-in tokens and photos are not in it. It is for reading, not for restoring:
+that is what the [backups](#database-backups) are for.
+
+The company's administrator cannot change or remove your account, but sees it
+under **Users**, and your sign-ins and downloads in the **Activity Log**. The
+setup page tells them of it too. Say so in your contract as well: it is their
+data.
+
+### What Keeps Companies Apart
+
+Each installation has its **own**:
+
+- **database** (`DATABASE_URL`). There is no shared one to filter, so no mistake
+  in a query can show one company's data to another;
+- **`SECRET_KEY`**. It signs the sign-ins. Never copy an environment file from
+  one installation to the next: with the same key, a sign-in made at one could
+  be accepted at the other. `deploy/install.sh` makes a new one each time;
+- **host name**. Two on one host name, on different ports, would overwrite each
+  other's sign-in cookie;
+- **`BACKUP_DIR`**, and Redis database number if they share a Redis server
+  (`redis://localhost:6379/1`, `/2`, ...).
+
+The key in My Companies is not a secret. A company's server can check your pass
+with it but not make one, so what is found there, or in a backup of it, opens no
+other company. What makes the passes is the `SECRET_KEY` of **your own**
+installation: whoever has it, or gets into your account there, gets into every
+company. Give that account a strong password that you use nowhere else, or sign
+in with a Google account that has 2-step verification. If you ever change that
+`SECRET_KEY`, the key changes too: run the command above on each server again.
 
 ## Monitoring & Maintenance
 

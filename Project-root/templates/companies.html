@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My Companies</title>
+    <link rel="icon" href="{{ company().icon_url(48) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v={{ config.VERSION }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/login.css') }}?v={{ config.VERSION }}">
+</head>
+<body class="login-page">
+    <script>(function(){if(localStorage.getItem('theme')==='dark')document.body.classList.add('dark-mode');})()</script>
+    <main class="login-container card setup-card">
+        <div class="login-header">
+            <h1 class="login-title">My Companies</h1>
+            <p class="login-subtitle">Open any of them, signed in as its super admin.</p>
+        </div>
+
+        <ul class="companies">
+            <li>
+                <div><strong>{{ company().name or 'This company' }}</strong><small>You are here</small></div>
+                <a class="button secondary" href="{{ url_for('erp.index') }}">Open</a>
+            </li>
+            {% for one in companies %}
+            <li>
+                <div><strong>{{ one.name }}</strong><small>{{ one.address.split('://')[1] }}</small></div>
+                <a class="button primary" href="{{ url_for('auth.open_company', company_id=one.company_id) }}" target="_blank" rel="noopener" aria-label="Open {{ one.name }}">Open</a>
+                <form method="post" action="{{ url_for('auth.remove_company', company_id=one.company_id) }}" onsubmit="return confirm('Take this company off the list? Its ERP and its data stay as they are.')">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="button secondary" aria-label="Remove {{ one.name }} from the list">Remove</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ul>
+
+        <details{% if error or not companies %} open{% endif %}>
+            <summary>Add a company</summary>
+            {% if error %}<p class="error-text" role="alert">{{ error }}</p>{% endif %}
+            <form method="post" action="{{ url_for('auth.companies') }}" class="login-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="form-group">
+                    <label for="company-name">Company name</label>
+                    <input type="text" id="company-name" name="name" class="form-control" maxlength="100" value="{{ request.form.name }}" required>
+                </div>
+                <div class="form-group">
+                    <label for="company-address">Address of its ERP</label>
+                    <input type="text" id="company-address" name="address" class="form-control" maxlength="200" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://erp.example.com" value="{{ request.form.address }}" required>
+                </div>
+                <button type="submit" class="button primary full">Add</button>
+            </form>
+            <p class="form-text">Its server has to know you as well. Run this there once:</p>
+            <pre class="companies-command" tabindex="0">sudo /opt/mtc/src/Project-root/deploy/super-admin.sh {{ email }} --key {{ key }}</pre>
+            <p class="form-text">Installing it now? Give <code>deploy/install.sh</code> the same two:
+                <code>--super-admin</code> and <code>--super-admin-key</code>. The key is no secret: it lets this
+                system in, and nobody else.</p>
+        </details>
+    </main>
+</body>
+</html>

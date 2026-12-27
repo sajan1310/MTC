@@ -24,6 +24,8 @@ REPO=""
 REF=""
 BASE_URL=""
 RUN_DEPLOY=1
+SUPER_ADMIN=""
+SUPER_ADMIN_KEY=""
 
 APP_USER=mtc
 APP_DIR=/opt/mtc
@@ -50,6 +52,11 @@ Usage: sudo ./install.sh --repo <git-url> --base-url <url> [--ref <ref>] [--no-d
   --ref        Branch or tag to deploy. Defaults to the repo's default branch.
                Prefer a tag: "deploy.sh --ref v1.2.0" is a far better rollback
                story than a moving branch head.
+  --super-admin  Your own e-mail address, if you install this for a company you
+               look after. Makes you its super admin, and prints a link for
+               choosing the password.
+  --super-admin-key  As My Companies shows it in your own installation. You then
+               open this one from there, without signing in again.
   --no-deploy  Provision the host and place the code, but stop before
                starting the app. Use when you want to edit $ENV_FILE first.
 USAGE
@@ -60,6 +67,8 @@ while [[ $# -gt 0 ]]; do
         --repo)      REPO="$2"; shift 2 ;;
         --ref)       REF="$2"; shift 2 ;;
         --base-url)  BASE_URL="$2"; shift 2 ;;
+        --super-admin) SUPER_ADMIN="$2"; shift 2 ;;
+        --super-admin-key) SUPER_ADMIN_KEY="$2"; shift 2 ;;
         --no-deploy) RUN_DEPLOY=0; shift ;;
         -h|--help)   usage; exit 0 ;;
         *) usage; fail "Unknown argument: $1" ;;
@@ -162,17 +171,31 @@ fi
 # The link carries the setup code (app/auth/first_setup.py). The key goes in the
 # environment, not on the command line, where `ps` shows it to everybody.
 SETUP_LINK=""
+SUPER_ADMIN_LINK=""
 if [[ $RUN_DEPLOY -eq 1 ]]; then
     SETUP_LINK="$(
         cd "$PROJECT_DIR"
         SECRET_KEY="$(sed -n 's/^SECRET_KEY=//p' "$ENV_FILE" | head -1)" BASE_URL="$BASE_URL" \
             runuser -u "$APP_USER" -- "$VENV_DIR/bin/python" scripts/setup_link.py
     )" || SETUP_LINK=""
+    if [[ -n "$SUPER_ADMIN" ]]; then
+        SUPER_ADMIN_LINK="$(bash "$PROJECT_DIR/deploy/super-admin.sh" "$SUPER_ADMIN" \
+            ${SUPER_ADMIN_KEY:+--key "$SUPER_ADMIN_KEY"} | tail -1)" \
+            || SUPER_ADMIN_LINK=""
+    fi
 fi
 # Not deployed, or it did not work: the log names the code (first_setup.log_code).
 SETUP_LINK="${SETUP_LINK:-$BASE_URL/auth/setup
        Once it is running and you have opened the page, this shows the code:
        journalctl -u mtc | grep 'setup code'}"
+if [[ -n "$SUPER_ADMIN_LINK" ]]; then
+    SUPER_ADMIN_NOTE="You are its super admin. Choose your password within the hour:
+
+       $SUPER_ADMIN_LINK"
+else
+    SUPER_ADMIN_NOTE="To be its super admin, who sees everything and can add administrators,
+     run: sudo $PROJECT_DIR/deploy/super-admin.sh you@example.com"
+fi
 
 cat <<DONE
 
@@ -181,11 +204,13 @@ Installed. $( [[ $RUN_DEPLOY -eq 1 ]] && echo "The app is running at $BASE_URL" 
 
 Still to do:
 
-  1. A new system: open this link to enter the company's name, address and
-     logo, and to create the first administrator. Whoever has the link can do
-     that, until it is done; then it stops working.
+  1. A new system: this link asks for the company's name, address and logo,
+     and creates the company's administrator. Open it, or send it to them.
+     Whoever has the link can do that, until it is done; then it stops working.
 
        $SETUP_LINK
+
+     $SUPER_ADMIN_NOTE
 
      A database moved from another server has its users already. Sign in.
 

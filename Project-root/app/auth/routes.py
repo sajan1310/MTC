@@ -159,6 +159,7 @@ _OAUTH_ERROR_MESSAGES = {
     "network": "Could not reach Google to complete sign-in. Check the server's internet connection, then try again.",
     "google": "Google rejected that sign-in attempt. Please try signing in again.",
     "unexpected": "Something went wrong while completing Google sign-in. Please try again.",
+    "pass": "That link does not work, or no longer. Open the company from My Companies again.",
 }
 
 # Google's OpenID discovery document, cached per process.
@@ -460,7 +461,8 @@ def login():
         return jsonify({"error": "Use /auth/api/login for JSON login"}), 401
     if current_user.is_authenticated:
         return redirect(url_for("main.dashboard"))
-    if first_setup.needed():
+    found = first_setup.state()
+    if found == first_setup.NEW:
         return redirect(url_for("auth.setup"))
     # oauth_error is a CODE looked up in _OAUTH_ERROR_MESSAGES, never the
     # message itself -- see that dict. An unknown or absent code renders
@@ -468,22 +470,24 @@ def login():
     return render_template(
         "login.html",
         oauth_error=_OAUTH_ERROR_MESSAGES.get(request.args.get("oauth_error", "")),
+        awaiting_setup=found == first_setup.AWAITED,
     )
 
 
 @auth_bp.route("/signup")
 def signup():
-    if first_setup.needed():
+    if first_setup.state() != first_setup.DONE:
         return redirect(url_for("auth.setup"))
     return render_template("signup.html")
 
 
 @auth_bp.route("/setup")
 def setup():
-    if not first_setup.needed():
+    found = first_setup.state()
+    if found == first_setup.DONE:
         return redirect(url_for("auth.login"))
     first_setup.log_code(current_app.config["SECRET_KEY"])
-    return render_template("setup.html")
+    return render_template("setup.html", has_super_admin=found == first_setup.AWAITED)
 
 
 @auth_bp.route("/api/setup", methods=["POST"])
@@ -497,7 +501,7 @@ def api_setup():
     """`step` tells the page which half of the form to show the error on."""
     data = request.get_json(silent=True) or {}
     over = {"error": "This installation is set up already. Please sign in."}
-    if not first_setup.needed():
+    if first_setup.state() == first_setup.DONE:
         return jsonify(over), 409
     if not first_setup.is_setup_code(
         data.get("code"), current_app.config["SECRET_KEY"]
@@ -512,7 +516,8 @@ def api_setup():
             data.get("company"), str(data.get("logo") or ""), *account
         )
     except ValueError as exc:
-        return jsonify({"error": str(exc), "step": 1}), 400
+        step = 2 if isinstance(exc, first_setup.AccountRefused) else 1
+        return jsonify({"error": str(exc), "step": step}), 400
     except Exception:
         current_app.logger.exception("[Setup] Not saved")
         return jsonify({"error": "Could not save this. Please try again."}), 500
@@ -526,7 +531,7 @@ def api_setup():
         "first_setup",
         activity_service.STATUS_SUCCESS,
         user=user,
-        detail="Set up the company and the first administrator",
+        detail="Set up the company and its administrator",
     )
     return jsonify({"success": True, "redirect_url": url_for("main.home")}), 201
 

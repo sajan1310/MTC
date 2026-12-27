@@ -159,6 +159,10 @@ def run_pending_migrations(**connect_kwargs) -> list[str]:
             conn.commit()
             applied_now.append(name)
             print(f"[OK] Applied {name}")
+            for notice in conn.notices:
+                if notice.startswith("WARNING"):
+                    print(f"[WARN] {name}: {notice.partition(':')[2].strip()}")
+            conn.notices.clear()
     except Exception:
         conn.rollback()
         raise
