@@ -9,7 +9,7 @@ set -e
 # file also created 17 tables this application no longer uses and seeded two
 # admin accounts (admin@mtc.local, demo@example.com); see
 # migrations/legacy/README.md.
-rm -f /tmp/mtc-draining  # left by a stop (deploy/rolling-update.sh)
+rm -f draining  # left by a stop (deploy/rolling-update.sh)
 echo "Applying migrations..."
 python migrations/erp/runner.py
 

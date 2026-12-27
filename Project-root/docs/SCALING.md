@@ -39,7 +39,8 @@ And the load balancer:
 
 - **Health check:** `GET /health`, expecting 200. It answers 503 when that server
   cannot reach the database.
-- **Before stopping a server:** create `/tmp/mtc-draining` in it. `/health` then
+- **Before stopping a server:** create an empty file `draining` beside `wsgi.py` in it
+  (`docker exec <copy> touch draining`). `/health` then
   answers 503 while everything else goes on, so the load balancer sends new
   requests elsewhere. Wait two checks, then stop it with 45 seconds of grace.
 - **Retries:** only when the connection was refused.

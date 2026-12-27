@@ -206,9 +206,9 @@ def test_times_are_added_up_per_address(request_times, tmp_path):
         + "\n".join(json.dumps(line) for line in lines)
         + '\n{"event": "request_end", "meth'
     )
-    assert request_times.summarise(request_times.requests_in([log])) == [
-        ("GET /lots/<id>", 100, 1, 50.0, 95.0, 100.0)
-    ]
+    assert request_times.summarise(
+        request_times.requests_in(request_times.lines_of([log]))
+    ) == [("GET /lots/<id>", 100, 1, 50.0, 95.0, 100.0)]
 
 
 def test_it_reads_what_the_server_writes(

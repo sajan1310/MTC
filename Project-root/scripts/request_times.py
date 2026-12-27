@@ -28,19 +28,23 @@ def percentile(ordered: list[float], share: float) -> float:
     return ordered[max(0, math.ceil(share * len(ordered)) - 1)]
 
 
-def requests_in(paths):
-    """(address, status, duration in ms) of every request in these files."""
+def requests_in(lines):
+    """(address, status, duration in ms) of every request in the log's lines."""
+    for line in lines:
+        try:
+            event = json.loads(line)
+            if event.get("event") != "request_end":
+                continue
+            address = f"{event['method']} {_ID.sub('/<id>', event['path'])}"
+            yield address, event["status_code"], float(event["duration_ms"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue  # a line from before this format, or cut short
+
+
+def lines_of(paths):
     for path in paths:
         with open(path, encoding="utf-8", errors="replace") as lines:
-            for line in lines:
-                try:
-                    event = json.loads(line)
-                    if event.get("event") != "request_end":
-                        continue
-                    address = f"{event['method']} {_ID.sub('/<id>', event['path'])}"
-                    yield address, event["status_code"], float(event["duration_ms"])
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue  # a line from before this format, or cut short
+            yield from lines
 
 
 def summarise(requests) -> list[tuple[str, int, int, float, float, float]]:
@@ -80,7 +84,7 @@ def main() -> int:
         print(f"No log at {today}. Run this from Project-root, on the server.")
         return 1
 
-    everything = [r for r in requests_in(paths) if args.grep in r[0]]
+    everything = [r for r in requests_in(lines_of(paths)) if args.grep in r[0]]
     if not everything:
         print("No requests in the log yet.")
         return 0

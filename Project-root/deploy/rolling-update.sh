@@ -37,7 +37,7 @@ go_back() {
         docker logs --tail 20 "$copy" >&2 || true
         docker rm --force "$copy" >/dev/null
     done
-    docker exec "$draining" rm -f /tmp/mtc-draining 2>/dev/null || true
+    docker exec "$draining" rm -f draining 2>/dev/null || true
     APP_IMAGE=mtc-app-previous compose up --detach --no-deps --no-build \
         --no-recreate --wait --scale app=${#old[@]} app
     exit 1
@@ -53,7 +53,7 @@ for copy in "${old[@]}"; do
         || go_back "the new version did not become healthy; its last words follow"
     # Out of the load balancer first, then a stop that lets it finish.
     draining="$copy"
-    docker exec "$copy" touch /tmp/mtc-draining
+    docker exec "$copy" touch draining
     sleep 5
     docker stop --timeout 45 "$copy" >/dev/null
     docker rm "$copy" >/dev/null

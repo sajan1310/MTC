@@ -742,6 +742,10 @@ pytest tests/test_smoke.py -v
 
 ## Monitoring & Maintenance
 
+On a server set up with `deploy/`, a monitor mails when the app is down, slow or
+failing: see [deploy/README.md](deploy/README.md). With several servers, use
+OpenTelemetry: see [docs/SCALING.md](docs/SCALING.md).
+
 ### Metrics (`/metrics`)
 
 Prometheus exposition format. **Not public**: it answers an admin session or a

@@ -32,3 +32,6 @@ static/erp/min/
 # Uploads
 static/uploads/*
 !static/uploads/.gitkeep
+
+# Tells the load balancer that this copy is about to stop (docs/SCALING.md)
+/draining

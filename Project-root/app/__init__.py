@@ -1344,6 +1344,8 @@ def create_app(config_name: str | None = None) -> Flask:
             app.logger.warning("Could not collect health vitals: %s", exc)
             return {}
 
+    draining = os.path.join(os.path.dirname(app.root_path), "draining")
+
     def _health():
         from datetime import datetime, timezone
 
@@ -1356,7 +1358,7 @@ def create_app(config_name: str | None = None) -> Flask:
         # About to be stopped (deploy/rolling-update.sh): the load balancer is
         # told so first, and sends new requests to the others while this one
         # finishes those it has.
-        if os.path.exists("/tmp/mtc-draining"):
+        if os.path.exists(draining):
             return jsonify({"status": "draining", "timestamp": timestamp}), 503
         try:
             with database.get_conn() as (_conn, cur):

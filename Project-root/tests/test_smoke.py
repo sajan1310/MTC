@@ -72,7 +72,7 @@ class TestHealthEndpoint:
         monkeypatch.setattr(
             app_module.os.path,
             "exists",
-            lambda path: path == "/tmp/mtc-draining" or exists(path),
+            lambda path: str(path).endswith("/draining") or exists(path),
         )
         resp = client.get("/health")
         assert resp.status_code == 503
