@@ -97,6 +97,7 @@ class Server:
             "APP_DIR=/opt/mtc\n": f"APP_DIR={box}\n",
             "ENV_FILE=/etc/mtc/mtc.env\n": f"ENV_FILE={box}/mtc.env\n",
             "UNIT_DIR=/etc/systemd/system\n": f"UNIT_DIR={box}/units\n",
+            "HEALTH_SECONDS=60\n": "HEALTH_SECONDS=1\n",
             '[[ $EUID -eq 0 ]] || fail "Run with sudo."\n': "",
         }.items():
             assert script.count(real) == 1
@@ -301,6 +302,27 @@ def test_the_monitor_is_turned_on_once(server):
     server.release("good 4")  # somebody may have turned it off since
     server.deploy()
     assert turned_on() == 1
+
+
+def test_a_version_from_before_the_monitor_can_be_named(server):
+    server.git("rm", "-qr", "Project-root/deploy", at=server.box / "origin")
+    server.git("commit", "-qm", "before it", at=server.box / "origin")
+    code, said = server.deploy()
+    assert code == 0, said
+    assert "successfully" in said
+    assert not list((server.box / "units").iterdir())
+
+
+def test_a_version_that_never_answers_does_not_get_longer(server):
+    # Each try takes its whole time, as when the workers die while starting.
+    (server.box / "bin/curl").write_text(
+        '#!/bin/bash\necho try >> "$BOX/tries"\n/bin/sleep 0.6; exit 1\n'
+    )
+    server.release("good 2", requirements="flask 2")
+    code, _said = server.deploy()
+    assert code == 1
+    # Two waits of a second: for the new version, then for the old one.
+    assert len((server.box / "tries").read_text().split()) <= 8
 
 
 def test_a_dropped_connection_goes_back_too(server):
