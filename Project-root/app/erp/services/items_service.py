@@ -1145,8 +1145,8 @@ def get_item_photo_version(item_id: int):
 # for it: 800 px on its longest side, 69 KB at the median (2026-11-23), and
 # about 1.8 MB of memory once a phone has decoded it. A list asks for
 # ?size=thumb instead and gets this: at most THUMB_PX on its longest side --
-# enough for 48 px on a 3x phone screen -- about a tenth of the bytes and a
-# twentieth of the memory. The viewer still opens the full photo.
+# enough for 48 px on a 3x phone screen -- as WebP, about a fifteenth of the
+# bytes and a twentieth of the memory. The viewer still opens the full photo.
 #
 # Made on first request and kept per worker, newest first, keyed by the
 # photo's version, so a changed photo is a new entry and the browser keeps
@@ -1186,13 +1186,13 @@ def photo_thumbnail(key, mimetype: str, payload: bytes) -> tuple[str, bytes]:
             elif image.mode != "RGB":
                 image = image.convert("RGB")
             out = io.BytesIO()
-            image.save(out, "JPEG", quality=80, optimize=True)
+            image.save(out, "WEBP", quality=80)
     except Exception:  # noqa: BLE001 -- a photo Pillow can't read is sent whole
         return mimetype, payload
     small = out.getvalue()
     if len(small) >= len(payload):
         return mimetype, payload
-    result = ("image/jpeg", small)
+    result = ("image/webp", small)
     with _thumbs_lock:
         _thumbs[key] = result
         _thumbs.move_to_end(key)
