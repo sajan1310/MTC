@@ -29,9 +29,11 @@
             document.getElementById('copy').addEventListener('click', function () {
                 var line = document.getElementById('command'), button = this;
                 getSelection().selectAllChildren(line);
-                // Without https there is no clipboard API.
-                var done = navigator.clipboard ? navigator.clipboard.writeText(line.textContent) : Promise.resolve(document.execCommand('copy'));
-                done.then(function () { button.textContent = 'Copied'; });
+                // Without https there is no clipboard API, and a browser may refuse it.
+                (navigator.clipboard ? navigator.clipboard.writeText(line.textContent) : Promise.reject())
+                    .catch(function () { return document.execCommand('copy') || Promise.reject(); })
+                    .then(function () { button.textContent = 'Copied'; },
+                        function () { button.textContent = 'Marked. Now press Ctrl and C'; });
             });
         </script>
         {% else %}

@@ -32,7 +32,7 @@ COMPANY = "Shiv\u2019s 'Best' & Sons [1] \u0a38\u0a3e\u0a08\u0a15\u0a32"
 
 # CI's own shell is the newer PowerShell, whose modules this one cannot load.
 _AS_ON_A_PC = {
-    name: value for name, value in os.environ.items() if name != "PSModulePath"
+    name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"
 }
 
 
