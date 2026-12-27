@@ -360,9 +360,14 @@ path, plus the audit and backup threads. `provision.sh` sets
   the same as importing WeasyPrint, since that succeeds without the C
   libraries and only fails at render time. A bad deploy aborts while the old
   workers are still serving.
+- **`deploy.sh` writes `static/erp/min/`**, copies of our scripts and
+  stylesheets without comments (`app/erp/minified.py`), about half the
+  download. Each is used only for the exact source it was made from, so after a
+  hand-run `git pull` the app serves the sources until the next deploy.
 - **`PROXY_FIX=x_for=1,x_proto=1`.** Without it Flask trusts no proxy header,
-  so every request looks like `127.0.0.1` over http. The rate limiter keys on
-  `remote_addr`, putting the entire userbase in one 200/day bucket; and
+  so every request looks like `127.0.0.1` over http. Limits on callers who are
+  not signed in (login, password reset) count per `remote_addr`, putting
+  everybody in one allowance; and
   `url_for(_external=True)` emits `http://`, so Google rejects the OAuth
   `redirect_uri`.
 - **`Asia/Kolkata`.** The app stores naive datetimes and reads local time for
@@ -688,10 +693,9 @@ Expected response:
 
 It returns **200** when the database answers and **503** when it does not, so a
 load balancer actually drains a broken instance instead of leaving it in
-rotation behind a cheerful 200. The check is exempt from the rate limiter --
-`RATELIMIT_DEFAULT` is 200/day and a 10-second probe interval is 8,640
-requests/day, which would otherwise start returning 429 within the hour and
-fail every instance at once.
+rotation behind a cheerful 200. The check is exempt from the rate limiter: a
+probe that met a 429 would read it as a dead instance, and every instance would
+fail at once.
 
 The `/health` endpoint can be used for:
 - **Load balancer health checks**: Configure AWS ALB, Azure LB, or GCP Load Balancer to use `/health` as the health check path.
@@ -738,6 +742,10 @@ pytest tests/test_smoke.py -v
 
 ## Monitoring & Maintenance
 
+On a server set up with `deploy/`, a monitor mails when the app is down, slow or
+failing: see [deploy/README.md](deploy/README.md). With several servers, use
+OpenTelemetry: see [docs/SCALING.md](docs/SCALING.md).
+
 ### Metrics (`/metrics`)
 
 Prometheus exposition format. **Not public**: it answers an admin session or a
@@ -772,8 +780,9 @@ Worth alerting on:
 
 **There are no request-rate metrics, deliberately.** With 4 workers behind one
 port, a scrape reaches one worker, so a per-worker counter would report a
-random fraction of traffic. Use the reverse proxy's access log, which sees
-every request exactly once. Adding real request metrics means configuring
+random fraction of traffic. `logs/app.log` has every request exactly once with
+its duration, and `scripts/request_times.py` adds them up into a median and a
+p95 per address (see [Logging](docs/LOGGING.md)). Adding real request metrics means configuring
 `prometheus_client` multiprocess mode — a dependency, a shared writable
 directory, `PROMETHEUS_MULTIPROC_DIR`, and a gunicorn `child_exit` hook.
 
@@ -917,6 +926,10 @@ Comprehensive pre-launch and post-launch checklist covering:
 - **Backup & Recovery**: Automated backups, disaster recovery procedures
 - **Incident Response**: Rollback procedures, status pages, post-mortems
 - **Scalability**: Horizontal/vertical scaling, load balancing strategies
+
+### 🧩 [Running on several servers](docs/SCALING.md)
+Several copies behind a load balancer, updates without interruption, what happens
+when a part stops, and traces and metrics through OpenTelemetry.
 
 ### 📊 [UPF Inventory Alerts Usage](docs/UPF_INVENTORY_ALERTS_USAGE.md)
 Complete guide for the Universal Process Framework inventory alert system:

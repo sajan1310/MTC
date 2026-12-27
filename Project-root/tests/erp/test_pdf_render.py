@@ -14,10 +14,12 @@ trains people to ignore it.
 
 import io
 import logging
+import os
 import sys
 import zipfile
 
 import pytest
+from redis import exceptions as redis_errors
 
 from app.erp.services import pdf_render_service as svc
 
@@ -515,6 +517,155 @@ class TestBatch:
             )
         assert names == ["a.pdf"]
         assert "pypdf is not installed" in caplog.text
+
+
+class TestBatchInParts:
+    """nginx gives up on a request at 120 s and 200 documents take longer, so
+    the export failed with nothing to show for it, every time it was tried."""
+
+    DOCS = [{"filename": f"PO_{i}.pdf", "html": f"<p>PO-{i}</p>"} for i in range(5)]
+
+    @pytest.fixture(autouse=True)
+    def slow_server(self, monkeypatch, tmp_path):
+        """Every document takes ten seconds, by a clock that only they move."""
+        self.clock = 0.0
+        self.rendered = []
+
+        def render(html, **options):
+            self.clock += 10
+            self.rendered.append(html)
+            return f"%PDF-{html}".encode()
+
+        monkeypatch.setattr(svc, "render_pdf", render)
+        monkeypatch.setattr(svc.time, "monotonic", lambda: self.clock)
+        monkeypatch.setattr(svc.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    def _ask_until_done(self, documents, **options):
+        rounds = []
+        while True:
+            try:
+                blob, _ = svc.render_batch(documents, in_parts=True, **options)
+                return rounds, zipfile.ZipFile(io.BytesIO(blob))
+            except svc.BatchUnfinished as unfinished:
+                rounds.append((unfinished.done, unfinished.total))
+
+    def test_a_long_batch_is_finished_over_several_requests(self):
+        rounds, archive = self._ask_until_done(self.DOCS)
+        assert rounds == [(3, 5)]
+        assert archive.namelist() == [d["filename"] for d in self.DOCS]
+        assert archive.read("PO_4.pdf") == b"%PDF-<p>PO-4</p>"
+        # Each made once, whichever request asked.
+        assert self.rendered == [d["html"] for d in self.DOCS]
+
+    def test_every_request_gets_further_however_slow_the_documents(self, monkeypatch):
+        monkeypatch.setattr(svc, "BATCH_SECONDS", 1)
+        rounds, _ = self._ask_until_done(self.DOCS)
+        assert rounds == [(1, 5), (2, 5), (3, 5), (4, 5)]
+
+    def test_a_client_that_did_not_ask_for_parts_gets_the_whole_batch(self, tmp_path):
+        _, names = svc.render_batch(self.DOCS)
+        assert len(names) == 5
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"html": "<p>edited</p>"},
+            {"landscape": True},
+            {"density": "dense"},
+            {"onePage": True},
+        ],
+    )
+    def test_a_document_changed_since_is_made_again(self, change):
+        self._ask_until_done(self.DOCS[:1])
+        self._ask_until_done([{**self.DOCS[0], **change}])
+        assert len(self.rendered) == 2
+
+    def test_what_was_kept_is_gone_after_a_while(self, tmp_path):
+        self._ask_until_done(self.DOCS[:2])
+        (folder,) = tmp_path.iterdir()
+        assert folder.stat().st_mode & 0o077 == 0
+        for path in folder.iterdir():
+            os.utime(path, (0, 0))
+        self._ask_until_done(self.DOCS[4:])
+        assert len(list(folder.iterdir())) == 1
+
+    def test_a_folder_that_is_not_ours_is_not_used(self, tmp_path, caplog):
+        """/tmp is anybody's to write to. The batch is then one request, as it
+        was before, rather than read from somebody else's files."""
+        self._ask_until_done(self.DOCS[:1])
+        (folder,) = tmp_path.iterdir()
+        folder.chmod(0o777)
+        rounds, archive = self._ask_until_done(self.DOCS)
+        assert rounds == []
+        assert len(archive.namelist()) == 5
+        assert "cannot keep finished documents" in caplog.text
+
+    def test_a_full_disk_does_not_stop_the_batch(self, monkeypatch):
+        def full(*_):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(svc._KeptRenders, "keep", full)
+        rounds, archive = self._ask_until_done(self.DOCS)
+        assert rounds == []
+        assert len(archive.namelist()) == 5
+
+    @pytest.fixture
+    def redis(self, erp_app, monkeypatch):
+        """Several servers: a dict in place of the Redis they share."""
+
+        class _Redis(dict):
+            down = False
+            asked = 0
+
+            def _answer(self):
+                self.asked += 1
+                if self.down:
+                    raise redis_errors.ConnectionError("refused")
+
+            def get(self, name):
+                self._answer()
+                return super().get(name)
+
+            def set(self, name, value, ex):
+                self._answer()
+                assert ex == svc.KEPT_SECONDS
+                self[name] = value
+
+        shared = _Redis()
+        monkeypatch.setitem(erp_app.config, "MULTIPLE_SERVERS", True)
+        monkeypatch.setattr(svc, "_redis", lambda url: shared)
+        svc._SHARED.reset()
+        with erp_app.app_context():
+            yield shared
+        svc._SHARED.reset()
+
+    def test_several_servers_go_on_with_each_others_batch(self, redis, tmp_path):
+        rounds, archive = self._ask_until_done(self.DOCS)
+        assert rounds == [(3, 5)]
+        assert archive.read("PO_4.pdf") == b"%PDF-<p>PO-4</p>"
+        assert self.rendered == [d["html"] for d in self.DOCS]
+        assert list(tmp_path.iterdir()) == []  # nothing only one of them has
+
+    def test_without_their_redis_the_batch_is_one_request(self, redis):
+        redis.down = True
+        rounds, archive = self._ask_until_done(self.DOCS)
+        assert rounds == []
+        assert len(archive.namelist()) == 5
+        assert redis.asked == 2  # not once per document
+
+    def test_the_endpoint_says_how_far_it_got(self, erp_client):
+        body = {"documents": self.DOCS, "zipName": "PO.zip", "inParts": True}
+        first = erp_client.post("/erp/render-pdf-batch", json=body)
+        assert first.status_code == 202
+        assert first.get_json() == {"success": True, "done": 3, "total": 5}
+        second = erp_client.post("/erp/render-pdf-batch", json=body)
+        assert second.status_code == 200
+        assert len(zipfile.ZipFile(io.BytesIO(second.data)).namelist()) == 5
+
+    def test_the_answer_comes_before_the_browser_stops_waiting(self):
+        """_renderWaitMs in print.js and mobile.js: 30 s, and 2 s a document."""
+        assert svc.BATCH_SECONDS < 30
 
 
 # ── Endpoints ────────────────────────────────────────────────────────

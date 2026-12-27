@@ -35,7 +35,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-RUN chmod +x docker-entrypoint.sh
+RUN chmod +x docker-entrypoint.sh \
+    && python app/erp/minified.py
 
 # Run as an unprivileged user (DEPLOY-001).
 #

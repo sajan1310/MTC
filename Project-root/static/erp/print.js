@@ -660,8 +660,95 @@ App.Print = {
     }
   },
 
+  // POSTs `payload` and returns the reply with the controller that can cut it
+  // short, or null (and lastDownloadError) when there was none to be had.
+  async _postUntilDone(url, payload, waitMs, onPart) {
+    let done = 0;
+    for (;;) {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let res;
+      try {
+        res = await this._within(waitMs, controller, fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': this._csrfToken() },
+          credentials: 'same-origin',
+          body: payload,
+          signal: controller ? controller.signal : undefined
+        }));
+      } catch (err) {
+        // Never completed: offline, or the server is unreachable. Not latched
+        // (see serverPdfAvailable) -- the next press tries again.
+        this.lastDownloadError = 'offline';
+        return null;
+      }
+
+      if (res === this.TIMED_OUT) {
+        // Not latched off: the server may have answered and the reply been lost
+        // on the way, and the next attempt can succeed.
+        this.lastDownloadError = 'no-reply';
+        return null;
+      }
+
+      // 202: a batch too long for one request (body.inParts). The server has
+      // kept what it finished, and the same request goes on from there.
+      if (res.status !== 202) return { res, controller };
+      const soFar = (await this._replyBody(res)) || {};
+      if ((Number(soFar.done) || 0) <= done) {
+        this.lastDownloadError = 'failed';
+        return null;
+      }
+      done = soFar.done;
+      if (onPart) onPart(done, soFar.total);
+    }
+  },
+
+  // What each refusal is called in lastDownloadError.
+  REFUSED: {
+    // The endpoint is there; the renderer behind it is not installed.
+    503: 'no-renderer',
+    // The build being served predates this endpoint -- almost always a
+    // server that has not been restarted since the code changed.
+    404: 'no-endpoint',
+    // Signed out: the session lapsed while the page stayed open.
+    401: 'rejected',
+    400: 'rejected',
+    403: 'rejected',
+    // The proxy's cap on a request body, before the app is asked.
+    413: 'too-large',
+    429: 'busy',
+    // nginx stops waiting on a render after 120 s.
+    504: 'slow'
+  },
+
+  // Why this reply holds no file, or null when it does.
+  async _refusal(res, url) {
+    if (res.status === 503 || res.status === 404) this.serverPdfAvailable = false;
+    if (res.status === 400 || res.status === 403) {
+      // The PDF endpoints' own refusals name their reason -- "Too many
+      // documents in one export (limit 200).", an account still awaiting
+      // approval -- and every one used to be reported as "the session
+      // expired". A CSRF failure carries an `error` field of its own: that is
+      // a stale page, which the generic advice (reload) does answer.
+      const said = await this._replyBody(res);
+      if (said && said.message && !said.error) this.lastDownloadMessage = String(said.message);
+    }
+    if (this.REFUSED[res.status]) return this.REFUSED[res.status];
+    if (!res.ok) {
+      console.warn('[PDF] server render failed:', res.status);
+      return 'failed';
+    }
+    // A page where the file should be: the login screen, or the ERP shell a
+    // remembered user is sent on to, reached through a redirect. The server
+    // now answers an expired session with a 401 instead (app/__init__.py's
+    // _client_wants_json), but this is what one looked like before: saved
+    // under the document's name it was a ".pdf" that would not open, and
+    // Share sent it to the vendor.
+    return this._isFileReply(res, url) ? null : 'rejected';
+  },
+
   // POSTs `body` and returns a Blob, or null when this server cannot render.
-  async _postForBlob(url, body) {
+  // `onPart(done, total)` hears how far a batch that takes several requests is.
+  async _postForBlob(url, body, onPart = null) {
     this.lastDownloadMessage = null;
     const payload = JSON.stringify(body);
     const cacheKey = `${url}\n${payload}`;
@@ -672,87 +759,12 @@ App.Print = {
     }
     if (this.serverPdfAvailable === false) return null;
 
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-
-    let res;
-    try {
-      res = await this._within(this._renderWaitMs(body), controller, fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': this._csrfToken() },
-        credentials: 'same-origin',
-        body: payload,
-        signal: controller ? controller.signal : undefined
-      }));
-    } catch (err) {
-      // Never completed: offline, or the server is unreachable. Not latched
-      // (see serverPdfAvailable) -- the next press tries again.
-      this.lastDownloadError = 'offline';
-      return null;
-    }
-
-    if (res === this.TIMED_OUT) {
-      // Not latched off: the server may have answered and the reply been lost
-      // on the way, and the next attempt can succeed.
-      this.lastDownloadError = 'no-reply';
-      return null;
-    }
-
-    if (res.status === 503) {
-      // The endpoint is there; the renderer behind it is not installed.
-      this.lastDownloadError = 'no-renderer';
-      this.serverPdfAvailable = false;
-      return null;
-    }
-    if (res.status === 404) {
-      // The build being served predates this endpoint -- almost always a
-      // server that has not been restarted since the code changed.
-      this.lastDownloadError = 'no-endpoint';
-      this.serverPdfAvailable = false;
-      return null;
-    }
-    if (res.status === 401) {
-      // Signed out: the session lapsed while the page stayed open.
-      this.lastDownloadError = 'rejected';
-      return null;
-    }
-    if (res.status === 400 || res.status === 403) {
-      // The PDF endpoints' own refusals name their reason -- "Too many
-      // documents in one export (limit 200).", an account still awaiting
-      // approval -- and every one used to be reported as "the session
-      // expired". A CSRF failure carries an `error` field of its own: that is
-      // a stale page, which the generic advice (reload) does answer.
-      const said = await this._replyBody(res);
-      if (said && said.message && !said.error) this.lastDownloadMessage = String(said.message);
-      this.lastDownloadError = 'rejected';
-      return null;
-    }
-    if (res.status === 413) {
-      // The proxy's cap on a request body, before the app is asked.
-      this.lastDownloadError = 'too-large';
-      return null;
-    }
-    if (res.status === 429) {
-      this.lastDownloadError = 'busy';
-      return null;
-    }
-    if (res.status === 504) {
-      // nginx stops waiting on a render after 120 s.
-      this.lastDownloadError = 'slow';
-      return null;
-    }
-    if (!res.ok) {
-      this.lastDownloadError = 'failed';
-      console.warn('[PDF] server render failed:', res.status);
-      return null;
-    }
-    if (!this._isFileReply(res, url)) {
-      // A page where the file should be: the login screen, or the ERP shell a
-      // remembered user is sent on to, reached through a redirect. The server
-      // now answers an expired session with a 401 instead (app/__init__.py's
-      // _client_wants_json), but this is what one looked like before: saved
-      // under the document's name it was a ".pdf" that would not open, and
-      // Share sent it to the vendor.
-      this.lastDownloadError = 'rejected';
+    const reply = await this._postUntilDone(url, payload, this._renderWaitMs(body), onPart);
+    if (!reply) return null;
+    const { res, controller } = reply;
+    const refused = await this._refusal(res, url);
+    if (refused) {
+      this.lastDownloadError = refused;
       return null;
     }
     this.serverPdfAvailable = true;
@@ -875,7 +887,7 @@ App.Print = {
   },
 
   // Relabels the button that started an export while it runs, then puts it
-  // back. Reuses the element the user is already looking at rather than
+  // back. `work` is handed the same relabelling, to say how far it has got. Reuses the element the user is already looking at rather than
   // adding markup, and keeps progress out of showToast -- which also feeds
   // App.Notify and would leave a notification behind for every export.
   //
@@ -885,13 +897,16 @@ App.Print = {
     const btn = typeof buttonId === 'string' ? document.getElementById(buttonId) : (buttonId || null);
     const html = btn ? btn.innerHTML : null;
     const disabled = btn ? btn.disabled : false;
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML =
-        '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>' + label;
-    }
+    const relabel = text => {
+      if (btn) {
+        btn.innerHTML =
+          '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>' + text;
+      }
+    };
+    if (btn) btn.disabled = true;
+    relabel(label);
     try {
-      return await work();
+      return await work(relabel);
     } finally {
       if (btn) {
         btn.innerHTML = html;
@@ -962,7 +977,8 @@ App.Print = {
   //
   // Rendered in ONE request (the server returns an archive) and then unpacked
   // client-side, rather than one request per record: the earlier design made
-  // N round trips with a deliberate pause between them.
+  // N round trips with a deliberate pause between them. A batch of more than
+  // about 40 is that same request sent again until it is done (_postForBlob).
   //
   // Note for the caller: Chrome and Edge prompt once per origin for
   // "automatic downloads" the first time a batch saves more than one file. If
@@ -994,11 +1010,12 @@ App.Print = {
       density: doc.density || this.fitDensityFor(doc.html)
     }));
 
-    const body = { documents: sized, zipName };
+    const body = { documents: sized, zipName, inParts: true };
     if (combineAs) body.combineAs = combineAs;
     const blob = await this._whileBusy(
-      buttonId, `Preparing ${documents.length}…`, () =>
-        this._postForBlob(this.SERVER_PDF_BATCH_URL, body)
+      buttonId, `Preparing ${documents.length}…`, relabel =>
+        this._postForBlob(this.SERVER_PDF_BATCH_URL, body,
+          (done, total) => relabel(`${done} of ${total} ready…`))
     );
 
     if (!blob) {

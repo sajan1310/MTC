@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import time
 
 from flask import current_app, request
 
+import breaker
 import database
 
 _PROCESS_START = time.time()
@@ -167,7 +169,15 @@ def _app_section() -> dict:
         "uptime_seconds": int(time.time() - _PROCESS_START),
         "pid": os.getpid(),
         "debug": bool(current_app.debug),
+        "host": socket.gethostname(),  # which server answered, of several
     }
+
+
+def _outside_section() -> dict:
+    """Each system this worker calls: closed is normal, open means it stopped
+    answering and is not being waited for (breaker.py)."""
+    states = breaker.states()
+    return {**states, "ok": all(state == "closed" for state in states.values())}
 
 
 def _database_section() -> dict:
@@ -215,16 +225,31 @@ def _database_section() -> dict:
 def _redis_section() -> dict:
     """Not decorative: create_app() RAISES when this is unreachable under
     FLASK_ENV=production, so a Redis that dies makes the next restart a crash
-    loop rather than a degraded start."""
+    loop rather than a degraded start.
+
+    `limits_counted_in` is where the worker that answered keeps its rate-limit
+    counters, asked of the limiter itself. "Reachable" alone said nothing
+    about that: it was true for months while every worker counted in its own
+    memory. "memory" beside a configured Redis means the limiter has fallen
+    back (or was never joined to it).
+    """
     url = current_app.config.get("RATELIMIT_STORAGE_URL") or ""
     if not url.startswith(("redis://", "rediss://")):
         return {"configured": False}
+    from limits.storage import MemoryStorage
     from redis import Redis
+
+    from app import limiter
 
     client = Redis.from_url(url, socket_connect_timeout=1, socket_timeout=1)
     try:
         client.ping()
-        return {"configured": True, "reachable": True}
+        in_memory = isinstance(limiter.limiter.storage, MemoryStorage)
+        return {
+            "configured": True,
+            "reachable": True,
+            "limits_counted_in": "memory" if in_memory else "redis",
+        }
     finally:
         try:
             client.close()
@@ -275,6 +300,7 @@ _SECTIONS = {
     "app": _app_section,
     "database": _database_section,
     "redis": _redis_section,
+    "breakers": _outside_section,
     "backups": _backups_section,
 }
 

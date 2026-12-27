@@ -15,8 +15,9 @@
 #
 # Order matters here: dependencies are installed and VERIFIED before the
 # service is restarted, so a broken deploy fails while the old workers are
-# still serving traffic rather than after they have been replaced.
-set -euo pipefail
+# still serving traffic rather than after they have been replaced. If it fails
+# all the same, the previous version is put back (see "When it fails").
+set -eEuo pipefail  # -E: a failure inside a function reaches the trap too
 
 APP_USER=mtc
 APP_DIR=/opt/mtc
@@ -25,6 +26,7 @@ VENV_DIR="$APP_DIR/venv"
 PROJECT_DIR="$SRC_DIR/Project-root"
 ENV_FILE=/etc/mtc/mtc.env
 HEALTH_URL=http://127.0.0.1:8000/health
+UNIT_DIR=/etc/systemd/system
 
 REF=""
 PULL=1
@@ -38,39 +40,117 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Set when this run moved a working venv aside to rebuild it. Until the
-# service has been restarted onto the new one, a failure puts the old one
-# back, so a deploy that cannot build its environment leaves the server
-# exactly as it found it.
+# ── When it fails ────────────────────────────────────────────────────────
+# Whatever fails, and Ctrl-C or a dropped SSH connection too, the server goes
+# back to what it was running: the commit, the virtualenv, and the service if
+# it had been restarted by then.
 #
-# Only a venv that still WORKED is put back. After a release upgrade the old
-# one is broken by definition, and restoring it would trade a half-built new
-# venv -- worth inspecting -- for one known not to start.
-VENV_REPLACED=""
+# Also when it had not: gunicorn replaces a worker every 1000 requests or so,
+# and the new one loads whatever code is on the disk.
+#
+# With one exception. Migrations only go forward, and what older code does with
+# a newer database nobody has tried: it may refuse, or it may save wrong
+# figures. So once this deploy has applied one, going back is left to a person.
+PREVIOUS=""         # the commit before the pull, once there may be a newer one
+PREVIOUS_BRANCH=""
+MIGRATED=""         # the migrations this deploy has applied
+VENV_REPLACED=""    # the previous virtualenv, moved or copied aside
+VENV_COPIED=""
 RESTARTED=""
+
+log()  { printf '\n==> %s\n' "$*"; }
+code() { sudo -u "$APP_USER" git -C "$SRC_DIR" "$@"; }
+
+restart() {
+    # After five failed starts in five minutes systemd refuses the next one,
+    # also of a version that would start.
+    systemctl reset-failed mtc 2>/dev/null || true
+    systemctl restart mtc
+}
+
+# /health reports the DATABASE, not just that Flask answered, so this is a
+# real readiness check. It returns 503 while the pool is down, which is why
+# a plain "did systemctl exit 0" check is not enough.
+healthy() {
+    for _ in $(seq 1 30); do
+        curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    return 1
+}
+
 fail() {
+    trap - ERR
+    [[ $BASH_SUBSHELL -eq 0 ]] || exit 1  # in a $(...): the script itself decides
+    trap '' INT TERM HUP
+    set +e
     printf '\nFAILED: %s\n' "$*" >&2
+    if [[ -n "$MIGRATED" ]]; then
+        [[ -z "$VENV_COPIED" ]] || rm -rf "$VENV_REPLACED"
+        printf '\nNOT rolled back: this deploy had already changed the database (%s).\n' "$MIGRATED" >&2
+        printf 'Best is a fix on top. If the previous version is known to work with it:\n' >&2
+        printf '    sudo %s/deploy/deploy.sh --ref %s\n' "$PROJECT_DIR" "${PREVIOUS:-<previous commit>}" >&2
+        exit 1
+    fi
+    roll_back >&2
+    exit 1
+}
+
+roll_back() {
+    [[ -n "$PREVIOUS$VENV_REPLACED$RESTARTED" ]] || return  # nothing done yet
+    local back=""
+    if [[ -n "$PREVIOUS" && "$(code rev-parse HEAD)" != "$PREVIOUS" ]]; then
+        log "Going back to $(code rev-parse --short "$PREVIOUS")"
+        chown -R "$APP_USER:$APP_USER" "$SRC_DIR"
+        # --keep: a change somebody made on the server is not thrown away.
+        if code checkout --quiet "${PREVIOUS_BRANCH:-$PREVIOUS}" \
+                && code reset --quiet --keep "$PREVIOUS"; then
+            back=1
+        else
+            log "Could not restore the code. By hand: git -C $SRC_DIR checkout $PREVIOUS"
+        fi
+    fi
     if [[ -n "$VENV_REPLACED" && -d "$VENV_REPLACED" ]]; then
-        # "Worked" = its interpreter runs and finds its OWN site-packages: the
-        # same test venv_matches() applies, minus the version it was asked for.
+        # Only a venv that still WORKED is put back. After a release upgrade
+        # the old one is broken by definition, and restoring it would trade a
+        # half-built new venv -- worth inspecting -- for one known not to
+        # start. "Worked" = its interpreter runs and finds its OWN
+        # site-packages: the same test venv_matches() applies, minus the
+        # version it was asked for.
         local v
         if v="$("$VENV_REPLACED/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" \
                 && [[ -d "$VENV_REPLACED/lib/python$v/site-packages" ]]; then
-            printf 'Restoring the previous virtualenv from %s\n' "$VENV_REPLACED" >&2
+            log "Restoring the previous virtualenv"
             rm -rf "$VENV_DIR"
             mv "$VENV_REPLACED" "$VENV_DIR"
-            if [[ -n "$RESTARTED" ]]; then
-                printf 'Restarting mtc on the restored virtualenv\n' >&2
-                systemctl restart mtc || true
-            fi
+            back=1
         else
-            printf 'The previous virtualenv (%s) does not run either; leaving the new one in place.\n' \
-                "$VENV_REPLACED" >&2
+            log "The previous virtualenv ($VENV_REPLACED) does not run either; leaving the new one in place."
         fi
     fi
-    exit 1
+    if [[ -n "$back" && -f "$PROJECT_DIR/app/erp/minified.py" ]]; then
+        sudo -u "$APP_USER" "$VENV_DIR/bin/python" "$PROJECT_DIR/app/erp/minified.py" >/dev/null
+    fi
+    if [[ -z "$RESTARTED" ]]; then
+        log "The service was not restarted: it is still running the previous version."
+        return
+    fi
+    if [[ -z "$back" ]]; then
+        log "There is no earlier version to go back to: this deploy changed neither code nor packages."
+        return
+    fi
+    log "Restarting mtc on the previous version"
+    restart
+    if healthy; then
+        log "ROLLED BACK. The previous version is running and healthy."
+    else
+        log "ROLLED BACK, but the previous version is not healthy either, so the cause is probably not this release. Logs: journalctl -u mtc -n 100"
+    fi
 }
-log()  { printf '\n==> %s\n' "$*"; }
+
+trap 'fail "unexpected error on line $LINENO"' ERR
+trap 'fail "interrupted"' INT TERM HUP
+
 
 [[ $EUID -eq 0 ]] || fail "Run with sudo."
 [[ -f "$ENV_FILE" ]] || fail "$ENV_FILE missing. Run deploy/provision.sh first."
@@ -91,11 +171,13 @@ fi
 # is only needed to deliberately hold a checkout at its current revision.
 if [[ $PULL -eq 1 && -d "$SRC_DIR/.git" ]]; then
     log "Fetching code"
-    sudo -u "$APP_USER" git -C "$SRC_DIR" fetch --all --tags --prune
+    PREVIOUS_BRANCH="$(code symbolic-ref --quiet --short HEAD || true)"
+    PREVIOUS="$(code rev-parse HEAD)"
+    code fetch --all --tags --prune
     if [[ -n "$REF" ]]; then
-        sudo -u "$APP_USER" git -C "$SRC_DIR" checkout --force "$REF"
+        code checkout --force "$REF"
     else
-        sudo -u "$APP_USER" git -C "$SRC_DIR" pull --ff-only
+        code pull --ff-only
     fi
 elif [[ $PULL -eq 1 ]]; then
     log "No git checkout at $SRC_DIR -- deploying the code already in place"
@@ -107,7 +189,7 @@ fi
 # before it did anything whenever the code had arrived any way other than
 # git -- which is exactly the case this branch exists to support.
 #   git SHA  ->  a RELEASE file, which a tarball can carry  ->  give up.
-if DEPLOYED_REF="$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null)"; then
+if DEPLOYED_REF="$(code rev-parse --short HEAD 2>/dev/null)"; then
     :
 elif [[ -f "$SRC_DIR/RELEASE" ]]; then
     DEPLOYED_REF="$(head -1 "$SRC_DIR/RELEASE")"
@@ -160,6 +242,16 @@ fi
         || fail "Could not create the venv. Install the venv module: apt install python$PY_VER-venv"
     chown -R "$APP_USER:$APP_USER" "$VENV_DIR"
 }
+
+# pip changes the virtualenv in place, so going back needs a copy of it.
+if [[ -n "$PREVIOUS" && -z "$VENV_REPLACED" ]] \
+        && ! code diff --quiet "$PREVIOUS" HEAD -- Project-root/requirements.txt; then
+    log "New dependencies -- keeping a copy of the virtualenv until this deploy is healthy"
+    VENV_REPLACED="$VENV_DIR.previous"
+    VENV_COPIED=1
+    rm -rf "$VENV_REPLACED"
+    cp -a "$VENV_DIR" "$VENV_REPLACED" || fail "No room for a copy of $VENV_DIR."
+fi
 
 log "Syncing dependencies"
 "$VENV_DIR/bin/pip" install --quiet --upgrade pip \
@@ -249,9 +341,22 @@ DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' "$ENV_FILE" | head -1)"
 # `sudo -u mtc env DATABASE_URL=postgresql://mtc:<password>@...`, so each
 # deploy logged the database password, and `sudo --preserve-env=` logs it
 # too (as ENV=...). runuser logs neither; it needs root, which this script has.
+MIGRATION_LOG="$(mktemp)"
 DATABASE_URL="$DATABASE_URL" runuser -u "$APP_USER" -- \
     "$VENV_DIR/bin/python" "$PROJECT_DIR/migrations/erp/runner.py" \
-    || fail "Migrations failed -- not restarting the service."
+    2>&1 | tee "$MIGRATION_LOG" && MIGRATIONS_OK=1 || MIGRATIONS_OK=""
+# Each is committed on its own, so one may be in although a later one failed.
+MIGRATED="$(sed -n 's/^\[OK\] Applied \([0-9][0-9]*_.*\)/\1/p' "$MIGRATION_LOG" | paste -sd ' ')"
+rm -f "$MIGRATION_LOG"
+[[ -n "$MIGRATIONS_OK" ]] || fail "Migrations failed -- not restarting the service."
+
+# ── Scripts and stylesheets ──────────────────────────────────────────────
+# Copies without comments, about half the download (app/erp/minified.py). The
+# app uses a copy only for the exact source it was made from, so a deploy
+# where this fails serves the sources, as before it existed.
+log "Making the scripts smaller"
+sudo -u "$APP_USER" "$VENV_DIR/bin/python" "$PROJECT_DIR/app/erp/minified.py" \
+    || log "WARNING: could not write static/erp/min -- serving the sources"
 
 # ── Ownership ────────────────────────────────────────────────────────────
 # git may have written new files as root if anyone ran a command by hand.
@@ -260,25 +365,35 @@ chown -R "$APP_USER:$APP_USER" "$SRC_DIR"
 # ── Restart and verify ───────────────────────────────────────────────────
 log "Restarting mtc"
 RESTARTED=1
-systemctl restart mtc
-
-# /health reports the DATABASE, not just that Flask answered, so this is a
-# real readiness check. It returns 503 while the pool is down, which is why
-# a plain "did systemctl exit 0" check is not enough.
-log "Waiting for $HEALTH_URL"
-for attempt in $(seq 1 30); do
-    if curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; then
-        echo
-        curl -fsS "$HEALTH_URL"; echo
-        if [[ -n "$VENV_REPLACED" ]]; then
-            log "Rebuilt the virtualenv on Python $PY_VER. Once satisfied: rm -rf $VENV_REPLACED"
-        fi
-        log "Deployed $DEPLOYED_REF successfully"
-        exit 0
-    fi
-    sleep 2
-done
+if ! restart || { log "Waiting for $HEALTH_URL"; ! healthy; }; then
+    systemctl status mtc --no-pager --lines=30 || true
+    fail "The new version did not start, or did not become healthy within 60s. Logs: journalctl -u mtc -n 100"
+fi
+trap - ERR INT TERM HUP
 
 echo
-systemctl status mtc --no-pager --lines=30 || true
-fail "Service did not become healthy within 60s. Logs: journalctl -u mtc -n 100"
+curl -fsS "$HEALTH_URL"; echo
+if [[ -n "$VENV_COPIED" ]]; then
+    rm -rf "$VENV_REPLACED"
+elif [[ -n "$VENV_REPLACED" ]]; then
+    log "Rebuilt the virtualenv on Python $PY_VER. Once satisfied: rm -rf $VENV_REPLACED"
+fi
+
+# ── The monitor ──────────────────────────────────────────────────────────
+# Only now, so that a version taken back leaves nothing behind. Turned on once,
+# when it is new here: an operator who turns it off has it stay off.
+new=""
+changed=""
+for unit in mtc-monitor.service mtc-monitor.timer; do
+    [[ -e "$UNIT_DIR/$unit" ]] || new=1
+    cmp -s "$PROJECT_DIR/deploy/$unit" "$UNIT_DIR/$unit" && continue
+    install -m 0644 "$PROJECT_DIR/deploy/$unit" "$UNIT_DIR/$unit"
+    changed=1
+done
+[[ -z "$changed" ]] || systemctl daemon-reload
+if [[ -n "$new" ]]; then
+    log "Turning on the monitor: mail when the app is down, slow or failing (scripts/monitor.py)"
+    systemctl enable --now mtc-monitor.timer || log "WARNING: could not turn it on"
+fi
+
+log "Deployed $DEPLOYED_REF successfully"

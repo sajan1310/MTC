@@ -9,7 +9,6 @@ gh run list
 
 # Specific workflow
 gh run list --workflow=ci.yml
-gh run list --workflow=test.yml
 
 # Watch current run
 gh run watch
@@ -17,14 +16,7 @@ gh run watch
 
 ### Manual Test Execution
 ```bash
-# Run all tests
-gh workflow run test.yml
-
-# Specific Python version
-gh workflow run test.yml -f python-version=3.11
-
-# Specific test file
-gh workflow run test.yml -f test-pattern=test_auth.py
+gh workflow run ci.yml --ref <branch>
 ```
 
 ### Download Artifacts
@@ -68,32 +60,6 @@ gh run download <run-id>
 
 **Total Runtime**: ~8-10 minutes
 
-### Test Suite (test.yml)
-
-```
-┌──────────────────────────────────────────────┐
-│              Test Suite                      │
-├──────────────────────────────────────────────┤
-│                                              │
-│  ┌────────────┐  ┌──────────────┐          │
-│  │ Unit Tests │  │ Integration  │          │
-│  │ (Parallel) │  │    Tests     │          │
-│  └────────────┘  └──────────────┘          │
-│                                              │
-│         ┌──────────────────┐                │
-│         │  Full Test Suite │                │
-│         │ (Matrix Testing) │                │
-│         └─────────┬────────┘                │
-│                   │                          │
-│         ┌─────────▼────────┐                │
-│         │  Test Summary    │                │
-│         └──────────────────┘                │
-│                                              │
-└──────────────────────────────────────────────┘
-```
-
-**Total Runtime**: ~15-20 minutes
-
 ---
 
 ## 🎯 Common Commands
@@ -129,7 +95,7 @@ pytest -m integration  # Integration tests only
 gh workflow enable ci.yml
 
 # Disable workflow
-gh workflow disable test.yml
+gh workflow disable ci.yml
 
 # View workflow definition
 gh workflow view ci.yml
@@ -304,11 +270,6 @@ Add to your README.md:
 ### CI Status
 ```markdown
 ![CI](https://github.com/YOUR_ORG/MTC/actions/workflows/ci.yml/badge.svg)
-```
-
-### Test Status
-```markdown
-![Tests](https://github.com/YOUR_ORG/MTC/actions/workflows/test.yml/badge.svg)
 ```
 
 ### Coverage

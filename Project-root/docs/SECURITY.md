@@ -283,13 +283,13 @@ def validate_email(email: str) -> bool:
 
 ### Flask-Limiter
 
-**Default Limits:**
-- 200 requests per day (global)
-- 50 requests per hour (global)
-- Specific endpoints: Custom limits (e.g., `/auth/login`: 5/minute)
+**Default Limits** (per signed-in user, or per address when not signed in; see `config.py`):
+- Pages: 300 per minute per route (`RATELIMIT_PAGE`); PDF downloads: 30 per minute (`RATELIMIT_PDF`)
+- RPC calls: 600 per minute, 120 for the whole-table reads
+- Login: 30 attempts per minute per address, and 10 *failed* attempts per 15 minutes per account
 
 **Backend:**
-- **Production:** Redis-backed (`RATELIMIT_STORAGE_URL`)
+- **Production:** Redis-backed (`RATELIMIT_STORAGE_URL`), so all workers share one count. If Redis goes away each worker counts in its own memory until it returns; `/health` reports which (`vitals.redis.limits_counted_in`)
 - **Testing:** In-memory (`storage_uri='memory://'`)
 
 **Headers:**
@@ -316,7 +316,7 @@ limiter.enabled = False  # In test fixtures
 
 ### Application Logs
 
-**Location:** `logs/app.log` (rotating file, 10MB max, 5 backups)
+**Location:** `logs/app.log` (a file a day, 30 kept; see `docs/LOGGING.md`)
 
 **Sensitive Data Exclusion:**
 - Never log passwords, tokens, or full credit card numbers

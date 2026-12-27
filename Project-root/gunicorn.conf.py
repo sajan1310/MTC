@@ -26,3 +26,9 @@ import os
 # worker: requests would queue behind whichever worker owned the connection
 # nginx picked, while the others sat idle.
 keepalive = int(os.environ.get("GUNICORN_KEEPALIVE", "0"))
+
+# No control socket. gunicorn 25.1 and later open one in $HOME/.gunicorn, for
+# the gunicornc command, through which workers can be added and the server
+# stopped. Nothing here uses it, systemd already does both, and mtc.service
+# mounts that directory read-only, so every start would log a failure.
+control_socket_disable = True

@@ -49,6 +49,7 @@ import time
 from flask import Blueprint, Response, current_app, request
 from flask_login import current_user
 
+import breaker
 import database
 
 metrics_bp = Blueprint("metrics", __name__)
@@ -202,6 +203,19 @@ def _process_gauges() -> list[str]:
             "mtc_worker_pool_initialised",
             1 if database.db_pool else 0,
             {"worker": worker},
+        ),
+    ]
+
+    out += [
+        "# HELP mtc_worker_breaker_open Whether this worker has stopped waiting for a system (breaker.py).",
+        "# TYPE mtc_worker_breaker_open gauge",
+        *(
+            _line(
+                "mtc_worker_breaker_open",
+                int(state != "closed"),
+                {"worker": worker, "system": name},
+            )
+            for name, state in breaker.states().items()
         ),
     ]
 

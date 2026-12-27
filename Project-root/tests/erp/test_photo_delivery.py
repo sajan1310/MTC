@@ -107,7 +107,7 @@ def test_a_list_gets_a_small_copy_and_the_viewer_the_whole_photo(erp_client):
     small = Image.open(io.BytesIO(thumb.data))
     assert max(small.size) == items_service.THUMB_PX
     assert small.size == (192, 144)
-    assert thumb.mimetype == "image/jpeg"
+    assert (thumb.mimetype, small.format) == ("image/webp", "WEBP")
     assert len(thumb.data) < len(whole.data) / 3
     assert thumb.headers["ETag"] != whole.headers["ETag"]
     assert thumb.headers["Cache-Control"] == "private, max-age=31536000, immutable"

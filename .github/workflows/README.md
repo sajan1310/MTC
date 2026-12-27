@@ -17,12 +17,7 @@ This directory contains GitHub Actions workflows that automate the build, test, 
 
 ## Overview
 
-The MTC project uses two main GitHub Actions workflows:
-
-1. **CI Pipeline** (`ci.yml`) - Comprehensive continuous integration with linting, security checks, build validation, and testing
-2. **Test Suite** (`test.yml`) - Dedicated testing workflow with detailed coverage reporting and matrix testing
-
-Both workflows are designed to:
+The MTC project has one GitHub Actions workflow, the **CI Pipeline** (`ci.yml`): linting, security checks, build validation, and testing. It is designed to:
 - ✅ Provide fast feedback on code quality
 - 🔒 Ensure security through dependency scanning
 - 🧪 Maintain code coverage standards
@@ -65,9 +60,9 @@ Both workflows are designed to:
 
 #### 4. **Test** - Test Execution
 - Runs full test suite with coverage
-- Matrix testing across Python 3.10, 3.11, and 3.12
+- Matrix testing across Python 3.10 to 3.14
 - PostgreSQL integration tests
-- Coverage threshold validation (25% minimum)
+- Coverage floors, overall (85%) and per module; below one, the job fails
 - **Runtime**: ~5-7 minutes per Python version
 - **Depends on**: Build job must pass first
 - **Artifacts**: Coverage reports (XML, HTML)
@@ -83,61 +78,11 @@ Both workflows are designed to:
 
 ---
 
-### Test Suite (`test.yml`)
-
-**Purpose**: Focused testing with comprehensive coverage and detailed reporting.
-
-**Triggers**:
-- Manual trigger via `workflow_dispatch`
-- Push to `main`/`develop` (when Python files change)
-- Pull requests (when Python files change)
-- Optional: Nightly scheduled runs (commented out by default)
-
-**Jobs**:
-
-#### 1. **Unit Tests** - Fast Feedback
-- Runs tests marked with `@pytest.mark.unit`
-- No database required
-- Quick execution for rapid feedback
-- **Runtime**: ~2-3 minutes
-
-#### 2. **Integration Tests** - Database Testing
-- Runs tests marked with `@pytest.mark.integration`
-- PostgreSQL service container
-- Full database integration testing
-- **Runtime**: ~3-5 minutes
-
-#### 3. **Full Test Suite** - Comprehensive Coverage
-- Runs ALL tests with coverage reporting
-- Matrix testing (Python 3.10, 3.11, 3.12)
-- Generates detailed coverage reports
-- **Runtime**: ~5-7 minutes per Python version
-- **Artifacts**: 
-  - `coverage-report-py{version}` - Coverage XML and HTML
-  - `test-results-py{version}` - Test execution results
-
-#### 4. **Test Summary** - Reporting
-- Aggregates results from all jobs
-- Generates GitHub summary
-- Lists all artifacts
-- Overall pass/fail status
-- **Runtime**: ~30 seconds
-
-**Features**:
-- 🔀 Three-tier testing strategy (unit → integration → full)
-- 📊 Detailed coverage reporting with HTML output
-- 🎯 Selective test execution via workflow inputs
-- ⏰ Optional scheduled testing
-
-**Example Run Time**: ~15-20 minutes total (all matrix combinations)
-
----
-
 ## Configuration
 
 ### Environment Variables
 
-Both workflows use these environment variables:
+The workflow uses these environment variables:
 
 ```yaml
 DATABASE_URL: postgresql://testuser:testpass@127.0.0.1:5432/testdb
@@ -150,15 +95,15 @@ PYTHONIOENCODING: utf-8
 ### Python Versions
 
 Currently testing against:
-- Python 3.10
-- Python 3.11 (primary)
-- Python 3.12
+- Python 3.10, 3.11 and 3.13
+- Python 3.12 (Ubuntu 24.04's)
+- Python 3.14 (Ubuntu 26.04's, which production runs)
 
 ### Coverage Thresholds
 
-- **Minimum Coverage**: 25%
-- **Mode**: Soft threshold (warns but doesn't fail)
-- **Strict Mode**: Can be enabled via environment variable
+- **Overall**: 85%
+- **Per module**: a floor for each security-relevant one
+- Below any of them the 3.11 job fails
 
 ---
 
@@ -203,26 +148,12 @@ git push origin main
 gh pr create --base main
 ```
 
-#### Manual Trigger (Test Workflow Only)
+#### Manual Trigger
 
-Run the test workflow manually:
+On the **Actions** tab, select **CI Pipeline** and click **Run workflow**, or:
 
-1. Go to **Actions** tab in GitHub
-2. Select **Test Suite** workflow
-3. Click **Run workflow**
-4. Optional: Specify Python version or test pattern
-5. Click **Run workflow** button
-
-**CLI Method**:
 ```bash
-# Run all tests
-gh workflow run test.yml
-
-# Run specific Python version
-gh workflow run test.yml -f python-version=3.11
-
-# Run specific tests
-gh workflow run test.yml -f test-pattern=test_auth.py
+gh workflow run ci.yml --ref <branch>
 ```
 
 ### Viewing Results
@@ -337,9 +268,6 @@ Test workflows locally using [act](https://github.com/nektos/act):
 # Run CI workflow
 act push
 
-# Run test workflow
-act workflow_dispatch -W .github/workflows/test.yml
-
 # Run specific job
 act -j test
 ```
@@ -413,38 +341,15 @@ strategy:
 2. **Review security reports** weekly
 3. **Update action versions** quarterly
 4. **Adjust coverage thresholds** as codebase matures
-5. **Enable scheduled runs** for nightly regression testing
 
 ---
 
 ## Advanced Configuration
 
-### Enable Scheduled Testing
+### Coverage Threshold
 
-Uncomment in `test.yml`:
-
-```yaml
-schedule:
-  - cron: '0 2 * * *'  # 2 AM UTC daily
-```
-
-### Strict Coverage Mode
-
-Enable hard coverage threshold:
-
-```yaml
-env:
-  MIN_COVERAGE: 25
-  STRICT_MODE: true  # Fail if below threshold
-```
-
-### Custom Test Patterns
-
-Run specific tests manually:
-
-```bash
-gh workflow run test.yml -f test-pattern="test_auth or test_api"
-```
+The overall floor and the floors per module are in `ci.yml`, in the step
+"Coverage threshold check".
 
 ### Notification Setup
 

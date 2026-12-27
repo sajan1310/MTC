@@ -9,9 +9,13 @@ set -e
 # file also created 17 tables this application no longer uses and seeded two
 # admin accounts (admin@mtc.local, demo@example.com); see
 # migrations/legacy/README.md.
+rm -f draining  # left by a stop (deploy/rolling-update.sh)
 echo "Applying migrations..."
 python migrations/erp/runner.py
 
 echo "Starting gunicorn..."
+# As deploy/mtc.service runs it. Threads: a request spends its time waiting for
+# Postgres, and without them everybody else waits with it.
 exec gunicorn wsgi:app --bind 0.0.0.0:"${PORT:-8000}" --workers "${WEB_CONCURRENCY:-4}" \
-    --timeout 120 --log-file - --log-level info --access-logfile - --error-logfile -
+    --threads "${WEB_THREADS:-4}" --timeout 120 --graceful-timeout 30 \
+    --max-requests 1000 --max-requests-jitter 100 --log-file - --log-level info --access-logfile - --error-logfile -

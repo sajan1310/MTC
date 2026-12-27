@@ -230,7 +230,7 @@ def test_the_address_of_an_item_that_is_gone_saves_no_photo(erp_client):
 
 
 def test_photos_are_not_held_to_the_default_per_address_limit(erp_client):
-    """The limiter's default -- 50 an hour per route, per client address --
+    """The limiter's default -- then 50 an hour per route, per client address --
     applied to photos, and behind Tailscale every user shares one address:
     inspection checklists got 429s instead of photos on 2026-11-03. A photo
     is limited per person now, generously."""

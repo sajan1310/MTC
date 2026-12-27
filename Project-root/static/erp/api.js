@@ -61,12 +61,37 @@ const Api = (() => {
   const _cache = new Map();    // key -> {value, at}
   const _inflight = new Map(); // key -> Promise
 
+  // ── A list that has not changed is not sent again ──────────────────────
+  // The server names the version of the data a whole list was read from
+  // (X-Data-Version, app/erp/unchanged.py). Asked for the list again with
+  // that version, it answers `unchanged` for as long as nothing has been
+  // written, and the copy kept here is the answer: the same object, as a
+  // repeat within CACHE_TTL_MS already is.
+  const _kept = new Map(); // key -> {version, value}
+
+  function _keep(method, args, res, body) {
+    const version = res.headers?.get?.('X-Data-Version');
+    if (version && body?.success) _kept.set(_cacheKey(method, args), { version, value: body });
+    return body;
+  }
+
+  // The copy an `unchanged` answer stands for, or null if it is gone: this
+  // tab saved something while the answer was on its way.
+  function _keptValue(method, args, answer) {
+    const kept = _kept.get(_cacheKey(method, args));
+    if (!kept) return null;
+    // The Dashboard says when its figures were read, and that was just now.
+    if (kept.value.data?.generatedAt) kept.value.data.generatedAt = answer.at;
+    return kept.value;
+  }
+
   function _cacheKey(method, args) {
     return method + '::' + JSON.stringify(args || []);
   }
 
   function _invalidateCache() {
     _cache.clear();
+    _kept.clear();
     _inflight.clear();
     // A request the page sent early (below) is a read like any other, and
     // after a write it may be out of date.
@@ -121,7 +146,7 @@ const Api = (() => {
       if (!res) return askAgain();
       const type = res.headers?.get?.('content-type') || '';
       if (!res.ok || !type.includes('json')) return askAgain();
-      return res.json().catch(askAgain);
+      return res.json().then(body => _keep(method, args, res, body), askAgain);
     });
   }
 
@@ -273,6 +298,8 @@ const Api = (() => {
     const sentToken = _csrfToken();
     const headers = { 'Content-Type': 'application/json', 'X-CSRFToken': sentToken };
     if (mutationId) headers['X-Mutation-Id'] = mutationId;
+    // Left out of the body when there is none.
+    const known = mutationId ? undefined : _kept.get(_cacheKey(method, args))?.version;
 
     let res;
     // REL-001. fetch() has NO default timeout: a request that stalls -- a
@@ -294,7 +321,7 @@ const Api = (() => {
         method: 'POST',
         headers,
         credentials: 'same-origin',
-        body: JSON.stringify({ args: args || [] }),
+        body: JSON.stringify({ args: args || [], known }),
         signal: controller ? controller.signal : undefined
       });
     } catch (networkErr) {
@@ -397,7 +424,9 @@ const Api = (() => {
     });
     // The server ran this id before and sent what it answered then.
     if (body && res.headers?.get?.('X-Mutation-Replayed')) body.replayed = true;
-    return body;
+    if (mutationId) return body;
+    if (body?.unchanged) return _keptValue(method, args, body) || _request(method, args, null);
+    return _keep(method, args, res, body);
   }
 
   function _newMutationId() {

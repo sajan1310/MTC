@@ -125,7 +125,6 @@ pytest -n auto
 
 GitHub Actions automatically runs tests on push/PR. Check workflow status at:
 - Main CI Pipeline: `.github/workflows/ci.yml`
-- Legacy Tests: `Project-root/.github/workflows/test.yml`
 
 ## Quick Verification
 

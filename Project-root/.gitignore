@@ -26,6 +26,12 @@ build/
 # Node (frontend Jest tooling -- package.json/package-lock.json are tracked)
 node_modules/
 
+# Our scripts without comments, made on the server (app/erp/minified.py)
+static/erp/min/
+
 # Uploads
 static/uploads/*
 !static/uploads/.gitkeep
+
+# Tells the load balancer that this copy is about to stop (docs/SCALING.md)
+/draining

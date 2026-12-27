@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import smtplib
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -27,9 +28,13 @@ from oauthlib.oauth2 import WebApplicationClient
 from requests.adapters import HTTPAdapter
 from requests.exceptions import HTTPError, RequestException
 from urllib3.util.retry import Retry
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from flask_limiter.util import get_remote_address
 from flask_mail import Connection as FlaskMailConnection
+
+import telemetry
+from breaker import Breaker, Open
 
 from .. import limiter, mail
 from ..models.user import User, credential_fingerprint
@@ -126,6 +131,23 @@ _GOOGLE_HTTP.mount(
         )
     ),
 )
+
+# With the internet down, a sign-in would hold its thread for 13 s before
+# saying so. After three of those the answer comes at once.
+_GOOGLE = Breaker("google sign-in", failures=3, wait=30, on=RequestException)
+
+
+def _ask_google(send, *args, **kwargs):
+    try:
+        with _GOOGLE.guard(), telemetry.span("google sign-in"):
+            response = send(*args, timeout=_HTTP_TIMEOUT, **kwargs)  # REL-001
+            if response.status_code >= 500:
+                response.raise_for_status()
+            return response
+    except Open as exc:
+        # What the callers already know as "could not reach Google".
+        raise requests.exceptions.ConnectionError(str(exc)) from exc
+
 
 # What the login page tells an operator whose Google sign-in died before it
 # could finish. Codes rather than free text: the value travels back in a
@@ -263,6 +285,16 @@ _MAIL_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mtc-mail")
 # hole is not indistinguishable from one.
 _SMTP_TIMEOUT_SECONDS = 20
 
+# A relay that is down would otherwise be waited for once per queued mail, two
+# at a time, long after it is back. A refused address is an answer.
+_MAIL_RELAY = Breaker(
+    "mail",
+    failures=3,
+    wait=60,
+    on=OSError,  # smtplib's own errors are among these
+    ignore=(smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError),
+)
+
 
 class _TimeoutConnection(FlaskMailConnection):
     """flask-mail's Connection, with a socket timeout.
@@ -275,8 +307,6 @@ class _TimeoutConnection(FlaskMailConnection):
     """
 
     def configure_host(self):
-        import smtplib
-
         if self.mail.use_ssl:
             host = smtplib.SMTP_SSL(
                 self.mail.server, self.mail.port, timeout=_SMTP_TIMEOUT_SECONDS
@@ -299,7 +329,11 @@ def _deliver(app, to_email: str, message) -> bool:
     """Runs on the pool. Owns its own app context -- the request's is gone."""
     with app.app_context():
         try:
-            with _TimeoutConnection(mail) as connection:
+            with (
+                _MAIL_RELAY.guard(),
+                telemetry.span("send mail"),
+                _TimeoutConnection(mail) as connection,
+            ):
                 connection.send(message)
             app.logger.info("[ForgotPassword] Reset email delivered to %s", to_email)
             return True
@@ -403,10 +437,7 @@ def _google_cfg():
     if cached is not None and (time.monotonic() - cached[0]) < _GOOGLE_CFG_TTL_SECONDS:
         return cached[1]
 
-    response = _GOOGLE_HTTP.get(
-        current_app.config["GOOGLE_DISCOVERY_URL"],
-        timeout=_HTTP_TIMEOUT,
-    )
+    response = _ask_google(_GOOGLE_HTTP.get, current_app.config["GOOGLE_DISCOVERY_URL"])
     response.raise_for_status()
     cfg = response.json()
     _GOOGLE_CFG_CACHE = (time.monotonic(), cfg)
@@ -463,13 +494,21 @@ def _login_account_key() -> str:
     return "acct:" + hashlib.sha256(email.encode("utf-8")).hexdigest()[:32]
 
 
+# Made the way every stored hash is, so checking against it takes as long.
+_NO_ACCOUNT = generate_password_hash(secrets.token_urlsafe(32))
+
+
+def _login_address_limit() -> str:
+    return current_app.config.get("RATELIMIT_LOGIN_PER_ADDRESS", "30 per minute")
+
+
 def _login_account_limit() -> str:
     return current_app.config.get("RATELIMIT_LOGIN_PER_ACCOUNT", "10 per 15 minutes")
 
 
 @auth_bp.route("/api/login", methods=["POST"])
 # Per-IP: protects the server from one noisy client.
-@limiter.limit("10 per minute")
+@limiter.limit(_login_address_limit, key_func=get_remote_address)
 # Per-account: protects one account from many clients (SEC-009). The per-IP
 # limit above cannot do this -- an attacker rotating addresses gets unlimited
 # guesses at a single password, and conversely an office behind one NAT
@@ -518,11 +557,20 @@ def api_login():
             f"[AUTH] DB lookup failed, continuing to fallback if enabled: {type(e).__name__}: {e}"
         )
 
-    if row and row.get("password_hash"):
-        from werkzeug.security import check_password_hash
+    # The check runs for every address, against a hash nobody has the password
+    # of when there is no account or it has none. It takes about 0.1 s, so
+    # skipping it answered an unknown address twenty times faster than a known
+    # one and told a stranger who has an account here.
+    stored_hash = row.get("password_hash") if row else None
+    try:
+        password_matches = check_password_hash(stored_hash or _NO_ACCOUNT, password)
+    except Exception:
+        current_app.logger.exception("[AUTH] Password check failed")
+        password_matches = False
 
+    if stored_hash:
         try:
-            if check_password_hash(row["password_hash"], password):
+            if password_matches:
                 user_obj = User(row)
                 login_user(user_obj, remember=remember)
                 session.permanent = bool(remember)
@@ -533,8 +581,8 @@ def api_login():
                     detail="Password sign-in",
                 )
                 return jsonify({"success": True, "redirect_url": url_for("main.home")})
-        except Exception as e:
-            current_app.logger.error(f"[AUTH] Password check failed: {e}")
+        except Exception:
+            current_app.logger.exception("[AUTH] Sign-in failed")
 
     # Demo fallback in dev/test
     if current_app.debug or current_app.config.get("TESTING"):
@@ -569,7 +617,7 @@ def api_login():
 
 
 @auth_bp.route("/api/signup", methods=["POST"])
-@limiter.limit("5 per hour")
+@limiter.limit("5 per hour", key_func=get_remote_address)
 def api_signup():
     if not self_signup_enabled():
         return (
@@ -622,8 +670,6 @@ def api_signup():
                     409,
                 )
 
-            from werkzeug.security import generate_password_hash
-
             password_hash = generate_password_hash(password)
             cur.execute(
                 "INSERT INTO users (name, email, role, password_hash) VALUES (%s, %s, %s, %s) RETURNING *",
@@ -675,7 +721,7 @@ def api_signup():
 
 
 @auth_bp.route("/api/forgot-password", methods=["POST"])
-@limiter.limit("5 per hour")
+@limiter.limit("5 per hour", key_func=get_remote_address)
 def api_forgot_password():
     data = request.get_json() or {}
     email = (data.get("email") or "").strip().lower()
@@ -791,7 +837,7 @@ def reset_password(token):
 
 
 @auth_bp.route("/api/reset-password", methods=["POST"])
-@limiter.limit("10 per hour")
+@limiter.limit("10 per hour", key_func=get_remote_address)
 def api_reset_password():
     data = request.get_json() or {}
     token = data.get("token") or ""
@@ -813,8 +859,6 @@ def api_reset_password():
     ok, msg = _validate(password)
     if not ok:
         return jsonify({"error": msg}), 400
-
-    from werkzeug.security import generate_password_hash
 
     try:
         with database.get_conn(cursor_factory=psycopg2.extras.DictCursor) as (
@@ -1011,7 +1055,8 @@ def auth_google_callback():
             redirect_url=redirect_uri,
             code=code,
         )
-        token_response = _GOOGLE_HTTP.post(
+        token_response = _ask_google(
+            _GOOGLE_HTTP.post,
             token_url,
             headers=headers,
             data=body,
@@ -1019,18 +1064,14 @@ def auth_google_callback():
                 current_app.config["GOOGLE_CLIENT_ID"],
                 current_app.config["GOOGLE_CLIENT_SECRET"],
             ),
-            timeout=_HTTP_TIMEOUT,  # REL-001
         )
         token_response.raise_for_status()
         client.parse_request_body_response(json.dumps(token_response.json()))
 
         userinfo_endpoint = google_cfg["userinfo_endpoint"]
         uri, headers, body = client.add_token(userinfo_endpoint)
-        userinfo_response = _GOOGLE_HTTP.get(
-            uri,
-            headers=headers,
-            data=body,
-            timeout=_HTTP_TIMEOUT,  # REL-001
+        userinfo_response = _ask_google(
+            _GOOGLE_HTTP.get, uri, headers=headers, data=body
         )
         userinfo_response.raise_for_status()
         user_info = userinfo_response.json()

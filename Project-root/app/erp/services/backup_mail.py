@@ -227,6 +227,27 @@ def _deliver(message, *, server: str, port: int) -> None:
         smtp.send_message(message)
 
 
+def send_note(subject: str, body: str, to: str | None = None) -> None:
+    """A mail of a few lines to whoever gets the backups (scripts/monitor.py).
+    Raises BackupMailError if it cannot be sent."""
+    target, server = to or recipient(), _env("MAIL_SERVER")
+    if not server or not target:
+        raise BackupMailError("Mail is not configured: no MAIL_SERVER or no recipient.")
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = _env("MAIL_DEFAULT_SENDER") or target
+    message["To"] = target
+    message["Date"] = formatdate(localtime=True)
+    message["Message-ID"] = make_msgid(domain="mtc.local")
+    message.set_content(body)
+    try:
+        _deliver(message, server=server, port=int(_env("MAIL_PORT", "587") or 587))
+    except BackupMailError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- every failure is the same failure here
+        raise BackupMailError(f"{type(exc).__name__}: {exc}") from exc
+
+
 def build_message(
     path: str,
     *,

@@ -65,6 +65,19 @@ class TestHealthEndpoint:
         assert body["status"] == "unhealthy"
         assert body["database"] == "error"
 
+    def test_health_says_when_this_copy_is_about_to_stop(self, client, monkeypatch):
+        import app as app_module
+
+        exists = app_module.os.path.exists
+        monkeypatch.setattr(
+            app_module.os.path,
+            "exists",
+            lambda path: str(path).endswith("/draining") or exists(path),
+        )
+        resp = client.get("/health")
+        assert resp.status_code == 503
+        assert resp.get_json()["status"] == "draining"
+
     def test_health_does_not_leak_connection_details(self, client, monkeypatch):
         """psycopg2 errors quote the DSN -- host, user and password included.
 

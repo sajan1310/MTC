@@ -76,9 +76,44 @@ class Config:
         "https://accounts.google.com/.well-known/openid-configuration",
     )
 
-    # Rate limiting storage (Redis by default)
+    # Rate limiting storage (Redis by default). create_app() passes it to
+    # Flask-Limiter, which calls the same setting RATELIMIT_STORAGE_URI.
     RATELIMIT_STORAGE_URL = os.getenv(
         "RATELIMIT_STORAGE_URL", "redis://localhost:6379/0"
+    )
+
+    # Several servers behind a load balancer (docs/SCALING.md). What one server
+    # may keep on its own disk between two requests then goes to that Redis.
+    MULTIPLE_SERVERS = os.getenv("MULTIPLE_SERVERS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+    # The ceiling for a route that names none of its own: the pages and the
+    # service workers. Per user, or per address for a caller
+    # who has not signed in (user_or_address_key in app/__init__.py), and per
+    # route. It bounds a runaway loop; it is not there to police normal work.
+    #
+    # It replaced "200 per day, 50 per hour" per address, which did no harm
+    # only while each worker kept its own count. Counted properly, behind
+    # Tailscale, that is 50 openings of /erp an hour for the whole factory.
+    #
+    # Read from RATELIMIT_PAGE, not RATELIMIT_DEFAULT: production.env.example
+    # shipped "RATELIMIT_DEFAULT=200 per hour" for years while nothing read
+    # it, and a copy of that line must not start to apply now.
+    RATELIMIT_DEFAULT = os.getenv("RATELIMIT_PAGE", "300 per minute")
+
+    # PDF downloads, per user. One keeps a worker busy for most of a second,
+    # and a batch for much longer, so the page ceiling would be no ceiling.
+    RATELIMIT_PDF = os.getenv("RATELIMIT_PDF", "30 per minute")
+
+    # Sign-in attempts from one address, right or wrong. Everyone on Tailscale
+    # is one address, so this has to let a whole shift sign in at once; the
+    # per-account limit below is the one that stops password guessing.
+    RATELIMIT_LOGIN_PER_ADDRESS = os.getenv(
+        "RATELIMIT_LOGIN_PER_ADDRESS", "30 per minute"
     )
 
     # Per-user ceilings for the ERP RPC surface (SEC-005). Both are per user
@@ -89,15 +124,18 @@ class Config:
     # reconnecting, neither of which may be mistaken for abuse. The expensive
     # tier covers the whole-table reads listed in
     # app/__init__.py's EXPENSIVE_RPC_METHODS, where a loop is a genuine
-    # denial of service; it can rise once PERF-002 makes those reads cheap.
+    # denial of service. It was 40 while every worker counted separately,
+    # which with nine of them allowed up to 360. A save clears the client's
+    # cache and reloads three or four of these, so at a true 40 somebody
+    # booking ten saves a minute would be refused.
     RATELIMIT_RPC_DEFAULT = os.getenv("RATELIMIT_RPC_DEFAULT", "600 per minute")
-    RATELIMIT_RPC_EXPENSIVE = os.getenv("RATELIMIT_RPC_EXPENSIVE", "40 per minute")
+    RATELIMIT_RPC_EXPENSIVE = os.getenv("RATELIMIT_RPC_EXPENSIVE", "120 per minute")
 
-    # Per-ACCOUNT login throttle (SEC-009). The existing "10 per minute" on
-    # /auth/api/login is keyed on the client IP, which protects the server but
-    # not any particular account: an attacker spreading attempts across
-    # addresses gets unlimited guesses at one password, while a whole office
-    # behind one NAT shares a single 10/minute budget between them.
+    # Per-ACCOUNT login throttle (SEC-009). RATELIMIT_LOGIN_PER_ADDRESS above
+    # is keyed on the client IP, which protects the server but not any
+    # particular account: an attacker spreading attempts across addresses gets
+    # unlimited guesses at one password, while a whole office behind one NAT
+    # shares a single budget between them.
     #
     # This one is keyed on the submitted address instead, and -- crucially --
     # only counts FAILED attempts (deduct_when on a 401), so signing in

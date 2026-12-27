@@ -59,6 +59,10 @@ Test Suite (5-7 min × 3 versions)
 
 ### 2. Dedicated Test Workflow (`test.yml`)
 
+> Removed in December 2026. Its unit job had no tests to run, its integration
+> job could not fail, and the rest repeated `ci.yml`, which is the only workflow
+> now. What follows is a record of what was built.
+
 **Location**: `.github/workflows/test.yml`
 
 **Structure**:

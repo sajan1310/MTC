@@ -14,17 +14,19 @@ from __future__ import annotations
 
 import time
 import uuid
+from datetime import datetime, timezone
 
 import psycopg2.errors
 from flask import current_app, jsonify, request
 from flask_login import current_user, login_required
 
 import database
+import telemetry
 from app.middleware.request_id import get_request_id
 
 from . import erp_rpc_bp
 from .envelope import build_response
-from . import mutations
+from . import mutations, unchanged
 from .registry import RPC_METHODS, RpcSpec
 from .services import activity_service
 from .services.financials import (
@@ -252,12 +254,40 @@ def call(method: str):
     payload = request.get_json(silent=True) or {}
     args = payload.get("args") or []
 
+    # A whole list that has not changed since this page was sent it is one
+    # line instead (see unchanged.py).
+    data_version = None
+    if method in unchanged.WHOLE_LISTS and not args:
+        data_version = unchanged.version(current_user, prices)
+        if data_version and payload.get("known") == data_version:
+            return jsonify(
+                {
+                    "success": True,
+                    "unchanged": True,
+                    "at": datetime.now(timezone.utc).isoformat(),
+                }
+            ), 200
+
     # Tracks whether the claim taken above has been resolved. If the request
     # dies in a way that stores no envelope -- including a BaseException such
     # as a SIGTERM landing mid-execution during a gunicorn recycle -- the
     # finally block drops the claim, so a legitimate retry is not made to wait
     # out STALE_CLAIM_SECONDS for nothing.
     claim_settled = False
+
+    # The envelope goes into the method's own transaction, so a save can never
+    # be stored without its id saying so (see mutations.py). The few saves
+    # that are not one transaction -- an audit run, a backup, a password --
+    # never call this and are recorded after they return, as is a refusal,
+    # whose transaction was rolled back; none of those stores anything twice
+    # when repeated.
+    stored_with_the_save = False
+
+    def _store_with_the_save(cur, envelope):
+        nonlocal stored_with_the_save
+        mutations.complete(mutation_id, envelope, cur)
+        stored_with_the_save = True
+
     # AUDIT-001 bookkeeping. `unhandled` distinguishes "the user was told no"
     # (a domain error -- expected, their input) from "this is broken" (any
     # other exception -- a bug), which the {success:false} envelope alone
@@ -266,7 +296,12 @@ def call(method: str):
     started_at = time.perf_counter()
     try:
         try:
-            result = _run(spec, args)
+            if spec.mutation:
+                with database.before_commit(spec.func, _store_with_the_save):
+                    result = _run(spec, args)
+                claim_settled = stored_with_the_save
+            else:
+                result = _run(spec, args)
         except _DOMAIN_ERROR_TYPES as exc:
             # Expected, user-correctable (bad input, business-rule violation) --
             # safe to show verbatim, same behaviour as before this change.
@@ -274,7 +309,7 @@ def call(method: str):
             # What the screen needs to act on the refusal, when the error says
             # (edit_guard.RecordChanged). build_response blanks a refusal's data.
             result["data"] = getattr(exc, "data", None)
-        except Exception:  # noqa: BLE001 -- see _DOMAIN_ERROR_TYPES above
+        except Exception as exc:  # noqa: BLE001 -- see _DOMAIN_ERROR_TYPES above
             # Anything else is a bug, not a validation message: str(exc) here
             # could be a raw psycopg2/AttributeError/KeyError message exposing
             # internals to the client, and -- critically -- until this change
@@ -284,6 +319,7 @@ def call(method: str):
             # it, tell the user only that something went wrong plus a reference
             # id they can quote to support.
             unhandled = True
+            telemetry.failed(exc)
             request_id = get_request_id()
             current_app.logger.exception(
                 "RPC method %s failed unexpectedly (user=%s, request_id=%s)",
@@ -300,7 +336,7 @@ def call(method: str):
                 f"quote reference {request_id} to support.",
             )
 
-        if spec.mutation:
+        if spec.mutation and not claim_settled:
             # Both success and domain-failure envelopes are stored,
             # deliberately: a replayed duplicate of a rejected save must fail
             # identically rather than get a second attempt (see
@@ -354,4 +390,7 @@ def call(method: str):
                 method,
             )
 
-    return jsonify(_for_viewer(method, result, prices)), 200
+    reply = jsonify(_for_viewer(method, result, prices))
+    if data_version and isinstance(result, dict) and result.get("success"):
+        reply.headers["X-Data-Version"] = data_version
+    return reply, 200

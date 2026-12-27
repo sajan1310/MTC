@@ -529,6 +529,43 @@ describe('server-rendered downloads', () => {
       expect(new Set(saved).size).toBe(40);
     });
 
+    // nginx gives up at 120 s and 200 documents take longer, so the server
+    // answers 202 with how far it got and keeps what it made.
+    describe('a batch too long for one request', () => {
+      const part = (done, total) => ({
+        ok: true, status: 202,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ success: true, done, total }),
+      });
+
+      it('asks again until it is finished, and says how far it is', async () => {
+        document.body.insertAdjacentHTML('beforeend', '<button id="go">Download PDFs</button>');
+        const button = document.getElementById('go');
+        const labels = [];
+        const replies = [part(1, 2), part(2, 2), await okZip()()];
+        setupFetch(() => {
+          labels.push(button.textContent);
+          return Promise.resolve(replies.shift());
+        });
+
+        expect(await Print.downloadMany(docs, 'x.zip', { buttonId: 'go' })).toBe(true);
+
+        expect(labels).toEqual(['Preparing 2…', '1 of 2 ready…', '2 of 2 ready…']);
+        expect(button.textContent).toBe('Download PDFs');
+        expect(saved).toEqual(['PO_1.pdf', 'PO_2.pdf']);
+        expect(fetchCalls[0].body.inParts).toBe(true);
+        expect(fetchCalls[2].body).toEqual(fetchCalls[0].body);
+      });
+
+      it('stops when the server gets no further', async () => {
+        App.Utils = { showToast: jest.fn() };
+        setupFetch(() => Promise.resolve(part(1, 2)));
+        expect(await Print.downloadMany(docs, 'x.zip')).toBe(false);
+        expect(fetchCalls).toHaveLength(2);
+        expect(Print.lastDownloadError).toBe('failed');
+      });
+    });
+
     it('sends a CSRF token', async () => {
       document.head.innerHTML = '<meta name="csrf-token" content="tok123">';
       setupFetch(okZip());

@@ -45,7 +45,10 @@ and a local file reader (`file:///etc/passwd`). So:
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import io
+import json
 import logging
 import os
 import pathlib
@@ -53,7 +56,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import zipfile
+
+from flask import current_app, has_app_context
+
+import telemetry
+from breaker import Breaker
 
 # Generous next to a purchase order (~4 KB) but far below anything that would
 # tie up a worker. Rejected before the renderer is involved at all.
@@ -69,6 +79,16 @@ MAX_BATCH_DOCUMENTS = 200
 # could reach: a batch that size died at the proxy with a bare 413 and never
 # got this check's explanation.
 MAX_BATCH_BYTES = 14_000_000
+
+# How long one request spends rendering a batch before it answers with how far
+# it got (see BatchUnfinished). nginx and gunicorn both give up at 120 s, and
+# 200 documents take longer than that. Under the shortest time a browser waits
+# for a batch (_renderWaitMs, 32 s), so the answer always arrives first.
+BATCH_SECONDS = 25
+
+# How long a document rendered for an unfinished batch is kept for the request
+# that asks for the rest.
+KEPT_SECONDS = 15 * 60
 
 # Longest archive entry name, extension included.
 MAX_FILENAME_CHARS = 120
@@ -409,6 +429,7 @@ def log_availability(logger) -> bool:
     return ok
 
 
+@telemetry.span("render PDF", inside=True)
 def render_pdf(
     body_html: str,
     *,
@@ -539,8 +560,154 @@ def combine_pdfs(parts: list[tuple[str, bytes]]) -> bytes | None:
     return out.getvalue()
 
 
+class BatchUnfinished(Exception):
+    """Time to answer, with only the first `done` of `total` documents made.
+
+    They are kept (_KeptRenders): the same request, sent again, takes them
+    from there and goes on with the rest.
+    """
+
+    def __init__(self, done: int, total: int):
+        super().__init__(f"{done} of {total} documents rendered")
+        self.done = done
+        self.total = total
+
+
+def _name_of(document: dict) -> str:
+    """A hash of everything it is made from, so what is kept under it only
+    ever answers a request that already holds the document's whole content,
+    and an edited record is a different one."""
+    made_from = [
+        document.get(key) for key in ("html", "landscape", "density", "onePage")
+    ]
+    return hashlib.sha256(json.dumps(made_from).encode("utf-8")).hexdigest()
+
+
+class _KeptRenders:
+    """Documents rendered for a batch that is still being asked for.
+
+    Files rather than memory, because the next request for the batch can land
+    on any of the workers.
+    """
+
+    def __init__(self):
+        owner = os.getuid() if hasattr(os, "getuid") else "app"
+        self.folder = pathlib.Path(tempfile.gettempdir()) / f"mtc-pdf-{owner}"
+        self.folder.mkdir(mode=0o700, exist_ok=True)
+        # /tmp is anybody's to write to: a folder of this name that somebody
+        # else made is not one to read documents from, or leave them in.
+        found = self.folder.lstat()
+        if hasattr(os, "getuid") and (
+            self.folder.is_symlink()
+            or found.st_uid != os.getuid()
+            or found.st_mode & 0o077
+        ):
+            raise PermissionError(f"{self.folder} is not this service's own")
+        expired = time.time() - KEPT_SECONDS
+        for path in self.folder.iterdir():
+            try:
+                if path.stat().st_mtime < expired:
+                    path.unlink()
+            except FileNotFoundError:
+                pass  # another worker was tidying too
+
+    def _path(self, document: dict) -> pathlib.Path:
+        return self.folder / f"{_name_of(document)}.pdf"
+
+    def get(self, document: dict) -> bytes | None:
+        try:
+            return self._path(document).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def keep(self, document: dict, pdf: bytes) -> None:
+        # Renamed into place, so a worker never reads half a file.
+        handle, part = tempfile.mkstemp(dir=self.folder)
+        with os.fdopen(handle, "wb") as out:
+            out.write(pdf)
+        os.replace(part, self._path(document))
+
+
+_SHARED = Breaker("pdf store", failures=3, wait=10, on=OSError)
+
+
+@functools.lru_cache(maxsize=1)
+def _redis(url: str):
+    from redis import Redis
+
+    return Redis.from_url(url, socket_connect_timeout=1, socket_timeout=2)
+
+
+class _SharedRenders:
+    """The same for several servers (MULTIPLE_SERVERS), where the next request
+    can land on another machine: in the Redis they already share."""
+
+    def __init__(self, url: str):
+        self.redis = _redis(url)
+
+    def _ask(self, command, *args, **kwargs):
+        from redis.exceptions import RedisError
+
+        with _SHARED.guard():
+            try:
+                return command(*args, **kwargs)
+            except RedisError as exc:
+                raise OSError(f"{type(exc).__name__} from Redis") from exc
+
+    def get(self, document: dict) -> bytes | None:
+        try:
+            return self._ask(self.redis.get, f"mtc-pdf:{_name_of(document)}")
+        except OSError:
+            return None  # made again
+
+    def keep(self, document: dict, pdf: bytes) -> None:
+        name = f"mtc-pdf:{_name_of(document)}"
+        self._ask(self.redis.set, name, pdf, ex=KEPT_SECONDS)
+
+
+def _kept_renders() -> _KeptRenders | _SharedRenders | None:
+    if has_app_context() and current_app.config.get("MULTIPLE_SERVERS"):
+        return _SharedRenders(current_app.config["RATELIMIT_STORAGE_URL"])
+    try:
+        return _KeptRenders()
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "[PDF] cannot keep finished documents (%s) -- a large batch is "
+            "rendered in one request",
+            exc,
+        )
+        return None
+
+
+def _render_all(documents: list[dict], kept: _KeptRenders | _SharedRenders | None):
+    """The PDF of each document in turn. With somewhere to keep them, stops at
+    BATCH_SECONDS by raising BatchUnfinished."""
+    answer_by = time.monotonic() + BATCH_SECONDS
+    made = 0
+    for done, doc in enumerate(documents):
+        pdf = kept.get(doc) if kept else None
+        if pdf is not None:
+            yield pdf
+            continue
+        if made and kept and time.monotonic() > answer_by:
+            raise BatchUnfinished(done, len(documents))
+        pdf = render_pdf(
+            doc.get("html"),
+            landscape=bool(doc.get("landscape")),
+            density=str(doc.get("density") or ""),
+            one_page=bool(doc.get("onePage")),
+        )
+        if kept:
+            try:
+                kept.keep(doc, pdf)
+                made += 1
+            except OSError:  # a full disk, no Redis: finish it in this request
+                kept = None
+        yield pdf
+
+
 def render_batch(
-    documents: list[dict], combined_name: str | None = None
+    documents: list[dict], combined_name: str | None = None, in_parts: bool = False
 ) -> tuple[bytes, list[str]]:
     """Render many documents into one ZIP of separately-named PDFs.
 
@@ -556,6 +723,10 @@ def render_batch(
     One request for the whole batch, deliberately. The predecessor of this
     feature issued one HTTP request and one render per record, with a
     deliberate pause between them, so a 50-record export was 50 round trips.
+
+    `in_parts` is a client saying it will ask again: past BATCH_SECONDS this
+    raises BatchUnfinished instead of running into the proxy's own limit. Each
+    round makes at least one more document, so a batch always finishes.
 
     Entries are STOREd rather than deflated: a PDF's own streams are already
     compressed, so re-compressing them buys almost nothing for real CPU.
@@ -578,16 +749,11 @@ def render_batch(
         ]
     )
 
+    pdfs = _render_all(documents, _kept_renders() if in_parts else None)
     buffer = io.BytesIO()
     rendered = []
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
-        for name, doc in zip(names, documents):
-            pdf = render_pdf(
-                doc.get("html"),
-                landscape=bool(doc.get("landscape")),
-                density=str(doc.get("density") or ""),
-                one_page=bool(doc.get("onePage")),
-            )
+        for name, pdf in zip(names, pdfs):
             archive.writestr(name, pdf)
             rendered.append((name, pdf))
         if combined_name:

@@ -1,0 +1,33 @@
+[Unit]
+Description=MTC: is the app up and quick (one check)
+Documentation=file:///opt/mtc/src/Project-root/deploy/README.md
+# Nothing it needs is named here on purpose: it has to run when the app, the
+# database or the network is what is down.
+#
+# A version from before this existed may be put back; then there is no check.
+ConditionPathExists=/opt/mtc/src/Project-root/scripts/monitor.py
+
+[Service]
+Type=oneshot
+User=mtc
+Group=mtc
+WorkingDirectory=/opt/mtc/src/Project-root
+EnvironmentFile=/etc/mtc/mtc.env
+Environment=PYTHONUNBUFFERED=1
+Environment=LANG=C.UTF-8
+Environment=LC_ALL=C.UTF-8
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/mtc/venv/bin/python scripts/monitor.py
+StateDirectory=mtc-monitor
+StateDirectoryMode=0700
+TimeoutStartSec=120
+Nice=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mtc-monitor
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

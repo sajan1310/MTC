@@ -230,7 +230,38 @@ still uses it. `apt-mark manual python3.X` protects it in the meantime.
 - **`PROXY_FIX` is required behind nginx.** Without it every user shares one
   rate-limit bucket and OAuth redirect URIs come out as `http://`.
 
+### When something is wrong, you get a mail
+
+`mtc-monitor.timer` checks every five minutes whether the app answers, whether
+requests are slow (a p95 above `MONITOR_P95_MS`, 2 seconds), whether they fail,
+and whether the backup, the disk and Redis are in order. One mail when something
+is wrong at two checks in a row, one when it is over. It goes to
+`MONITOR_MAIL_TO`, else `EMERGENCY_BACKUP_TO`, else the super admins; without
+`MAIL_SERVER` it goes to the journal only. `deploy.sh` turns it on.
+
+```bash
+journalctl -t mtc-monitor                   # what it has said
+systemctl list-timers mtc-monitor.timer     # when it ran, and runs next
+sudo systemctl disable --now mtc-monitor.timer
+# a mail to see that it arrives:
+sudo systemd-run --uid=mtc -p EnvironmentFile=/etc/mtc/mtc.env \
+  -p WorkingDirectory=/opt/mtc/src/Project-root --pipe --wait \
+  /opt/mtc/venv/bin/python scripts/monitor.py --test
+```
+
 ### Rollback
+
+`deploy.sh` does it by itself. If a deploy fails at any point, also through
+Ctrl-C or a dropped connection, the previous code and packages are put back, the
+service is restarted on them if it had been restarted, and the last line says
+`ROLLED BACK` and whether that version is healthy. Fix the release and deploy
+again.
+
+The one exception is a release that has already changed the database. The script
+then says `NOT rolled back`, which migrations went in, and the command to go back
+by hand if you know the previous version works with them.
+
+To go back later, from a release that did come up:
 
 ```bash
 sudo ./deploy.sh --ref <previous-tag>

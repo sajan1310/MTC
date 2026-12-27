@@ -86,6 +86,16 @@ def plain_user_sees_money(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def breakers_closed():
+    """A test in which Google does not answer leaves its breaker open, and the
+    next test would not be let through to its own fake."""
+    import breaker
+
+    for each in breaker.ALL.values():
+        each.reset()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
     """Build the test database schema before any test runs.

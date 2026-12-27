@@ -18,12 +18,11 @@ from flask import (
     send_from_directory,
     url_for,
 )
-from flask_limiter.util import get_remote_address
 from flask_login import current_user, login_required
 from flask_wtf.csrf import generate_csrf
 
-from .. import limiter
-from . import config_maps, erp_bp
+from .. import limiter, user_or_address_key
+from . import config_maps, erp_bp, minified
 from .services.financials import FINANCE_ROLES, may_save_prices, sees_financials
 from .services.roles_service import get_role_permissions
 
@@ -166,6 +165,32 @@ def pending_approval():
     return render_template("erp/pending_approval.html")
 
 
+# A script or stylesheet of ours as the workers name it.
+_SHELL_ASSET_RE = re.compile(r"/static/erp/([\w-]+\.(?:js|css))\b")
+
+
+def _worker_script(filename: str):
+    """A service worker, naming the copies the pages name (minified.py). The
+    two have to agree: a worker keeps a file for a page that asks for it under
+    the same address."""
+    copies = current_app.config.get("MINIFIED_ASSETS")
+    static_dir = os.path.join(current_app.static_folder, "erp")
+    if not copies:
+        return send_from_directory(
+            static_dir, filename, mimetype="application/javascript"
+        )
+    with open(os.path.join(static_dir, filename), encoding="utf-8") as fh:
+        script = _SHELL_ASSET_RE.sub(
+            lambda m: (
+                f"/static/erp/{minified.FOLDER}/{m[1]}" if m[1] in copies else m[0]
+            ),
+            fh.read(),
+        )
+    resp = Response(script, mimetype="application/javascript")
+    resp.add_etag()
+    return resp.make_conditional(request)
+
+
 @erp_bp.route("/erp/sw.js")
 def service_worker():
     """Service worker script, served at /erp/sw.js (not /static/erp/sw.js)
@@ -178,8 +203,7 @@ def service_worker():
     the browser's periodic background revalidation of the script hitting a
     login redirect instead of the JS file.
     """
-    static_dir = os.path.join(current_app.static_folder, "erp")
-    resp = send_from_directory(static_dir, "sw.js", mimetype="application/javascript")
+    resp = _worker_script("sw.js")
     # Service workers should never be aggressively HTTP-cached -- the SW's
     # own versioned-cache-name update mechanism is what should govern when
     # clients pick up a new script, not a stale browser HTTP cache entry.
@@ -213,10 +237,7 @@ def mobile_service_worker():
     Same routing rationale as /erp/sw.js: served at /erp/mobile/sw.js (not
     /static/erp/mobile-sw.js) so its default scope covers /erp/mobile/*.
     """
-    static_dir = os.path.join(current_app.static_folder, "erp")
-    resp = send_from_directory(
-        static_dir, "mobile-sw.js", mimetype="application/javascript"
-    )
+    resp = _worker_script("mobile-sw.js")
     resp.headers["Cache-Control"] = "no-cache"
     # Same reasoning as /erp/sw.js's Service-Worker-Allowed -- without it,
     # a SW at /erp/mobile/sw.js could only register scopes starting with
@@ -289,7 +310,7 @@ def _awaiting_approval():
 # ── Photos: limited per person, not per address ──────────────────────────
 #
 # These two routes had no limit of their own, so the limiter's default
-# applied: 50 an hour and 200 a day per route, counted per client ADDRESS.
+# applied, then 50 an hour and 200 a day per route per client ADDRESS.
 # Behind Tailscale every user arrives as 127.0.0.1, so the whole factory
 # shared 50 photo fetches an hour -- on 2026-11-03 (10:33-10:42) inspection
 # checklists got 429s instead of their photos. Lists now fetch every photo
@@ -303,17 +324,8 @@ def _photo_rate_limit() -> str:
     return current_app.config.get("RATELIMIT_PHOTO", "600 per minute")
 
 
-def _per_user_key() -> str:
-    try:
-        if current_user and current_user.is_authenticated:
-            return f"user:{current_user.id}"
-    except Exception:  # noqa: BLE001 -- outside a login context
-        pass
-    return f"ip:{get_remote_address()}"
-
-
 @erp_bp.route("/erp/item-photo/<int:item_id>")
-@limiter.limit(_photo_rate_limit, key_func=_per_user_key)
+@limiter.limit(_photo_rate_limit, key_func=user_or_address_key)
 @login_required
 def item_photo(item_id):
     """One Items Master photo, as an image (see items_service.get_item_photo).
@@ -339,7 +351,7 @@ def item_photo(item_id):
 
 
 @erp_bp.route("/erp/pool-photo/<int:photo_id>")
-@limiter.limit(_photo_rate_limit, key_func=_per_user_key)
+@limiter.limit(_photo_rate_limit, key_func=user_or_address_key)
 @login_required
 def pool_photo(photo_id):
     """One Warehouse Pool item's photo (warehouse_service.get_pool_photo),
@@ -414,14 +426,14 @@ def _photo_response(key, version_of, load):
 # token, which api.js puts into the page before repeating the call once. A
 # user who really is signed out gets the same 401 as before. The route is
 # under /api/ so that refusal is JSON (_client_wants_json), and it has a
-# limit of its own: the default one counts per address, and every Tailscale
-# user arrives as 127.0.0.1.
+# limit of its own: a page asks for one token, so ten times fewer than the
+# default allows is still plenty.
 def _session_token_rate_limit() -> str:
     return current_app.config.get("RATELIMIT_SESSION_TOKEN", "30 per minute")
 
 
 @erp_bp.route("/api/erp/csrf-token")
-@limiter.limit(_session_token_rate_limit, key_func=_per_user_key)
+@limiter.limit(_session_token_rate_limit, key_func=user_or_address_key)
 @login_required
 def fresh_csrf_token():
     response = jsonify(
@@ -439,7 +451,12 @@ def fresh_csrf_token():
     return response
 
 
+def _pdf_rate_limit() -> str:
+    return current_app.config.get("RATELIMIT_PDF", "30 per minute")
+
+
 @erp_bp.route("/erp/render-pdf", methods=["POST"])
+@limiter.limit(_pdf_rate_limit)
 @login_required
 def render_pdf():
     """Render one print-page fragment to a vector PDF.
@@ -497,6 +514,7 @@ def render_pdf():
 
 
 @erp_bp.route("/erp/render-pdf-batch", methods=["POST"])
+@limiter.limit(_pdf_rate_limit)
 @login_required
 def render_pdf_batch():
     """Render many documents into one ZIP of separately-named PDFs.
@@ -511,9 +529,13 @@ def render_pdf_batch():
     Contract:
       request  {"documents": [{"filename": ..., "html": ..., "landscape": ...}],
                 "zipName": "Purchase_Orders_190826.zip",
-                "combineAs": "PO_261102_All_25.pdf"}   (optional)
+                "combineAs": "PO_261102_All_25.pdf",   (optional)
+                "inParts": true}                       (optional)
       200      application/zip; with combineAs, one more entry last: every
                document in one PDF (Share's way past the browser's ten files)
+      202      only with inParts: {"done": 38, "total": 200}. Not finished in
+               the time one request may take; send the same request again and
+               it goes on from there.
       400 / 503 as above.
     """
     from .services import pdf_render_service
@@ -528,7 +550,10 @@ def render_pdf_batch():
         blob, _names = pdf_render_service.render_batch(
             payload.get("documents"),
             combined_name=combine_as if isinstance(combine_as, str) else None,
+            in_parts=payload.get("inParts") is True,
         )
+    except pdf_render_service.BatchUnfinished as exc:
+        return jsonify({"success": True, "done": exc.done, "total": exc.total}), 202
     except ValueError as exc:
         return jsonify({"success": False, "message": str(exc)}), 400
     except pdf_render_service.PdfRenderUnavailable as exc:

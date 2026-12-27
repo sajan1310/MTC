@@ -8,7 +8,17 @@ import psycopg2
 import psycopg2.extras
 from psycopg2 import pool
 
+import telemetry
+from breaker import Breaker
+
 db_pool = None
+
+# Around drawing a connection, not around queries: an idle one is handed out
+# without asking the server anything, so what is counted here is failing to
+# connect. One second, because a restart of Postgres is over in two.
+_CONNECTING = Breaker(
+    "database", failures=3, wait=1, on=(psycopg2.OperationalError, OSError)
+)
 
 
 def _warn_if_clock_frames_disagree(app, session_timezone: str) -> None:
@@ -141,9 +151,16 @@ def init_app(app):
             keepalives_idle=30,  # Start keepalives after 30s idle
             keepalives_interval=10,  # Send keepalive every 10s
             keepalives_count=5,  # Drop connection after 5 failed keepalives
+            # jit=off: Postgres compiles a query to machine code when its
+            # planner expects it to be expensive, and for the grouped queries
+            # behind Purchase Orders and the dashboard the compiling takes
+            # several times longer than the query. It pays off on reports that
+            # run for many seconds, and nothing here does. Set for this
+            # application's sessions only; the server's own setting stays.
             options=(
                 f"-c statement_timeout={statement_timeout} "
-                f"-c TimeZone={session_timezone}"
+                f"-c TimeZone={session_timezone} "
+                f"-c jit=off"
             ),
             **db_kwargs,
         )
@@ -231,6 +248,26 @@ def commit_count() -> int:
 
 
 @contextmanager
+def before_commit(func, hook):
+    """While this block runs, call `hook(cur, result)` inside the transaction
+    of `func` -- a @transactional function -- once it has returned `result`
+    and before anything is committed.
+
+    What the hook writes and what `func` wrote are then stored together or not
+    at all: a hook that raises undoes `func`'s work as well. It fires for
+    `func` alone, not for another transactional function `func` may call. A
+    function that is not @transactional has no one transaction to join, so for
+    it the hook never fires.
+    """
+    previous = getattr(_nesting, "before_commit", None)
+    _nesting.before_commit = (func, hook)
+    try:
+        yield
+    finally:
+        _nesting.before_commit = previous
+
+
+@contextmanager
 def allow_nested_connections():
     """Suspend the nesting guard for a block that genuinely needs two
     connections.
@@ -282,6 +319,62 @@ def _server_hung_up(conn) -> bool:
     return bool(readable)
 
 
+class _DictCursor(psycopg2.extensions.cursor):
+    """RealDictCursor's rows, {column: value}, as plain dicts.
+
+    RealDictRow is filled in one column at a time by a __setitem__ written in
+    Python: 660,000 calls for a year of bills, and half the time of building
+    that list. psycopg2's own tuples, zipped with the column names here, are
+    the same rows without them. get_conn() uses this wherever a caller asks
+    for a RealDictCursor.
+    """
+
+    def _names(self):
+        return [column.name for column in self.description]
+
+    def fetchone(self):
+        row = super().fetchone()
+        return None if row is None else dict(zip(self._names(), row))
+
+    def fetchmany(self, size=None):
+        rows = super().fetchmany(self.arraysize if size is None else size)
+        names = self._names()
+        return [dict(zip(names, row)) for row in rows]
+
+    def fetchall(self):
+        rows = super().fetchall()
+        names = self._names()
+        return [dict(zip(names, row)) for row in rows]
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return dict(zip(self._names(), super().__next__()))
+
+
+def _draw_connection():
+    """A live connection from the pool."""
+    conn = db_pool.getconn()
+    # Verify connection is still alive (handles stale connections). A restart
+    # drops every idle connection at once, so the replacement can be just as
+    # dead: keep drawing. The pool holds at most minconn idle, and past those
+    # it opens a fresh one.
+    for _ in range(db_pool.minconn + 1):
+        if not _server_hung_up(conn):
+            break
+        # Try to log warning if Flask app context is available
+        try:
+            from flask import current_app
+
+            current_app.logger.warning("Stale connection detected, reconnecting...")
+        except (ImportError, RuntimeError):
+            print("WARNING: Stale connection detected, reconnecting...")
+        db_pool.putconn(conn, close=True)
+        conn = db_pool.getconn()
+    return conn
+
+
 @contextmanager
 def get_conn(cursor_factory=None, autocommit=False):
     """
@@ -323,31 +416,13 @@ def get_conn(cursor_factory=None, autocommit=False):
     conn = None
     cur = None
     try:
-        # Get connection from pool
-        conn = db_pool.getconn()
-
-        # Verify connection is still alive (handles stale connections). A
-        # restart drops every idle connection at once, so the replacement can
-        # be just as dead: keep drawing. The pool holds at most minconn idle,
-        # and past those it opens a fresh one.
-        for _ in range(db_pool.minconn + 1):
-            if not _server_hung_up(conn):
-                break
-            # Try to log warning if Flask app context is available
-            try:
-                from flask import current_app
-
-                current_app.logger.warning("Stale connection detected, reconnecting...")
-            except (ImportError, RuntimeError):
-                print("WARNING: Stale connection detected, reconnecting...")
-            db_pool.putconn(conn, close=True)
-            # Cleared first: if the pool cannot supply another, the handlers
-            # below must not touch the one that has already been handed back.
-            conn = None
-            conn = db_pool.getconn()
+        with _CONNECTING.guard():
+            conn = _draw_connection()
 
         conn.autocommit = autocommit
-        cur = conn.cursor(cursor_factory=cursor_factory)
+        if cursor_factory is psycopg2.extras.RealDictCursor:
+            cursor_factory = _DictCursor
+        cur = conn.cursor(cursor_factory=telemetry.cursor(cursor_factory))
 
         yield conn, cur
 
@@ -453,6 +528,9 @@ def transactional(func):
             try:
                 # Call the wrapped function with conn and cur
                 result = func(conn, cur, *args, **kwargs)
+                bound = getattr(_nesting, "before_commit", None)
+                if bound is not None and bound[0] is wrapper:
+                    bound[1](cur, result)
                 # Transaction is committed by get_conn context manager
                 return result
             except Exception as e:

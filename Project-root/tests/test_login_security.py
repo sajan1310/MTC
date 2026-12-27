@@ -258,3 +258,38 @@ def test_a_request_with_no_address_falls_back_to_the_client_ip(app):
     with app.test_request_context("/auth/api/login", json={}):
         key = _login_account_key()
     assert key.startswith("noaddr:")
+
+
+# ── The same work for an address with an account and one without ──────────
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_refused_sign_in_always_checks_one_password(
+    app, client, account, monkeypatch, known
+):
+    """The check takes about 0.1 s. Skipped for an unknown address, it made
+    the refusal twenty times faster and told a stranger who has an account."""
+    from app.auth import routes
+
+    email = account() if known else f"nobody-{uuid.uuid4().hex[:8]}@example.invalid"
+    checked = []
+    real = routes.check_password_hash
+
+    def check(stored, password):
+        checked.append(stored.rsplit("$", 2)[0])
+        return real(stored, password)
+
+    monkeypatch.setattr(routes, "check_password_hash", check)
+    assert _login(client, email, "Wr0ng!Pass").status_code == 401
+    # The same method and cost either way, so the same time.
+    assert checked == [routes._NO_ACCOUNT.rsplit("$", 2)[0]]
+
+
+def test_an_account_without_a_password_is_refused(app, client, account):
+    """A Google account has none; the stand-in must not become one."""
+    email = account()
+    with app.app_context(), database.get_conn() as (_conn, cur):
+        cur.execute(
+            "UPDATE users SET password_hash = NULL WHERE lower(email) = %s", (email,)
+        )
+    assert _login(client, email).status_code == 401

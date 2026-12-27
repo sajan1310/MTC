@@ -1,0 +1,11 @@
+[Unit]
+Description=MTC: check every five minutes
+
+[Timer]
+# After a power cut PostgreSQL may need minutes to recover (wait-for-deps.sh).
+OnBootSec=10min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

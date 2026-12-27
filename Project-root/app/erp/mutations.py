@@ -32,6 +32,15 @@ repeat or a user-initiated retry all defeat.
 
 That half is fixed in ``static/erp/api.js``: an id is now minted per *user
 action* and reused across retries of that action.
+
+The envelope is part of the save
+--------------------------------
+It used to be stored afterwards, on another connection. When that second
+write failed -- the connection dropped, the worker was stopped in between --
+the save stood and its id did not say so; the id was then released, and the
+retry it invited saved everything again: one contractor payment became two.
+``rpc.py`` now has :func:`complete` run inside the method's own transaction
+(``database.before_commit``), so the two are committed together or not at all.
 """
 
 from __future__ import annotations
@@ -149,17 +158,26 @@ def claim(mutation_id: str, method: str) -> dict | None:
     return outcome
 
 
-def complete(mutation_id: str, result: Any) -> None:
-    """Record the envelope and release the claim."""
-    with database.get_conn() as (_conn, cur):
-        cur.execute(
-            """
-            UPDATE erp.rpc_mutations
-            SET result = %s, status = 'completed'
-            WHERE mutation_id = %s
-            """,
-            (psycopg2.extras.Json(result), mutation_id),
-        )
+def complete(mutation_id: str, result: Any, cur=None) -> None:
+    """Record the envelope and release the claim.
+
+    With `cur`, as part of the transaction that cursor belongs to.
+
+    An envelope already recorded is kept. When the server commits a save but
+    the connection drops before saying so, the dispatcher sees an error and
+    comes here to record a failure: the save's own answer is the true one.
+    """
+    if cur is None:
+        with database.get_conn() as (_conn, own):
+            return complete(mutation_id, result, own)
+    cur.execute(
+        """
+        UPDATE erp.rpc_mutations
+        SET result = %s, status = 'completed'
+        WHERE mutation_id = %s AND status = 'in_progress'
+        """,
+        (psycopg2.extras.Json(result), mutation_id),
+    )
 
 
 def release(mutation_id: str) -> None:
