@@ -536,7 +536,7 @@ App.Item = {
     );
     const pendingPart = pendingEntry
       ? `<strong>Pending Order:</strong> <span class="text-warning fw-bold">${Math.round(pendingEntry.qty * 100) / 100}</span> ` +
-      `<small class="text-muted">(PO# ${[...pendingEntry.poNumbers].map(escapeHtml).join(', ')})</small>`
+      `<small class="text-muted">(PO# ${[...pendingEntry.poNumbers].map(text => escapeHtml(text)).join(', ')})</small>`
       : null;
 
     const parts = [

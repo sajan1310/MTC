@@ -1434,7 +1434,7 @@ const PrintTemplates = {
     stockVariants.forEach(s => {
       const pendingEntry = pendingMap.get(`${nameLower}|${(s.size || '').toLowerCase()}`);
       const pendingText = pendingEntry
-        ? `${Math.round(pendingEntry.qty * 100) / 100} <small class="text-muted">(PO# ${[...pendingEntry.poNumbers].map(escapeHtml).join(', ')})</small>`
+        ? `${Math.round(pendingEntry.qty * 100) / 100} <small class="text-muted">(PO# ${[...pendingEntry.poNumbers].map(text => escapeHtml(text)).join(', ')})</small>`
         : '-';
 
       // Server-side proof that the movements listed below actually add up

@@ -34,7 +34,7 @@ _HOUSEKEEPING = {
     "password_reset_tokens",
     "rpc_mutations",
 }
-_SECRET = re.compile(r"password_hash|secret|(?:(?:^|_)token$)")
+_SECRET = re.compile(r"password_hash|secret|(?:^|_)token$")
 
 _LONGEST_CELL = 32_767
 _MOST_ROWS = 1_048_575  # and the heading
