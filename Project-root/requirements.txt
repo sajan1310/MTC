@@ -98,7 +98,13 @@ Flask-CORS==4.0.2
 # to reach endpoints gunicorn was meant to restrict. nginx in front filters
 # most of it and the LAN is not hostile, but this is the process serving
 # every request and the fix is a minor version.
-gunicorn==22.0.0                # Procfile, docker-entrypoint.sh
+#
+# 27.0.1, not 22.0.0: with threads, 22 closed connections it had already
+# accepted each time it recycled a worker (--max-requests in mtc.service), so
+# about one request in 1,500 got no answer. 27 finishes them. The breaking
+# changes in between are malformed requests now refused, and the eventlet
+# worker, which this app does not use.
+gunicorn==27.0.1                # Procfile, docker-entrypoint.sh
 waitress==3.0.0                 # run_production.py, the Windows path
 
 # ── Testing & tooling (invoked, not imported) ────────────────────────
