@@ -1,0 +1,88 @@
+{% from '_company_fields.html' import company_fields %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Set up your company - {{ company().app_title }}</title>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <link rel="icon" href="{{ company().icon_url(48) }}">
+    <link rel="apple-touch-icon" href="{{ company().icon_url(180) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v={{ config.VERSION }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/login.css') }}?v={{ config.VERSION }}">
+</head>
+<body class="login-page">
+    <script>(function(){if(localStorage.getItem('theme')==='dark')document.body.classList.add('dark-mode');})()</script>
+    <main class="login-container card setup-card">
+        <div class="login-header">
+            <h1 class="login-title">Welcome</h1>
+            <p class="login-subtitle" id="setup-step" aria-live="polite"></p>
+        </div>
+
+        <p id="setup-error" class="error-text" role="alert" aria-live="polite"></p>
+
+        <form id="setup-form" class="login-form" autocomplete="on">
+            <fieldset data-step="1" data-title="Step 1 of 2: your company">
+                <div class="form-group" id="setup-code-group">
+                    <label for="setup-code">Setup code *</label>
+                    <input type="text" id="setup-code" class="form-control" placeholder="XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+                    <small class="form-text">Whoever installed the ERP has it: the installer shows it, and so does the server's log.</small>
+                </div>
+
+                <div class="setup-letterhead" aria-hidden="true">
+                    <img id="setup-logo-preview" alt="" hidden>
+                    <strong id="setup-preview-name"></strong>
+                    <span id="setup-preview-address"></span>
+                    <span id="setup-preview-contacts"></span>
+                </div>
+                <p class="form-text setup-letterhead-note">This is how your bills and challans will be headed.</p>
+
+                <div class="form-group">
+                    <label for="setup-logo">Logo</label>
+                    <input type="file" id="setup-logo" class="form-control" accept="image/*">
+                    <small class="form-text">It also becomes the app's icon. You can add it later.</small>
+                </div>
+                {% for name, label, longest, hint in company_fields %}
+                <div class="form-group">
+                    <label for="company-{{ name }}">{{ label }}</label>
+                    <input class="form-control" id="company-{{ name }}" data-company="{{ name }}" maxlength="{{ longest }}"
+                        type="{{ 'email' if name == 'email' else 'text' }}" {{ 'required' if name == 'name' }}
+                        {%- if name == 'gstin' %} pattern="[0-9]{2}[A-Za-z0-9]{13}" title="15 letters and digits, starting with the state's two digits"{% endif %}>
+                    {% if hint %}<small class="form-text">{{ hint }}</small>{% endif %}
+                </div>
+                {% endfor %}
+                <button type="submit" class="button primary full">Next</button>
+            </fieldset>
+
+            <fieldset data-step="2" data-title="Step 2 of 2: your own account" hidden>
+                <p class="form-text">You will be the administrator: you approve or add everybody else.</p>
+                <div class="form-group">
+                    <label for="name">Full name *</label>
+                    <input type="text" id="name" class="form-control" maxlength="150" autocomplete="name" required>
+                </div>
+                <div class="form-group">
+                    <label for="email">Email *</label>
+                    <input type="email" id="email" class="form-control" maxlength="255" autocomplete="username" placeholder="you@company.com" required>
+                </div>
+                <div class="form-group password-row">
+                    <label for="password">Password *</label>
+                    <input type="password" id="password" class="form-control" autocomplete="new-password" required>
+                    <button type="button" class="toggle-password" data-toggle-password="password" aria-label="Show password"></button>
+                    <small class="form-text">At least 8 characters, with uppercase, lowercase, a number, and a symbol</small>
+                </div>
+                <div class="form-group password-row">
+                    <label for="confirm_password">Confirm password *</label>
+                    <input type="password" id="confirm_password" class="form-control" autocomplete="new-password" required>
+                    <button type="button" class="toggle-password" data-toggle-password="confirm_password" aria-label="Show password"></button>
+                </div>
+                <div class="setup-buttons">
+                    <button type="button" class="button secondary" id="setup-back">Back</button>
+                    <button type="submit" class="button primary full" id="setup-btn">Finish</button>
+                </div>
+            </fieldset>
+        </form>
+    </main>
+
+    <script src="{{ url_for('static', filename='js/auth.js') }}?v={{ config.VERSION }}"></script>
+</body>
+</html>

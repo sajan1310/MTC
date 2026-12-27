@@ -344,7 +344,7 @@ them until AUDIT-001.
 | Category | Actions |
 |---|---|
 | `rpc` | Every mutating RPC method — success, business-rule rejection, and unhandled error alike — plus every authorization refusal (`403`), on reads as well as writes |
-| `auth` | `login` (success and failure), `logout`, `signup`, `password_reset_requested`, `password_reset` |
+| `auth` | `first_setup`, `login` (success and failure), `logout`, `signup`, `password_reset_requested`, `password_reset` |
 
 **Fields:** `logged_at`, `user_id`, `user_email`, `user_role`, `category`,
 `action`, `entity_type` (the service module), `status`, `detail`, `args`

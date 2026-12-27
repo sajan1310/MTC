@@ -45,8 +45,10 @@ document.querySelectorAll('[data-toggle-password]').forEach((toggleBtn) => {
  *   (e.g. "passwords do not match") without making a request.
  * @param {(data: object) => void} opts.onSuccess - called with the parsed
  *   JSON body whenever the response status is 2xx.
+ * @param {(data: object) => void} [opts.onError] - called with the JSON body
+ *   of any other response, after its message is shown.
  */
-function submitAuthForm({ form, button, errorEl, endpoint, loadingLabel, buildPayload, onSuccess }) {
+function submitAuthForm({ form, button, errorEl, endpoint, loadingLabel, buildPayload, onSuccess, onError }) {
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
         if (errorEl) errorEl.textContent = '';
@@ -71,6 +73,7 @@ function submitAuthForm({ form, button, errorEl, endpoint, loadingLabel, buildPa
                 onSuccess(data);
             } else if (errorEl) {
                 errorEl.textContent = data.error || `Request failed (code ${response.status}).`;
+                onError?.(data);
             }
         } catch (err) {
             console.error('Auth request failed:', err);
@@ -202,4 +205,129 @@ if (resetForm) {
             window.location.href = data.redirect_url || '/auth/login';
         },
     });
+}
+
+// The first visit to a new installation (app/auth/first_setup.py). One form in
+// two steps: the company, then its administrator.
+const setupForm = document.getElementById('setup-form');
+if (setupForm) {
+    const steps = [...setupForm.querySelectorAll('[data-step]')];
+    const errorEl = document.getElementById('setup-error');
+    const codeInput = document.getElementById('setup-code');
+    const logoPreview = document.getElementById('setup-logo-preview');
+    let step = 1;
+    let logo = '';
+
+    const card = setupForm.closest('.login-container');
+    const complain = (message) => {
+        errorEl.textContent = message;
+        card.scrollTop = 0; // the message is above the form
+    };
+
+    // A disabled step is left out of the browser's own checks, so Enter on the
+    // first is not refused for the empty fields of the second.
+    const showStep = (number) => {
+        step = number;
+        for (const part of steps) {
+            part.hidden = part.disabled = Number(part.dataset.step) !== number;
+            if (!part.hidden) document.getElementById('setup-step').textContent = part.dataset.title;
+        }
+        card.scrollTop = 0;
+    };
+
+    const company = () => Object.fromEntries(
+        [...setupForm.querySelectorAll('[data-company]')].map(input => [input.dataset.company, input.value.trim()])
+    );
+
+    const showLetterhead = () => {
+        const { name, address, phone, gstin } = company();
+        document.getElementById('setup-preview-name').textContent = logo ? '' : name || 'Your company';
+        document.getElementById('setup-preview-address').textContent = address;
+        document.getElementById('setup-preview-contacts').textContent =
+            [phone && `Ph : ${phone}`, gstin && `GSTIN : ${gstin.toUpperCase()}`].filter(Boolean).join('   ');
+        logoPreview.hidden = !logo;
+        if (logo) logoPreview.src = logo;
+    };
+
+    // The size the Logo button in the app stores, too. Read into a data: address,
+    // because the page's security policy allows no blob: one.
+    const readLogo = async (file) => {
+        const picture = new Image();
+        picture.src = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+        await picture.decode();
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 300 / picture.naturalWidth);
+        canvas.width = Math.round(picture.naturalWidth * scale);
+        canvas.height = Math.round(picture.naturalHeight * scale);
+        canvas.getContext('2d').drawImage(picture, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/png');
+    };
+
+    // The installer's link ends in #code=..., the part of an address that a
+    // browser does not send, so the code is in no log on the way.
+    const linked = new URLSearchParams(location.hash.slice(1)).get('code');
+    if (linked) {
+        codeInput.value = linked;
+        document.getElementById('setup-code-group').hidden = true;
+    }
+
+    setupForm.addEventListener('input', showLetterhead);
+    document.getElementById('setup-back').addEventListener('click', () => showStep(1));
+    document.getElementById('setup-logo').addEventListener('change', async (event) => {
+        const [file] = event.target.files;
+        errorEl.textContent = '';
+        logo = '';
+        try {
+            if (file) logo = await readLogo(file);
+        } catch {
+            event.target.value = '';
+            complain('That file is not a picture this browser can read.');
+        }
+        showLetterhead();
+    });
+
+    submitAuthForm({
+        form: setupForm,
+        button: document.getElementById('setup-btn'),
+        errorEl,
+        endpoint: '/auth/api/setup',
+        loadingLabel: 'Setting up…',
+        buildPayload() {
+            if (step === 1) {
+                showStep(2);
+                document.getElementById('name').focus();
+                return null;
+            }
+            const value = id => document.getElementById(id).value;
+            if (value('password') !== value('confirm_password')) {
+                complain('Passwords do not match.');
+                return null;
+            }
+            return {
+                code: codeInput.value,
+                company: company(),
+                logo,
+                name: value('name'),
+                email: value('email'),
+                password: value('password'),
+                confirm_password: value('confirm_password'),
+            };
+        },
+        onSuccess(data) {
+            window.location.href = data.redirect_url || '/';
+        },
+        onError(data) {
+            showStep(data.step || step);
+            // A link from before the server's key was changed.
+            if (data.step === 1) document.getElementById('setup-code-group').hidden = false;
+        },
+    });
+
+    showStep(1);
+    showLetterhead();
 }

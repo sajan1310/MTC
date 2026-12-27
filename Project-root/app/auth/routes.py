@@ -44,6 +44,7 @@ from ..models.user import User, credential_fingerprint
 # the RPC bridge -- and they are the rows an account-compromise question is
 # actually answered from.
 from ..erp.services import activity_service
+from . import first_setup
 
 auth_bp = Blueprint("auth", __name__)
 
@@ -459,6 +460,8 @@ def login():
         return jsonify({"error": "Use /auth/api/login for JSON login"}), 401
     if current_user.is_authenticated:
         return redirect(url_for("main.dashboard"))
+    if first_setup.needed():
+        return redirect(url_for("auth.setup"))
     # oauth_error is a CODE looked up in _OAUTH_ERROR_MESSAGES, never the
     # message itself -- see that dict. An unknown or absent code renders
     # nothing, which is the ordinary case.
@@ -470,7 +473,62 @@ def login():
 
 @auth_bp.route("/signup")
 def signup():
+    if first_setup.needed():
+        return redirect(url_for("auth.setup"))
     return render_template("signup.html")
+
+
+@auth_bp.route("/setup")
+def setup():
+    if not first_setup.needed():
+        return redirect(url_for("auth.login"))
+    first_setup.log_code(current_app.config["SECRET_KEY"])
+    return render_template("setup.html")
+
+
+@auth_bp.route("/api/setup", methods=["POST"])
+# Only a wrong code counts, as only a wrong password does at sign-in.
+@limiter.limit(
+    "10 per hour",
+    key_func=get_remote_address,
+    deduct_when=lambda response: response.status_code == 403,
+)
+def api_setup():
+    """`step` tells the page which half of the form to show the error on."""
+    data = request.get_json(silent=True) or {}
+    over = {"error": "This installation is set up already. Please sign in."}
+    if not first_setup.needed():
+        return jsonify(over), 409
+    if not first_setup.is_setup_code(
+        data.get("code"), current_app.config["SECRET_KEY"]
+    ):
+        return jsonify({"error": "That is not the setup code.", "step": 1}), 403
+
+    account, error = _new_account(data)
+    if error:
+        return jsonify({"error": error, "step": 2}), 400
+    try:
+        row = first_setup.set_up(
+            data.get("company"), str(data.get("logo") or ""), *account
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc), "step": 1}), 400
+    except Exception:
+        current_app.logger.exception("[Setup] Not saved")
+        return jsonify({"error": "Could not save this. Please try again."}), 500
+    if not row:
+        return jsonify(over), 409
+
+    user = User(row)
+    login_user(user)
+    session.permanent = False
+    _record_auth(
+        "first_setup",
+        activity_service.STATUS_SUCCESS,
+        user=user,
+        detail="Set up the company and the first administrator",
+    )
+    return jsonify({"success": True, "redirect_url": url_for("main.home")}), 201
 
 
 @auth_bp.route("/forgot-password")
@@ -619,6 +677,26 @@ def api_login():
     return jsonify({"error": "Invalid credentials"}), 401
 
 
+def _new_account(data: dict) -> tuple[tuple[str, str, str], str | None]:
+    """(name, email, password) as typed into a form, and what is wrong with
+    them, if anything is."""
+    from .. import validate_password
+
+    name = str(data.get("name") or "").strip()
+    email = str(data.get("email") or "").strip().lower()
+    password = str(data.get("password") or "")
+    confirm = str(data.get("confirm_password") or data.get("confirm") or "")
+    account = (name, email, password)
+    if not name or not email or not password or not confirm:
+        return account, "All fields are required."
+    if not re.match(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", email):
+        return account, "Please enter a valid email address."
+    if password != confirm:
+        return account, "Passwords do not match."
+    ok, message = validate_password(password)
+    return account, None if ok else message
+
+
 @auth_bp.route("/api/signup", methods=["POST"])
 @limiter.limit("5 per hour", key_func=get_remote_address)
 def api_signup():
@@ -635,28 +713,10 @@ def api_signup():
             403,
         )
 
-    data = request.get_json() or {}
-    name = (data.get("name") or "").strip()
-    email = (data.get("email") or "").strip().lower()
-    password = data.get("password") or ""
-    confirm = data.get("confirm_password") or data.get("confirm") or ""
-
-    def _is_valid_email(val: str) -> bool:
-        return bool(
-            re.match(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", val or "")
-        )
-
-    from .. import validate_password as _validate
-
-    if not name or not email or not password or not confirm:
-        return jsonify({"error": "All fields are required."}), 400
-    if not _is_valid_email(email):
-        return jsonify({"error": "Please enter a valid email address."}), 400
-    if password != confirm:
-        return jsonify({"error": "Passwords do not match."}), 400
-    ok, msg = _validate(password)
-    if not ok:
-        return jsonify({"error": msg}), 400
+    account, error = _new_account(request.get_json() or {})
+    if error:
+        return jsonify({"error": error}), 400
+    name, email, password = account
 
     try:
         with database.get_conn(cursor_factory=psycopg2.extras.DictCursor) as (

@@ -183,9 +183,8 @@ def get_company():
     return build_response(True, company().details)
 
 
-@rpc_method("saveCompany", mutation=True, roles=frozenset({"admin"}))
-@database.transactional
-def save_company(conn, cur, details):
+def store_details(cur, details, user_id) -> dict[str, str]:
+    """Raises ValueError, in words for the person who filled in the form."""
     values = {}
     for name, longest in _DETAILS.items():
         value = " ".join(str((details or {}).get(name) or "").split())
@@ -211,9 +210,37 @@ def save_company(conn, cur, details):
             updated_at = NOW(),
             updated_by = EXCLUDED.updated_by
         """,
-        (*values.values(), get_current_user_id()),
+        (*values.values(), user_id),
     )
-    return build_response(True, values)
+    return values
+
+
+def store_logo(cur, data_url: str | None, user_id) -> None:
+    """None: no logo."""
+    cur.execute(
+        """
+        INSERT INTO erp.company_settings (id, logo_data_url, updated_by)
+        VALUES (1, %s, %s)
+        ON CONFLICT (id) DO UPDATE SET
+            logo_data_url = EXCLUDED.logo_data_url,
+            logo_file = '',
+            updated_at = NOW(),
+            updated_by = EXCLUDED.updated_by
+        """,
+        (data_url, user_id),
+    )
+
+
+def store_picture(cur, data_url: str, user_id) -> None:
+    if not _LOGO.fullmatch(data_url):
+        raise ValueError("The logo has to be a PNG, JPEG, WebP or GIF picture.")
+    store_logo(cur, data_url, user_id)
+
+
+@rpc_method("saveCompany", mutation=True, roles=frozenset({"admin"}))
+@database.transactional
+def save_company(conn, cur, details):
+    return build_response(True, store_details(cur, details, get_current_user_id()))
 
 
 @rpc_method("getLogo")
@@ -234,34 +261,12 @@ def save_logo(conn, cur, chunks):
     if not data_url:
         raise ValueError("No logo data received.")
 
-    cur.execute(
-        """
-        INSERT INTO erp.company_settings (id, logo_data_url, updated_by)
-        VALUES (1, %s, %s)
-        ON CONFLICT (id) DO UPDATE SET
-            logo_data_url = EXCLUDED.logo_data_url,
-            logo_file = '',
-            updated_at = NOW(),
-            updated_by = EXCLUDED.updated_by
-        """,
-        (data_url, get_current_user_id()),
-    )
+    store_logo(cur, data_url, get_current_user_id())
     return build_response(True)
 
 
 @rpc_method("clearLogo", mutation=True)
 @database.transactional
 def clear_logo(conn, cur):
-    cur.execute(
-        """
-        INSERT INTO erp.company_settings (id, logo_data_url, updated_by)
-        VALUES (1, NULL, %s)
-        ON CONFLICT (id) DO UPDATE SET
-            logo_data_url = NULL,
-            logo_file = '',
-            updated_at = NOW(),
-            updated_by = EXCLUDED.updated_by
-        """,
-        (get_current_user_id(),),
-    )
+    store_logo(cur, None, get_current_user_id())
     return build_response(True)

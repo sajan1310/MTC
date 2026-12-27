@@ -17,9 +17,10 @@ Complete guide for deploying the Inventory Management System to production.
 5. [LAN Deployment (factory WiFi, no internet)](#lan-deployment-factory-wifi-no-reliable-internet)
 6. [PDF Export](#pdf-export)
 7. [Post-Deployment](#post-deployment)
-8. [Monitoring & Maintenance](#monitoring--maintenance)
-9. [Troubleshooting](#troubleshooting)
-10. [Additional Deployment Guides](#additional-deployment-guides)
+8. [A New Installation for Another Company](#a-new-installation-for-another-company)
+9. [Monitoring & Maintenance](#monitoring--maintenance)
+10. [Troubleshooting](#troubleshooting)
+11. [Additional Deployment Guides](#additional-deployment-guides)
 
 ---
 
@@ -518,7 +519,7 @@ and the flow has to reach `accounts.google.com` anyway. On a LAN the
 "Sign in with Google" button on the login page will fail.
 
 Users log in with email and password (the form posts to
-`/auth/api/login`). Create accounts through the normal signup/admin flow.
+`/auth/api/login`). The setup page makes the first account; an administrator adds or approves the others.
 
 > The button is rendered unconditionally in `templates/login.html`, so it is
 > visible but dead on a LAN. If that generates support calls, gate it on a
@@ -719,18 +720,20 @@ livenessProbe:
 3. Verify redirect to Google
 4. Verify callback success
 
-### 3. Create Admin User
+### 3. Set Up the Company and the First Administrator
 
-```bash
-# Via Python shell
-python
->>> from app import app
->>> from database import get_conn
->>> with app.app_context():
-...     with get_conn() as (conn, cur):
-...         cur.execute("UPDATE users SET role='admin' WHERE email='your@email.com'")
-...     print("Admin user created")
-```
+A new database has no users. Open the app: the sign-in page leads to the setup
+page, which asks for the company's details and logo and for the first
+administrator's account. It also asks for the **setup code**, so that nobody who
+finds the server first can take it over. The code is in:
+
+- the link `deploy/install.sh` prints at the end, which fills it in by itself;
+- the output of `python scripts/setup_link.py`, run where the app runs
+  (`docker compose exec app python scripts/setup_link.py`);
+- the app's log, once the setup page has been opened: look for "setup code".
+
+The page closes for good when the first administrator exists. That account is a
+`super_admin`: it approves or adds the other users, under **Users**.
 
 ### 4. Run Smoke Tests
 
@@ -746,13 +749,18 @@ One installation serves one company: its own server or containers, its own
 database, its own backups. Nothing in the code names a company, so a new database
 starts without one.
 
-1. Install as described above, and give yourself the `super_admin` role.
-2. Sign in, open the account menu at the top right, and choose **Company
-   Details**: name, address, phone numbers, e-mail and GSTIN. They head every
-   printed document, and name the sign-in page and the phone app.
-3. Upload the logo with the **Logo** button at the top. It then stands on the
-   documents and the sign-in page, and becomes the app's icon. Without one, the
-   documents show the name and the icon its initials.
+1. Install as described above.
+2. Open the setup link (see
+   [the first administrator](#3-set-up-the-company-and-the-first-administrator)),
+   or send it to the customer. They enter the name, address, phone numbers,
+   e-mail, GSTIN and logo, and create their own account.
+
+The details head every printed document, and name the sign-in page and the phone
+app. The logo also becomes the app's icon. Without one, the documents show the
+name and the icon its initials.
+
+An administrator changes them later under **Company Details** in the account
+menu at the top right, and the logo with the **Logo** button.
 
 People see a change when they next open or reload the app. A phone that has the
 app installed keeps its old name and icon until the browser refreshes them.
