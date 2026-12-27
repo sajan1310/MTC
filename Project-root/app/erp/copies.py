@@ -204,7 +204,7 @@ def collect_script():
 
 
 @erp_bp.route("/copies/pair", methods=["POST"])
-@csrf.exempt  # no session: the code is what counts
+@csrf.exempt  # NOSONAR(S4502) no session: the code is what counts
 @limiter.limit("20 per hour", **_BY_ADDRESS)
 def pair():
     body = request.get_json(silent=True)
@@ -293,7 +293,7 @@ def copy_workbook():
 
 
 @erp_bp.route("/copies/done", methods=["POST"])
-@csrf.exempt  # no session: the key is what counts
+@csrf.exempt  # NOSONAR(S4502) no session: the key is what counts
 @limiter.limit("60 per hour", **_BY_ADDRESS)
 @_with_key
 def copy_done():
