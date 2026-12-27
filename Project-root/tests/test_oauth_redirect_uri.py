@@ -97,12 +97,30 @@ def test_callback_route_handles_missing_code(client):
 
 def test_callback_route_handles_google_error(client):
     """Test that callback route properly handles error from Google."""
-    response = client.get("/auth/google/callback?error=access_denied")
-
-    assert response.status_code == 400, (
-        f"Should return 400 for Google error, got: {response.status_code}"
+    response = client.get(
+        "/auth/google/callback?error=access_denied", follow_redirects=True
     )
-    assert b"error" in response.data.lower()
+
+    assert response.request.path == "/auth/login"
+    assert "Google rejected that sign-in attempt" in response.text
+
+
+def test_the_callback_shows_nothing_from_its_address(client, caplog):
+    """A link anybody can write must not put a script in our page, and the
+    log must not keep the code that signs somebody in."""
+    script = "<script>alert(1)</script>"
+    with caplog.at_level("INFO"):
+        for query in (
+            {"error": script + "\nERROR | app | forged"},
+            {"state": script, "code": "s3cret-code"},
+            {"error_description": script, "code": script},
+        ):
+            response = client.get(
+                "/auth/google/callback", query_string=query, follow_redirects=True
+            )
+            assert script not in response.text
+    assert "s3cret-code" not in caplog.text
+    assert "\nERROR | app | forged" not in caplog.text
 
 
 def test_config_has_oauth_credentials(app):
