@@ -129,7 +129,8 @@ def test_a_commit_whose_answer_was_lost_is_still_known_to_be_saved(
     with monkeypatch.context() as flaky:
         flaky.setattr(database, "get_conn", drops_after_the_save)
         first = payment.post()
-    assert dropped and first.get_json()["success"] is False
+    assert dropped == [True]
+    assert first.get_json()["success"] is False
     assert payment.rows() == 1
 
     retry = payment.post()

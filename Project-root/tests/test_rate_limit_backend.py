@@ -100,7 +100,7 @@ def test_health_says_where_the_limits_are_counted(monkeypatch, in_memory, says):
     monkeypatch.setattr(redis.Redis, "ping", lambda self, **kw: True)
     try:
         flask_app = create_app("testing")
-        limiter._storage_dead = in_memory
+        monkeypatch.setattr(limiter, "_storage_dead", in_memory)
         with flask_app.app_context():
             section = health._redis_section()
     finally:
