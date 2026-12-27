@@ -26,6 +26,7 @@ VENV_DIR="$APP_DIR/venv"
 PROJECT_DIR="$SRC_DIR/Project-root"
 ENV_FILE=/etc/mtc/mtc.env
 HEALTH_URL=http://127.0.0.1:8000/health
+HEALTH_SECONDS=60
 UNIT_DIR=/etc/systemd/system
 
 REF=""
@@ -72,7 +73,10 @@ restart() {
 # real readiness check. It returns 503 while the pool is down, which is why
 # a plain "did systemctl exit 0" check is not enough.
 healthy() {
-    for _ in $(seq 1 30); do
+    # By the clock, not a number of tries: a version whose workers die as they
+    # start takes the connection and never answers, so each try lasts its 5 s.
+    local until=$((SECONDS + HEALTH_SECONDS))
+    while (( SECONDS < until )); do
         curl -fsS --max-time 5 "$HEALTH_URL" >/dev/null 2>&1 && return 0
         sleep 2
     done
@@ -177,6 +181,8 @@ if [[ $PULL -eq 1 && -d "$SRC_DIR/.git" ]]; then
     if [[ -n "$REF" ]]; then
         code checkout --force "$REF"
     else
+        # An earlier --ref left the checkout on no branch, with nothing to pull.
+        [[ -n "$PREVIOUS_BRANCH" ]] || code checkout --quiet main
         code pull --ff-only
     fi
 elif [[ $PULL -eq 1 ]]; then
@@ -385,6 +391,8 @@ fi
 new=""
 changed=""
 for unit in mtc-monitor.service mtc-monitor.timer; do
+    # Not in the versions before it: --ref can name one.
+    [[ -f "$PROJECT_DIR/deploy/$unit" ]] || continue
     [[ -e "$UNIT_DIR/$unit" ]] || new=1
     cmp -s "$PROJECT_DIR/deploy/$unit" "$UNIT_DIR/$unit" && continue
     install -m 0644 "$PROJECT_DIR/deploy/$unit" "$UNIT_DIR/$unit"

@@ -26,6 +26,34 @@
 const PrintTemplates = {
   BRAND: '#198754',
 
+  // ── Whose document it is ─────────────────────────────────────────────
+  // window.COMPANY is written into both shells' pages by the server
+  // (company_settings_service.py), so a phone that is offline has it too.
+  // All three are HTML, ready to stand in a document's head.
+  companyName() {
+    return escapeHtml(window.COMPANY?.name || '');
+  },
+  companyAddress() {
+    return escapeHtml(window.COMPANY?.address || '');
+  },
+  // Only what the company has: a "GSTIN :" with nothing after it looks like
+  // a mistake on a bill.
+  companyContacts() {
+    const { phone, email, gstin } = window.COMPANY || {};
+    const reach = [phone && `Ph : ${escapeHtml(phone)}`, email && `E-mail : ${escapeHtml(email)}`]
+      .filter(Boolean).join(' &nbsp;|&nbsp; ');
+    return [reach, gstin && `GSTIN : ${escapeHtml(gstin)}`].filter(Boolean).join(' &nbsp;&nbsp; ');
+  },
+
+  // The same in the containers of partials/print.html. Both shells call it
+  // before every print.
+  fillCompany() {
+    const fill = (selector, html) =>
+      document.querySelectorAll(selector).forEach(el => { el.innerHTML = html; });
+    fill('.print-company-address', this.companyAddress());
+    fill('.print-company-contacts', this.companyContacts());
+  },
+
   // ── Stock / Warehouse Pool pivot ─────────────────────────────────────
   // Items down the page, sizes across it. Not a flat list: a warehouse
   // carries the same item in a dozen sizes, and a row per combination is a
@@ -776,9 +804,7 @@ const PrintTemplates = {
     <div style="background:#fff;color:#1a1a1a;font-family:'Segoe UI',Arial,sans-serif;font-size:12px;line-height:1.5;padding:14px 20px 12px 20px;margin:0;box-sizing:border-box;width:100%;border-top:5px solid ${BRAND};border-bottom:3px solid ${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">
       <div style="text-align:center;padding:4px 0 8px 0;">
         ${brandHeader(BRAND)}
-        <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">
-          6-B, SHIV SHAKTI ESTATE, VERKA CHOWK, DEHLON ROAD, BHAGWANPURA, 141114 LUDHIANA
-        </div>
+        <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">${PrintTemplates.companyAddress()}</div>
         <div style="font-size:11px;color:${BRAND};font-weight:700;margin-top:4px;letter-spacing:1px;text-transform:uppercase;">
           Stock Issue Receipt
         </div>
@@ -872,13 +898,8 @@ const PrintTemplates = {
     <div style="background:#fff;color:#1a1a1a;font-family:'Segoe UI',Arial,sans-serif;font-size:12px;line-height:1.5;padding:14px 20px 12px 20px;margin:0;box-sizing:border-box;width:100%;border-top:5px solid ${BRAND};border-bottom:3px solid ${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">
       <div style="text-align:center;padding:4px 0 8px 0;">
         ${brandHeader(BRAND)}
-        <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">
-          6-B, SHIV SHAKTI ESTATE, VERKA CHOWK, DEHLON ROAD, BHAGWANPURA, 141114 LUDHIANA
-        </div>
-        <div style="font-size:10px;color:#555;margin-top:2px;letter-spacing:0.3px;">
-          Ph : 86996-42398, 91546-94000, 94170-42398 &nbsp;|&nbsp; E-mail : maharaja.bikes@gmail.com
-          &nbsp;&nbsp; GSTIN : 03AFIPS4089J1Z1
-        </div>
+        <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">${PrintTemplates.companyAddress()}</div>
+        <div style="font-size:10px;color:#555;margin-top:2px;letter-spacing:0.3px;">${PrintTemplates.companyContacts()}</div>
       </div>
       <div style="height:2px;background:${BRAND};margin:0 0 12px 0;-webkit-print-color-adjust:exact;print-color-adjust:exact;"></div>
 
@@ -1413,7 +1434,7 @@ const PrintTemplates = {
     stockVariants.forEach(s => {
       const pendingEntry = pendingMap.get(`${nameLower}|${(s.size || '').toLowerCase()}`);
       const pendingText = pendingEntry
-        ? `${Math.round(pendingEntry.qty * 100) / 100} <small class="text-muted">(PO# ${[...pendingEntry.poNumbers].map(escapeHtml).join(', ')})</small>`
+        ? `${Math.round(pendingEntry.qty * 100) / 100} <small class="text-muted">(PO# ${[...pendingEntry.poNumbers].map(text => escapeHtml(text)).join(', ')})</small>`
         : '-';
 
       // Server-side proof that the movements listed below actually add up
@@ -1693,9 +1714,7 @@ const PrintTemplates = {
 <div style="background:#fff;color:#1a1a1a;font-family:'Segoe UI',Arial,sans-serif;font-size:12px;line-height:1.5;padding:14px 20px 12px 20px;margin:0;box-sizing:border-box;width:100%;border-top:5px solid ${BRAND};border-bottom:3px solid ${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">
   <div style="text-align:center;padding:4px 0 8px 0;">
     ${brandHeader(BRAND)}
-    <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">
-      6-B, SHIV SHAKTI ESTATE, VERKA CHOWK, DEHLON ROAD, BHAGWANPURA, 141114 LUDHIANA
-    </div>
+    <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">${PrintTemplates.companyAddress()}</div>
     <div style="font-size:11px;color:${BRAND};font-weight:700;margin-top:4px;letter-spacing:1px;text-transform:uppercase;">
       Bill of Materials &mdash; Cost Sheet / Recipe Card
     </div>
@@ -1985,9 +2004,7 @@ const PrintTemplates = {
     <div style="background:#fff;color:#1a1a1a;font-family:'Segoe UI',Arial,sans-serif;font-size:12px;line-height:1.5;padding:14px 20px 12px 20px;margin:0;box-sizing:border-box;width:100%;border-top:5px solid ${BRAND};border-bottom:3px solid ${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">
       <div style="text-align:center;padding:4px 0 8px 0;">
         ${brandHeader(BRAND)}
-        <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">
-          6-B, SHIV SHAKTI ESTATE, VERKA CHOWK, DEHLON ROAD, BHAGWANPURA, 141114 LUDHIANA
-        </div>
+        <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">${PrintTemplates.companyAddress()}</div>
         <div style="font-size:11px;color:${BRAND};font-weight:700;margin-top:4px;letter-spacing:1px;text-transform:uppercase;">
           Vendor Profile &amp; Transaction Ledger Report
         </div>
@@ -2698,7 +2715,7 @@ const PrintTemplates = {
     // picture has loaded as after.
     const brand = dp.logo
       ? `<img src="${esc(dp.logo)}" alt="" style="display:block;height:40px;width:auto;max-width:160px;object-fit:contain;${EXACT}">`
-      : `<span style="font-size:22px;font-weight:800;color:${BRAND};letter-spacing:2px;text-transform:uppercase;line-height:1.1;">Maharaja Bikes</span>`;
+      : `<span style="font-size:22px;font-weight:800;color:${BRAND};letter-spacing:2px;text-transform:uppercase;line-height:1.1;">${PrintTemplates.companyName()}</span>`;
     const header = `<div style="display:table;width:100%;padding:0 0 2px 0;">
     <div style="display:table-cell;vertical-align:middle;width:1px;white-space:nowrap;">${brand}</div>
     <div style="display:table-cell;vertical-align:middle;text-align:left;padding-left:12px;">

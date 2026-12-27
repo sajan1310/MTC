@@ -96,6 +96,16 @@ def breakers_closed():
         each.reset()
 
 
+@pytest.fixture(autouse=True)
+def set_up_already(monkeypatch):
+    """No test's database has an administrator until the test makes one, so
+    every sign-in page would lead to the setup page. tests/auth/
+    test_first_setup.py undoes this."""
+    from app.auth import first_setup
+
+    monkeypatch.setattr(first_setup, "_done", True)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
     """Build the test database schema before any test runs.

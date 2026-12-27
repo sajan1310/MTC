@@ -44,8 +44,12 @@ from ..models.user import User, credential_fingerprint
 # the RPC bridge -- and they are the rows an account-compromise question is
 # actually answered from.
 from ..erp.services import activity_service
+from . import first_setup
 
 auth_bp = Blueprint("auth", __name__)
+
+SIGN_IN_PAGE = "auth.login"
+HOME_PAGE = "main.home"
 
 
 def _record_auth(
@@ -158,7 +162,19 @@ _OAUTH_ERROR_MESSAGES = {
     "network": "Could not reach Google to complete sign-in. Check the server's internet connection, then try again.",
     "google": "Google rejected that sign-in attempt. Please try signing in again.",
     "unexpected": "Something went wrong while completing Google sign-in. Please try again.",
+    "pass": "That link does not work, or no longer. Open the company from My Companies again.",
 }
+
+# What Google can answer instead of a sign-in code (RFC 6749, 4.1.2.1).
+_GOOGLE_ERRORS = (
+    "access_denied",
+    "invalid_request",
+    "invalid_scope",
+    "server_error",
+    "temporarily_unavailable",
+    "unauthorized_client",
+    "unsupported_response_type",
+)
 
 # Google's OpenID discovery document, cached per process.
 # (fetched_at_monotonic, document) or None.
@@ -358,12 +374,15 @@ def send_reset_email(to_email: str, reset_url: str) -> bool:
     """
     from flask_mail import Message
 
+    from ..erp.services.company_settings_service import company
+
     try:
+        app_title = company().app_title
         msg = Message(
-            subject="Reset your MTC password",
+            subject=f"Reset your {app_title} password",
             recipients=[to_email],
             body=(
-                "Someone (hopefully you) requested a password reset for your MTC account.\n\n"
+                f"Someone (hopefully you) requested a password reset for your {app_title} account.\n\n"
                 f"Reset your password: {reset_url}\n\n"
                 "This link expires in 1 hour. If you didn't request this, you can ignore this email."
             ),
@@ -456,18 +475,79 @@ def login():
         return jsonify({"error": "Use /auth/api/login for JSON login"}), 401
     if current_user.is_authenticated:
         return redirect(url_for("main.dashboard"))
+    found = first_setup.state()
+    if found == first_setup.NEW:
+        return redirect(url_for("auth.setup"))
     # oauth_error is a CODE looked up in _OAUTH_ERROR_MESSAGES, never the
     # message itself -- see that dict. An unknown or absent code renders
     # nothing, which is the ordinary case.
     return render_template(
         "login.html",
         oauth_error=_OAUTH_ERROR_MESSAGES.get(request.args.get("oauth_error", "")),
+        awaiting_setup=found == first_setup.AWAITED,
     )
 
 
 @auth_bp.route("/signup")
 def signup():
+    if first_setup.state() != first_setup.DONE:
+        return redirect(url_for("auth.setup"))
     return render_template("signup.html")
+
+
+@auth_bp.route("/setup", methods=["GET"])
+def setup():
+    found = first_setup.state()
+    if found == first_setup.DONE:
+        return redirect(url_for(SIGN_IN_PAGE))
+    first_setup.log_code(current_app.config["SECRET_KEY"])
+    return render_template("setup.html", has_super_admin=found == first_setup.AWAITED)
+
+
+@auth_bp.route("/api/setup", methods=["POST"])
+# Only a wrong code counts, as only a wrong password does at sign-in.
+@limiter.limit(
+    "10 per hour",
+    key_func=get_remote_address,
+    deduct_when=lambda response: response.status_code == 403,
+)
+def api_setup():
+    """`step` tells the page which half of the form to show the error on."""
+    data = request.get_json(silent=True) or {}
+    over = {"error": "This installation is set up already. Please sign in."}
+    if first_setup.state() == first_setup.DONE:
+        return jsonify(over), 409
+    if not first_setup.is_setup_code(
+        data.get("code"), current_app.config["SECRET_KEY"]
+    ):
+        return jsonify({"error": "That is not the setup code.", "step": 1}), 403
+
+    account, error = _new_account(data)
+    if error:
+        return jsonify({"error": error, "step": 2}), 400
+    try:
+        row = first_setup.set_up(
+            data.get("company"), str(data.get("logo") or ""), *account
+        )
+    except ValueError as exc:
+        step = 2 if isinstance(exc, first_setup.AccountRefused) else 1
+        return jsonify({"error": str(exc), "step": step}), 400
+    except Exception:
+        current_app.logger.exception("[Setup] Not saved")
+        return jsonify({"error": "Could not save this. Please try again."}), 500
+    if not row:
+        return jsonify(over), 409
+
+    user = User(row)
+    login_user(user)
+    session.permanent = False
+    _record_auth(
+        "first_setup",
+        activity_service.STATUS_SUCCESS,
+        user=user,
+        detail="Set up the company and its administrator",
+    )
+    return jsonify({"success": True, "redirect_url": url_for(HOME_PAGE)}), 201
 
 
 @auth_bp.route("/forgot-password")
@@ -580,7 +660,7 @@ def api_login():
                     user=user_obj,
                     detail="Password sign-in",
                 )
-                return jsonify({"success": True, "redirect_url": url_for("main.home")})
+                return jsonify({"success": True, "redirect_url": url_for(HOME_PAGE)})
         except Exception:
             current_app.logger.exception("[AUTH] Sign-in failed")
 
@@ -598,7 +678,7 @@ def api_login():
                 user=user_obj,
                 detail="Demo account sign-in",
             )
-            return jsonify({"success": True, "redirect_url": url_for("main.home")})
+            return jsonify({"success": True, "redirect_url": url_for(HOME_PAGE)})
 
     # Every way of getting here is a rejected sign-in. Recorded with the
     # address that was typed and WITHOUT saying whether that address exists --
@@ -614,6 +694,26 @@ def api_login():
         detail="Invalid credentials",
     )
     return jsonify({"error": "Invalid credentials"}), 401
+
+
+def _new_account(data: dict) -> tuple[tuple[str, str, str], str | None]:
+    """(name, email, password) as typed into a form, and what is wrong with
+    them, if anything is."""
+    from .. import validate_password
+
+    name = str(data.get("name") or "").strip()
+    email = str(data.get("email") or "").strip().lower()
+    password = str(data.get("password") or "")
+    confirm = str(data.get("confirm_password") or data.get("confirm") or "")
+    account = (name, email, password)
+    if not name or not email or not password or not confirm:
+        return account, "All fields are required."
+    if not re.match(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", email):
+        return account, "Please enter a valid email address."
+    if password != confirm:
+        return account, "Passwords do not match."
+    ok, message = validate_password(password)
+    return account, None if ok else message
 
 
 @auth_bp.route("/api/signup", methods=["POST"])
@@ -632,28 +732,10 @@ def api_signup():
             403,
         )
 
-    data = request.get_json() or {}
-    name = (data.get("name") or "").strip()
-    email = (data.get("email") or "").strip().lower()
-    password = data.get("password") or ""
-    confirm = data.get("confirm_password") or data.get("confirm") or ""
-
-    def _is_valid_email(val: str) -> bool:
-        return bool(
-            re.match(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", val or "")
-        )
-
-    from .. import validate_password as _validate
-
-    if not name or not email or not password or not confirm:
-        return jsonify({"error": "All fields are required."}), 400
-    if not _is_valid_email(email):
-        return jsonify({"error": "Please enter a valid email address."}), 400
-    if password != confirm:
-        return jsonify({"error": "Passwords do not match."}), 400
-    ok, msg = _validate(password)
-    if not ok:
-        return jsonify({"error": msg}), 400
+    account, error = _new_account(request.get_json() or {})
+    if error:
+        return jsonify({"error": error}), 400
+    name, email, password = account
 
     try:
         with database.get_conn(cursor_factory=psycopg2.extras.DictCursor) as (
@@ -680,7 +762,8 @@ def api_signup():
             login_user(user_obj)
             session.permanent = False
             current_app.logger.info(
-                "[Signup] New account %s created awaiting admin approval", email
+                "[Signup] New account %s awaits an administrator's approval",
+                user_obj.id,
             )
             # cur=, not a second connection: this is inside the INSERT's own
             # transaction (see activity_service.record's `cur` note), so the
@@ -908,7 +991,7 @@ def api_reset_password():
         user_id_override=updated["user_id"],
         detail="Password changed via reset link; all sessions invalidated",
     )
-    return jsonify({"success": True, "redirect_url": url_for("auth.login")})
+    return jsonify({"success": True, "redirect_url": url_for(SIGN_IN_PAGE)})
 
 
 @auth_bp.route("/google")
@@ -956,17 +1039,21 @@ def _oauth_retry(code: str, state: str | None):
     """
     if state:
         session["oauth_state"] = state
-    return redirect(url_for("auth.login", oauth_error=code))
+    return redirect(url_for(SIGN_IN_PAGE, oauth_error=code))
 
 
 @auth_bp.route("/google/callback")
 def auth_google_callback():
-    current_app.logger.info(f"[OAuth] Callback received at {request.url}")
+    # Not the whole address: it carries the sign-in code.
+    current_app.logger.info("[OAuth] Callback received at %s", request.base_url)
 
+    # Anybody can write what follows ?error= and send the link, so it goes
+    # neither into a page nor into the log unless it is one of Google's.
     error = request.args.get("error")
     if error:
-        current_app.logger.error(f"[OAuth] Google returned error: {error}")
-        return f"Google OAuth error: {error}", 400
+        known = next((name for name in _GOOGLE_ERRORS if name == error), "not known")
+        current_app.logger.error("[OAuth] Google returned error: %s", known)
+        return redirect(url_for(SIGN_IN_PAGE, oauth_error="google"))
 
     # SEC-003. This check now fails CLOSED, and runs under TESTING too.
     #
@@ -1041,7 +1128,7 @@ def auth_google_callback():
                 user=user_obj,
                 detail="Google sign-in (test mode)",
             )
-            return redirect(url_for("main.home"))
+            return redirect(url_for(HOME_PAGE))
         return "User creation failed", 500
 
     google_cfg = _google_cfg()
@@ -1127,7 +1214,7 @@ def auth_google_callback():
                     user=user_obj,
                     detail="Google sign-in",
                 )
-                return redirect(url_for("main.home"))
+                return redirect(url_for(HOME_PAGE))
         return "User email not available or not verified by Google.", 400
 
     # Each of these used to answer with a bare string and a 5xx, which left
@@ -1186,7 +1273,7 @@ def logout():
     # the user is silently re-authenticated on the very next request.
     # Deleting it here, on the response object itself, is unconditional and
     # does not depend on any session state.
-    resp = redirect(url_for("auth.login"))
+    resp = redirect(url_for(SIGN_IN_PAGE))
     remember_cookie = current_app.config.get("REMEMBER_COOKIE_NAME", "remember_token")
     resp.delete_cookie(
         remember_cookie,

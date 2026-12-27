@@ -36,17 +36,20 @@ from app.erp.services import roles_service
 
 
 @pytest.fixture
-def client_as(erp_app):
+def client_as(erp_app, request):
     """A logged-in client whose user holds `role`.
 
     Pass `permissions` to have a matching custom_roles row created first;
     omit it to hold a role name with no row behind it (a built-in role, or a
-    role deleted out from under a live session).
+    role deleted out from under a live session). There is one super admin, so
+    that role is the account every other test uses.
     """
     roles_created: list[str] = []
     users_created: list[int] = []
 
     def _make(role, permissions=None):
+        if role == "super_admin":
+            return request.getfixturevalue("erp_super_admin_client")
         suffix = uuid.uuid4().hex[:8]
         with erp_app.app_context():
             with database.get_conn() as (_conn, cur):
@@ -239,8 +242,6 @@ SHARED = [
     ),
     ("deleteColor", NOBODY, LIST_PAGES | {"productionTab"}),
     ("deleteColorsBulk", [NOBODY], LIST_PAGES | {"productionTab"}),
-    ("saveLogo", [["not", "a", "logo"]], set()),
-    ("clearLogo", [], set()),
 ]
 SHARED_IDS = [method for method, _args, _pages in SHARED]
 PAGES = [

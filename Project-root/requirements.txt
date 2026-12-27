@@ -47,6 +47,7 @@ Flask-Mail==0.10.0
 oauthlib>=3.2                   # Google sign-in (auth/routes.py: WebApplicationClient)
 requests==2.32.5                # the OAuth token/userinfo exchange
 itsdangerous>=2.1               # signed tokens for password reset
+cryptography==51.0.1            # the super admin's pass from one company to the next (auth/companies.py)
 google-auth==2.29.0             # service-account creds (scripts/migration/sheets_client.py)
 
 # ── Progressive Web App: document export ─────────────────────────────
@@ -72,6 +73,9 @@ google-auth==2.29.0             # service-account creds (scripts/migration/sheet
 # still produces a searchable PDF. Verify with:
 #   python -m app.erp.services.pdf_render_service
 weasyprint==70.0
+
+# ── Excel ────────────────────────────────────────────────────────────
+XlsxWriter==3.3.7               # a super admin's copy of all data (data_export.py)
 
 # ── Environment ──────────────────────────────────────────────────────
 python-dotenv==1.0.1

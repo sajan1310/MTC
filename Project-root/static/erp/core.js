@@ -3402,6 +3402,40 @@ const App = {
     }
   },
 
+  // ── Company Details (admins, from the account menu) ──────────────────
+  Company: {
+    async openModal() {
+      const form = document.getElementById('companyForm');
+      try {
+        // Asked for, not taken from the page: another admin may have changed
+        // them since it was opened.
+        const res = await Api.call('getCompany');
+        if (!res?.success) throw new Error(res?.message || 'Could not load the company details.');
+        for (const [name, value] of Object.entries(res.data)) form.elements[name].value = value;
+        safeModalShow('companyModal');
+      } catch (err) {
+        App.Utils.showToast(err.message, true);
+      }
+    },
+
+    async save(event) {
+      event.preventDefault();
+      const form = event.target;
+      const button = form.querySelector('[type="submit"]');
+      button.disabled = true;
+      try {
+        const res = await Api.mutate('saveCompany', Object.fromEntries(new FormData(form)));
+        if (!res?.success) throw new Error(res?.message || 'Failed to save the company details.');
+        // The server writes the name into the title, the header and every
+        // printed document as it builds the page.
+        location.reload();
+      } catch (err) {
+        App.Utils.showToast(err.message, true);
+        button.disabled = false;
+      }
+    }
+  },
+
   // targetTab is the tab about to be shown (the last one the user was on,
   // or Dashboard by default -- see the DOMContentLoaded handler). Only that
   // tab's own data loads here; every other module was previously fetched
@@ -3415,6 +3449,9 @@ const App = {
     // best-effort).
     this.Logo.load();
     if (this.Notify) this.Notify.load();
+    // Only administrators have the form. An installation whose first one was
+    // made by hand never saw the setup page.
+    if (window.COMPANY && !window.COMPANY.name && document.getElementById('companyForm')) void this.Company.openModal();
 
     const promises = [App.Navigation.showTab(targetTab || 'dashboardTab', opts)];
 

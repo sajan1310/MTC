@@ -17,6 +17,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { loadLetterhead } = require('./company_letterhead');
 
 function loadDispatchPlan() {
   const code = fs.readFileSync(path.join(__dirname, '..', 'dispatch-plan.js'), 'utf8');
@@ -35,6 +36,7 @@ describe('App.DispatchPlan', () => {
     global.escapeHtml = value => String(value == null ? '' : value)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    loadLetterhead();
     global.Api = { call: jest.fn(), mutate: jest.fn() };
     global.App = {
       State: {

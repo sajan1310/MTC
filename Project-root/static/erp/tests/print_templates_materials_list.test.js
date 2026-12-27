@@ -22,14 +22,16 @@
 const fs = require('fs');
 const path = require('path');
 
+const { COMPANY, loadLetterhead } = require('./company_letterhead');
+
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 
 function loadTemplates() {
   // eslint-disable-next-line no-eval
   eval([
-    read('api.js').replace(/^const Api = /m, 'global.Api = '),
-    read('print-templates.js').replace(/^const PrintTemplates = /m, 'global.PrintTemplates = ')
+    read('api.js').replace(/^const Api = /m, 'global.Api = ')
   ].join('\n'));
+  loadLetterhead();
 }
 
 const line = (itemName, qty, extra = {}) => ({ itemName, size: '', color: '', bucket: '', narration: '', qty, unit: 'Pcs', lots: [], ...extra });
@@ -86,14 +88,14 @@ test('the header is one band: no address, the contractor beside the title, the l
   const page = render();
   const text = page.textContent;
 
-  expect(text).toContain('Maharaja Bikes');
+  expect(text).toContain(COMPANY.name);
   expect(text).toContain('Materials List');
   expect(text).toContain('Ramesh Kumar');
   expect(text).toContain('14/03/2031');
   expect(text).toMatch(/Lots\s*2/);
   // The band itself: Date is the sign-off's, at the foot of the page.
   const band = page.querySelector('.materials-list-page').firstElementChild.textContent;
-  expect(band).not.toMatch(/LUDHIANA|Contractor|Date/);
+  expect(band).not.toMatch(/Main Road|Contractor|Date/);
 });
 
 test('a logo replaces the company name, at a fixed height', () => {
@@ -102,7 +104,7 @@ test('a logo replaces the company name, at a fixed height', () => {
 
   expect(img.getAttribute('src')).toBe('data:image/png;base64,AAAA');
   expect(img.getAttribute('style')).toContain('height:40px');
-  expect(page.textContent).not.toContain('Maharaja Bikes');
+  expect(page.textContent).not.toContain(COMPANY.name);
 });
 
 test('names read as the Production Sheet prints them', () => {

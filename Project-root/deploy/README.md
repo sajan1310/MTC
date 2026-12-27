@@ -27,6 +27,7 @@ sudo /opt/mtc/src/Project-root/deploy/deploy.sh      # every release
 | File | Installed to | Purpose |
 |---|---|---|
 | `install.sh` | — | First install: clone + provision + configure + deploy, in one step. |
+| `super-admin.sh` | — | Makes whoever looks after the installation its one super admin. |
 | `provision.sh` | — | Packages, timezone, PostgreSQL 17, Redis, nginx, unit. Idempotent. |
 | `deploy.sh` | — | Pull, sync venv, verify runtime, migrate, restart, health-check. |
 | `health.py` | `/usr/local/bin/mtc-health` | `/health` as a readable panel, plus unit states, disk, memory, load. |

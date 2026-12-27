@@ -22,6 +22,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { loadLetterhead } = require('./company_letterhead');
 const vm = require('vm');
 // jsdom does not expose these globally in this jest version, and both the
 // ZIP builder below and print.js's unzip() need them.
@@ -37,6 +38,7 @@ function loadPrintModule() {
   const toasts = [];
   const printCalls = [];
   const sandbox = {
+    PrintTemplates: loadLetterhead(),
     App: {
       Utils: { showToast: (msg, isError) => toasts.push({ msg, isError }) },
       companyLogo: null,

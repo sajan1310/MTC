@@ -1,0 +1,10 @@
+{# Asked for on the setup page and under Company Details: field, label, longest
+   (as in migration 064), hint. #}
+{% set company_fields = [
+  ('name', 'Company name *', 100, ''),
+  ('legal_name', 'Second name', 100, 'Shown at the top right of the app. Leave it empty for none.'),
+  ('address', 'Address', 300, ''),
+  ('phone', 'Phone numbers', 200, ''),
+  ('email', 'E-mail', 200, ''),
+  ('gstin', 'GSTIN', 15, '15 letters and digits. Leave it empty if there is none.'),
+] %}

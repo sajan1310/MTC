@@ -5,16 +5,19 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
+from datetime import date
 from urllib.parse import quote
 
 from flask import (
     Response,
+    abort,
     current_app,
     g,
     jsonify,
     redirect,
     render_template,
     request,
+    send_file,
     send_from_directory,
     url_for,
 )
@@ -23,6 +26,7 @@ from flask_wtf.csrf import generate_csrf
 
 from .. import limiter, user_or_address_key
 from . import config_maps, erp_bp, minified
+from .services import company_settings_service
 from .services.financials import FINANCE_ROLES, may_save_prices, sees_financials
 from .services.roles_service import get_role_permissions
 
@@ -218,6 +222,89 @@ def service_worker():
     return resp
 
 
+# ── The company's name and pictures ───────────────────────────────────────
+# Open to anybody, like the sign-in page that shows them. Browsers fetch a
+# manifest without cookies, and the home screen fetches the icons.
+
+
+def _public(response: Response, kept_for: int) -> Response:
+    g.same_for_everyone = True
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = f"public, max-age={kept_for}"
+    return response
+
+
+@erp_bp.route("/erp/company/logo")
+def company_logo():
+    found = company_settings_service.logo_image()
+    if found is None:
+        return Response(status=404)
+    image, kind = found
+    return _public(Response(image, mimetype=kind), 86400)
+
+
+@erp_bp.route("/erp/company/icon-<int:size>.png")
+def company_icon(size: int):
+    if size not in (48, 180, 192, 512):
+        return Response(status=404)
+    found = company_settings_service.logo_image()
+    company = company_settings_service.company()
+    icon = company_settings_service.draw_icon(
+        size, company.initials, found[0] if found else None
+    )
+    return _public(Response(icon, mimetype="image/png"), 86400)
+
+
+def _manifest(suffix: str, start: str, **more) -> Response:
+    company = company_settings_service.company()
+    manifest = {
+        "id": start,
+        "name": f"{company.name} {suffix}".strip(),
+        # Under the icon, where there is room for a word or two.
+        "short_name": f"{company.initials} {suffix}".strip(),
+        "start_url": start,
+        "scope": start,
+        "display": "standalone",
+        **more,
+        "icons": [
+            {
+                "src": company.icon_url(size),
+                "sizes": f"{size}x{size}",
+                "type": "image/png",
+                "purpose": "any maskable",
+            }
+            for size in (192, 512)
+        ],
+    }
+    response = jsonify(manifest)
+    response.mimetype = "application/manifest+json"
+    return _public(response, 3600)
+
+
+@erp_bp.route("/erp/manifest.json")
+def manifest():
+    return _manifest(
+        "ERP",
+        "/erp",
+        description="Procurement, inventory, production, dispatch, and client management.",
+        orientation="any",
+        background_color="#f4f7f6",
+        theme_color="#0f172a",
+    )
+
+
+@erp_bp.route("/erp/mobile/manifest.json")
+def mobile_manifest():
+    return _manifest(
+        "Mobile",
+        "/erp/mobile",
+        description="Log production lots, dispatches, returns, and stock checks from the shop floor.",
+        orientation="portrait",
+        background_color="#f3f5f6",
+        theme_color="#14181c",
+    )
+
+
 @erp_bp.route("/erp/offline.html")
 def offline():
     """Minimal offline fallback page the service worker serves from cache
@@ -233,7 +320,7 @@ def mobile_service_worker():
     """Service worker for the mobile shell -- a separate, smaller script
     from /erp/sw.js (its own precache list: only mobile.js/mobile_styles.css/
     icons, never desktop's module bundle) since the mobile PWA is installed
-    independently via manifest-mobile.json's own start_url (/erp/mobile).
+    independently via its own manifest's start_url (/erp/mobile).
     Same routing rationale as /erp/sw.js: served at /erp/mobile/sw.js (not
     /static/erp/mobile-sw.js) so its default scope covers /erp/mobile/*.
     """
@@ -453,6 +540,37 @@ def fresh_csrf_token():
 
 def _pdf_rate_limit() -> str:
     return current_app.config.get("RATELIMIT_PDF", "30 per minute")
+
+
+@erp_bp.route("/erp/company/data", methods=["POST"])
+@limiter.limit("10 per hour", key_func=user_or_address_key)
+@login_required
+def company_data():
+    """Everything as one Excel file, for a super admin only. An ordinary form
+    posts here, so the browser saves the file by itself."""
+    from .services import activity_service, data_export
+
+    def log(status, detail):
+        activity_service.record(
+            category=activity_service.CATEGORY_AUTH,
+            action="download_all_data",
+            status=status,
+            detail=detail,
+        )
+
+    if not getattr(current_user, "is_super_admin", False):
+        log(activity_service.STATUS_DENIED, "Only a super admin may")
+        abort(403)
+    book, rows = data_export.workbook()
+    log(activity_service.STATUS_SUCCESS, f"{rows:,} rows")
+    company = company_settings_service.company().name or "Company"
+    name = re.sub(r'[\\/:*?"<>|]+', " ", company).strip()
+    response = send_file(
+        book,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return _attachment(response, f"{name} data {date.today().isoformat()}.xlsx")
 
 
 @erp_bp.route("/erp/render-pdf", methods=["POST"])

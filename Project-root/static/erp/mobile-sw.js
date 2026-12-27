@@ -369,7 +369,9 @@
 // v137: a stack of PDFs too long for one request is made over several. A list
 // that has not changed since it was read is not sent again. mobile.js and
 // api.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v137';
+// v138: the company's name, address and GSTIN come from its settings and no
+// longer from the scripts. print-templates.js and mobile.js carry it.
+const CACHE_NAME = 'erp-mobile-shell-v138';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

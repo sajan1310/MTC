@@ -536,7 +536,7 @@ App.Item = {
     );
     const pendingPart = pendingEntry
       ? `<strong>Pending Order:</strong> <span class="text-warning fw-bold">${Math.round(pendingEntry.qty * 100) / 100}</span> ` +
-      `<small class="text-muted">(PO# ${[...pendingEntry.poNumbers].map(escapeHtml).join(', ')})</small>`
+      `<small class="text-muted">(PO# ${[...pendingEntry.poNumbers].map(text => escapeHtml(text)).join(', ')})</small>`
       : null;
 
     const parts = [
@@ -793,7 +793,7 @@ App.Item = {
     <div style="background:#fff;color:#1a1a1a;font-family:'Segoe UI',Arial,sans-serif;font-size:12px;line-height:1.5;padding:14px 20px 12px 20px;margin:0;box-sizing:border-box;width:100%;border-top:5px solid ${BRAND};border-bottom:3px solid ${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">
       <div style="text-align:center;padding:4px 0 8px 0;">
         ${App.Print.brandHeaderHtml(BRAND)}
-        <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">6-B, SHIV SHAKTI ESTATE, VERKA CHOWK, DEHLON ROAD, BHAGWANPURA, 141114 LUDHIANA</div>
+        <div style="font-size:10px;color:#555;margin-top:3px;letter-spacing:0.3px;">${PrintTemplates.companyAddress()}</div>
         <div style="font-size:11px;color:${BRAND};font-weight:700;margin-top:4px;letter-spacing:1px;text-transform:uppercase;">Item Transaction Ledger &amp; Comparison Report</div>
       </div>
       <div style="height:2px;background:${BRAND};margin:0 0 12px 0;-webkit-print-color-adjust:exact;print-color-adjust:exact;"></div>

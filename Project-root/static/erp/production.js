@@ -1388,9 +1388,7 @@ App.Production = {
 <div style="background:#fff;color:${INK};font-family:'Segoe UI',Arial,sans-serif;font-size:11px;line-height:1.45;padding:10px 16px 10px 16px;margin:0;box-sizing:border-box;width:100%;border-top:4px solid ${BRAND};border-bottom:2px solid ${BRAND};-webkit-print-color-adjust:exact;print-color-adjust:exact;">
   <div style="text-align:center;padding:2px 0 4px 0;">
     ${App.Print.brandHeaderHtml(BRAND)}
-    <div style="font-size:8px;color:#555;margin-top:2px;letter-spacing:0.2px;">
-      6-B, SHIV SHAKTI ESTATE, VERKA CHOWK, DEHLON ROAD, BHAGWANPURA, 141114 LUDHIANA
-    </div>
+    <div style="font-size:8px;color:#555;margin-top:2px;letter-spacing:0.2px;">${PrintTemplates.companyAddress()}</div>
     <div style="font-size:9.5px;color:${BRAND};font-weight:700;margin-top:2px;letter-spacing:0.8px;text-transform:uppercase;">
       Work Order
     </div>

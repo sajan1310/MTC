@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { loadLetterhead } = require('./company_letterhead');
 
 const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const VIEWS_HTML = fs.readFileSync(
@@ -42,8 +43,7 @@ function mount() {
     read('api.js').replace(/^const Api = /m, 'global.Api = '),
     'global.dateToInputValue = dateToInputValue;'
   ].join('\n'));
-  // eslint-disable-next-line no-eval
-  eval(read('print-templates.js').replace(/^const PrintTemplates = /m, 'global.PrintTemplates = '));
+  loadLetterhead();
   global.PO_STATUS = Object.freeze({ ISSUED: 'PO Issued', PARTIAL: 'Partially Received', COMPLETED: 'Completed', CANCELLED: 'Cancelled' });
   // eslint-disable-next-line no-eval
   eval(read('mobile.js').replace(/^const MApp = /m, 'global.MApp = '));

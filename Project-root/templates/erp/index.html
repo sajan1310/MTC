@@ -28,7 +28,7 @@
        such an account cannot log in at all. core.js turns "no" into a
        standing prompt. A bool, never anything derived from the hash. -->
   <meta name="current-user-has-password"
-        content="{{ 'yes' if current_user.has_password else 'no' }}">
+        content="{{ 'yes' if current_user.has_password or session.from_my_companies else 'no' }}">
   <!-- What this account's shell shows, read by App.Dashboard.hasFigures and
        App.Navigation.isLimited. "limited" is a custom role: only its granted
        pages exist here. UX only; app/erp/rpc.py is the real gate. -->
@@ -39,13 +39,13 @@
   <meta name="current-user-access" content="{{ 'full' if permitted_tabs is none else 'limited' }}">
   <!-- "auto" or "off". When "off", App.Print skips the server render endpoint
        entirely rather than discovering it is unavailable once per session. -->
-  <title>Maharaja Bikes ERP</title>
+  <title>{{ company().app_title }}</title>
 
   <!-- PWA installability (Phase 5) -->
-  <link rel="manifest" href="{{ url_for('static', filename='erp/manifest.json') }}">
+  <link rel="manifest" href="{{ url_for('erp.manifest') }}">
   <meta name="theme-color" content="#0f172a">
-  <link rel="icon" href="{{ url_for('static', filename='erp/icons/favicon.ico') }}">
-  <link rel="apple-touch-icon" href="{{ url_for('static', filename='erp/icons/apple-touch-icon.png') }}">
+  <link rel="icon" href="{{ company().icon_url(48) }}">
+  <link rel="apple-touch-icon" href="{{ company().icon_url(180) }}">
 
   <!-- Third-party CSS is served from static/erp/vendor/, NOT from a CDN.
        This app is deployed on factory LANs with no reliable internet, and
@@ -445,7 +445,7 @@
           </svg>
           <img id="brand-icon-logo" alt="Logo" style="display:none;width:40px;height:40px;object-fit:contain;padding:4px;">
         </div>
-        <h2 class="text-dark fw-bold mb-0 me-3" style="font-family: 'Outfit', sans-serif; font-size: 24px; letter-spacing: -0.5px;">Maharaja Bikes</h2>
+        <h2 class="text-dark fw-bold mb-0 me-3" style="font-family: 'Outfit', sans-serif; font-size: 24px; letter-spacing: -0.5px;">{{ company().name }}</h2>
         <h4 class="text-secondary fw-bold mb-0 border-start border-2 border-secondary ps-3 d-none d-xl-block" style="font-family: 'Outfit', sans-serif; font-size: 16px; padding-left: 16px !important; opacity: 0.8;">ERP System</h4>
       </div>
 
@@ -479,7 +479,7 @@
       {% endif %}
 
       <!-- Logo Upload -->
-      {% if permitted_tabs is none %}
+      {% if current_user.is_admin %}
       <div class="d-flex align-items-center gap-2 me-2">
         <label for="logo-upload-input" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1" title="Upload company logo" style="font-size:12px;padding:5px 10px;border-radius:8px;cursor:pointer;">
           <i class="bi bi-camera"></i>
@@ -531,9 +531,11 @@
       <!-- From 1400px (was 992px). With the labels showing, the header needs
            about 1290px; this badge is what would push the account menu onto
            a second row on a 1280 or 1366 laptop. -->
+      {% if company().legal_name %}
       <span class="badge bg-primary fs-6 px-3 py-2 shadow-sm d-none d-xxl-inline-block brand-tagline-badge">
-        Maharaja Trading Co.
+        {{ company().legal_name }}
       </span>
+      {% endif %}
 
       <!-- Account menu: current user identity + sign out. Nothing in the
            shell previously surfaced who was logged in or offered a way to
@@ -567,9 +569,29 @@
             </button>
           </li>
           <li>
+            <button type="button" class="dropdown-item" onclick="App.Company.openModal()">
+              <i class="bi bi-building me-2"></i>Company Details
+            </button>
+          </li>
+          <li>
             <button type="button" class="dropdown-item" data-action="show-tab" data-tab="activityTab">
               <i class="bi bi-clock-history me-2"></i>Activity Log
             </button>
+          </li>
+          {% endif %}
+          {% if current_user.is_super_admin %}
+          <li>
+            <a class="dropdown-item" href="{{ url_for('auth.companies') }}">
+              <i class="bi bi-buildings me-2"></i>My Companies
+            </a>
+          </li>
+          <li>
+            <form method="post" action="{{ url_for('erp.company_data') }}" onsubmit="App.Utils.showToast('Preparing the Excel file. It downloads by itself.')">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="dropdown-item">
+                <i class="bi bi-file-earmark-excel me-2"></i>Download All Data
+              </button>
+            </form>
           </li>
           {% endif %}
           <li><hr class="dropdown-divider"></li>
@@ -670,6 +692,40 @@
        to hide the app chrome, and a display:none ancestor can't be overridden
        by any descendant rule (however !important), so nesting these here
        would always render a blank page. -->
+  {% if current_user.is_admin %}
+  <!-- Company Details (App.Company in core.js) -->
+  <div class="modal fade" id="companyModal" tabindex="-1" aria-labelledby="companyModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-fullscreen-sm-down">
+      <form class="modal-content shadow-lg" id="companyForm" autocomplete="off" onsubmit="App.Company.save(event)">
+        <div class="modal-header">
+          <h5 class="modal-title fw-bold" id="companyModalTitle">Company Details</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <p class="text-muted small">These head every bill, challan and report, and name the app on the sign-in page and on phones. Upload the logo with the Logo button at the top of the page.</p>
+          {% from '_company_fields.html' import company_fields %}
+          {% for name, label, longest, hint in company_fields %}
+          <div class="mb-3">
+            <label class="form-label fw-bold" for="company-{{ name }}">{{ label }}</label>
+            {% if name == 'address' %}
+            <textarea class="form-control" id="company-{{ name }}" name="{{ name }}" maxlength="{{ longest }}" rows="2"></textarea>
+            {% else %}
+            <input class="form-control" id="company-{{ name }}" name="{{ name }}" maxlength="{{ longest }}"
+              type="{{ 'email' if name == 'email' else 'text' }}" {{ 'required' if name == 'name' }}>
+            {% endif %}
+            {% if hint %}<div class="form-text">{{ hint }}</div>{% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-primary fw-bold">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+
   {% include "erp/partials/print.html" %}
 
   <!-- jQuery (Select2 dependency) -->
@@ -705,6 +761,8 @@
   </script>
 
   <!-- App scripts -- order matters, api.js/core.js define shared globals every later file extends -->
+  <!-- Whose name, address and GSTIN the documents print (print-templates.js). -->
+  <script>window.COMPANY = {{ company().details | tojson }};</script>
   <script src="{{ url_for('static', filename='erp/api.js') }}"></script>
   <!-- The documents both shells print. After api.js (it uses escapeHtml)
        and before the modules that call it. -->

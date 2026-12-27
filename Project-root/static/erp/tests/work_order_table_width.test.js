@@ -20,6 +20,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { loadLetterhead } = require('./company_letterhead');
 
 const HTML_ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
@@ -54,6 +55,7 @@ function mount() {
     Print: { brandHeaderHtml: () => '<div class="brand"></div>' },
   };
 
+  loadLetterhead();
   loadProductionAsGlobal();
 }
 

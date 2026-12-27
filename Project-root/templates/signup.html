@@ -3,10 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Create Account - MTC App</title>
+    <title>Create Account - {{ company().app_title }}</title>
     <meta name="csrf-token" content="{{ csrf_token() }}">
-    <link rel="icon" href="{{ url_for('static', filename='erp/icons/favicon.ico') }}">
-    <link rel="apple-touch-icon" href="{{ url_for('static', filename='erp/icons/apple-touch-icon.png') }}">
+    <link rel="icon" href="{{ company().icon_url(48) }}">
+    <link rel="apple-touch-icon" href="{{ company().icon_url(180) }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v={{ config.VERSION }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/login.css') }}?v={{ config.VERSION }}">
 </head>
@@ -20,9 +20,7 @@
                 </svg>
                 Back to login
             </a>
-            <span class="logo-badge">
-                <img src="{{ url_for('static', filename='img/logo.webp') }}" width="512" height="192" alt="MTC App Logo" class="logo-img">
-            </span>
+            {% include '_company_logo.html' %}
             <h1 class="login-title">Create your account</h1>
             <p class="login-subtitle">Enter your details to get started</p>
         </div>

@@ -136,6 +136,6 @@ def test_the_rendered_page_carries_one_version(client):
     a single page ever carried two different tokens, that is the mixed-assets
     failure this finding describes."""
     html = client.get("/auth/login").get_data(as_text=True)
-    tokens = set(re.findall(r"\?v=([A-Za-z0-9._-]+)", html))
+    tokens = set(re.findall(r"\.(?:css|js)\?v=([A-Za-z0-9._-]+)", html))
     assert tokens, "no cache-busting tokens on the page at all"
     assert len(tokens) == 1, f"page mixes asset versions: {tokens}"

@@ -68,6 +68,21 @@ This document describes the security architecture, policies, and best practices 
 - Role checks in views: `if current_user.role != 'admin': abort(403)`
 - API endpoints return 401 Unauthorized for unauthenticated requests, 403 Forbidden for insufficient permissions
 
+### Companies and the Super Admin
+
+One installation and one database per company, so an administrator's rights end
+at their own company. The provider is the one super admin of all of them:
+
+- made on the server only (`scripts/super_admin.py`); the unique index
+  `users_one_super_admin` refuses a second;
+- goes from company to company with a pass signed by their own installation
+  (Ed25519, `app/auth/companies.py`): for one person and one address, valid for a
+  minute, once. The companies' servers hold only the public key;
+- the only one who can use My Companies and Download All Data, which is checked
+  on the server and written to the Activity Log.
+
+Details: DEPLOYMENT.md, "Who Sees What" and "What Keeps Companies Apart".
+
 ---
 
 ## 2. CSRF Protection
@@ -344,7 +359,7 @@ them until AUDIT-001.
 | Category | Actions |
 |---|---|
 | `rpc` | Every mutating RPC method — success, business-rule rejection, and unhandled error alike — plus every authorization refusal (`403`), on reads as well as writes |
-| `auth` | `login` (success and failure), `logout`, `signup`, `password_reset_requested`, `password_reset` |
+| `auth` | `first_setup`, `super_admin_added`, `company_opened`, `download_all_data`, `login` (success and failure), `logout`, `signup`, `password_reset_requested`, `password_reset` |
 
 **Fields:** `logged_at`, `user_id`, `user_email`, `user_role`, `category`,
 `action`, `entity_type` (the service module), `status`, `detail`, `args`

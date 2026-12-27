@@ -1,0 +1,8 @@
+{# On black, as the first company's logo was drawn; an uploaded one on white. #}
+<span class="logo-badge{{ ' logo-badge-light' if company().logo_url and not company().logo_file }}">
+    {%- if company().logo_url -%}
+    <img src="{{ company().logo_url }}"{% if company().logo_file %} width="512" height="192"{% endif %} alt="{{ company().name }}" class="logo-img">
+    {%- else -%}
+    <span class="logo-name">{{ company().name or 'ERP' }}</span>
+    {%- endif -%}
+</span>

@@ -98,3 +98,9 @@ class User(UserMixin):
         superset of admin (see role_required in app/utils.py), so anything
         gated to admins must also work for super_admin."""
         return self.role in ("admin", "super_admin")
+
+    @property
+    def is_super_admin(self) -> bool:
+        """Whoever provides the system. has_role() cannot say it: an admin
+        passes that for every role."""
+        return self.role == "super_admin"

@@ -143,6 +143,8 @@ const DESKTOP_ONLY = {
   refreshProductionComponentsFromItemsMaster: 'Production',
   runScheduledItemCleanup: 'Items → Merge Duplicates',
   saveLogo: 'Settings → Logo',
+  getCompany: 'Account menu → Company Details',
+  saveCompany: 'Account menu → Company Details',
   syncVendorsFromPOHistory: 'Vendors',
 };
 

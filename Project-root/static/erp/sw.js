@@ -695,7 +695,10 @@
 // v148: a batch of PDFs too long for one request is made over several, with the
 // count on the button. A list that has not changed since it was read is not
 // sent again. api.js and print.js are precached.
-const CACHE_NAME = 'erp-shell-v148';
+// v149: the company's name, address and GSTIN come from its settings and no
+// longer from the scripts. print-templates.js, print.js, core.js and the
+// modules that print carry it.
+const CACHE_NAME = 'erp-shell-v149';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',
