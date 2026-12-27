@@ -3049,24 +3049,36 @@ MApp.Print = {
     if (cached) { this.lastPdfError = null; return cached; }
     if (this.serverPdfAvailable === false) return null;
 
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let controller;
     let res;
-    try {
-      res = await this._within(this._renderWaitMs(body), controller, fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': this._csrfToken() },
-        credentials: 'same-origin',
-        body: payload,
-        signal: controller ? controller.signal : undefined
-      }));
-    } catch (err) {
-      // Never completed: offline, or the server is unreachable. The
-      // common case on this LAN, and the reason Print stays the fallback.
-      // Not latched (see serverPdfAvailable) -- the next tap tries again.
-      this.lastPdfError = 'offline';
-      return null;
+    let done = 0;
+    for (;;) {
+      controller = typeof AbortController === 'function' ? new AbortController() : null;
+      try {
+        res = await this._within(this._renderWaitMs(body), controller, fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': this._csrfToken() },
+          credentials: 'same-origin',
+          body: payload,
+          signal: controller ? controller.signal : undefined
+        }));
+      } catch (err) {
+        // Never completed: offline, or the server is unreachable. The
+        // common case on this LAN, and the reason Print stays the fallback.
+        // Not latched (see serverPdfAvailable) -- the next tap tries again.
+        this.lastPdfError = 'offline';
+        return null;
+      }
+      if (res === this.TIMED_OUT) { this.lastPdfError = 'no-reply'; return null; }
+
+      // 202: a batch too long for one request (body.inParts). The server has
+      // kept what it finished, and the same request goes on from there.
+      if (res.status !== 202) break;
+      const soFar = await this._replyBody(res);
+      if (!soFar || !(soFar.done > done)) { this.lastPdfError = 'failed'; return null; }
+      done = soFar.done;
+      MApp.Toast.show(`${done} of ${soFar.total} PDFs ready…`);
     }
-    if (res === this.TIMED_OUT) { this.lastPdfError = 'no-reply'; return null; }
 
     if (res.status === 503) { this.lastPdfError = 'no-renderer'; this.serverPdfAvailable = false; return null; }
     if (res.status === 404) { this.lastPdfError = 'no-endpoint'; this.serverPdfAvailable = false; return null; }
@@ -3261,7 +3273,7 @@ MApp.Print = {
       landscape: doc.landscape === true,
       density: doc.density || this.fitDensityFor(doc.html)
     }));
-    const body = { documents: sized, zipName };
+    const body = { documents: sized, zipName, inParts: true };
     if (combineAs) body.combineAs = combineAs;
     const blob = await this._postForBlob(body, '/erp/render-pdf-batch');
     if (!blob) { this.reportPdfUnavailable(); return null; }

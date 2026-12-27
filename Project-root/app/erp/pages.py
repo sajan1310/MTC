@@ -507,9 +507,13 @@ def render_pdf_batch():
     Contract:
       request  {"documents": [{"filename": ..., "html": ..., "landscape": ...}],
                 "zipName": "Purchase_Orders_190826.zip",
-                "combineAs": "PO_261102_All_25.pdf"}   (optional)
+                "combineAs": "PO_261102_All_25.pdf",   (optional)
+                "inParts": true}                       (optional)
       200      application/zip; with combineAs, one more entry last: every
                document in one PDF (Share's way past the browser's ten files)
+      202      only with inParts: {"done": 38, "total": 200}. Not finished in
+               the time one request may take; send the same request again and
+               it goes on from there.
       400 / 503 as above.
     """
     from .services import pdf_render_service
@@ -524,7 +528,10 @@ def render_pdf_batch():
         blob, _names = pdf_render_service.render_batch(
             payload.get("documents"),
             combined_name=combine_as if isinstance(combine_as, str) else None,
+            in_parts=payload.get("inParts") is True,
         )
+    except pdf_render_service.BatchUnfinished as exc:
+        return jsonify({"success": True, "done": exc.done, "total": exc.total}), 202
     except ValueError as exc:
         return jsonify({"success": False, "message": str(exc)}), 400
     except pdf_render_service.PdfRenderUnavailable as exc:

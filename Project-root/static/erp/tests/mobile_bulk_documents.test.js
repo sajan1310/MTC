@@ -523,3 +523,26 @@ test('a server that cannot render says so, and saves nothing', async () => {
   expect(saved).toEqual([]);
   expect(document.getElementById('mapp-toast-stack').textContent).toContain('no PDF renderer');
 });
+
+// Desktop's rule (print.test.js): the server answers 202 with how far it got,
+// and the same request sent again goes on from there.
+test('a stack too long for one request is asked for until it is finished', async () => {
+  const batch = global.fetch;
+  let asked = 0;
+  global.fetch = jest.fn(async (url, init) => {
+    asked += 1;
+    if (asked > 1) return batch(url, init);
+    return {
+      ok: true, status: 202,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ success: true, done: 1, total: 2 })
+    };
+  });
+  await choose(() => MApp.PO.printMany(POS), 'download');
+
+  expect(asked).toBe(2);
+  expect(global.fetch.mock.calls[1][1].body).toBe(global.fetch.mock.calls[0][1].body);
+  expect(requests[0].body.inParts).toBe(true);
+  expect(document.getElementById('mapp-toast-stack').textContent).toContain('1 of 2 PDFs ready');
+  expect(saved).toHaveLength(POS.length);
+});

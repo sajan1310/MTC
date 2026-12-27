@@ -661,7 +661,8 @@ App.Print = {
   },
 
   // POSTs `body` and returns a Blob, or null when this server cannot render.
-  async _postForBlob(url, body) {
+  // `onPart(done, total)` hears how far a batch that takes several requests is.
+  async _postForBlob(url, body, onPart = null) {
     this.lastDownloadMessage = null;
     const payload = JSON.stringify(body);
     const cacheKey = `${url}\n${payload}`;
@@ -672,29 +673,43 @@ App.Print = {
     }
     if (this.serverPdfAvailable === false) return null;
 
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-
+    let controller;
     let res;
-    try {
-      res = await this._within(this._renderWaitMs(body), controller, fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': this._csrfToken() },
-        credentials: 'same-origin',
-        body: payload,
-        signal: controller ? controller.signal : undefined
-      }));
-    } catch (err) {
-      // Never completed: offline, or the server is unreachable. Not latched
-      // (see serverPdfAvailable) -- the next press tries again.
-      this.lastDownloadError = 'offline';
-      return null;
-    }
+    let done = 0;
+    for (;;) {
+      controller = typeof AbortController === 'function' ? new AbortController() : null;
+      try {
+        res = await this._within(this._renderWaitMs(body), controller, fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRFToken': this._csrfToken() },
+          credentials: 'same-origin',
+          body: payload,
+          signal: controller ? controller.signal : undefined
+        }));
+      } catch (err) {
+        // Never completed: offline, or the server is unreachable. Not latched
+        // (see serverPdfAvailable) -- the next press tries again.
+        this.lastDownloadError = 'offline';
+        return null;
+      }
 
-    if (res === this.TIMED_OUT) {
-      // Not latched off: the server may have answered and the reply been lost
-      // on the way, and the next attempt can succeed.
-      this.lastDownloadError = 'no-reply';
-      return null;
+      if (res === this.TIMED_OUT) {
+        // Not latched off: the server may have answered and the reply been lost
+        // on the way, and the next attempt can succeed.
+        this.lastDownloadError = 'no-reply';
+        return null;
+      }
+
+      // 202: a batch too long for one request (body.inParts). The server has
+      // kept what it finished, and the same request goes on from there.
+      if (res.status !== 202) break;
+      const soFar = await this._replyBody(res);
+      if (!soFar || !(soFar.done > done)) {
+        this.lastDownloadError = 'failed';
+        return null;
+      }
+      done = soFar.done;
+      if (onPart) onPart(done, soFar.total);
     }
 
     if (res.status === 503) {
@@ -875,7 +890,7 @@ App.Print = {
   },
 
   // Relabels the button that started an export while it runs, then puts it
-  // back. Reuses the element the user is already looking at rather than
+  // back. `work` is handed the same relabelling, to say how far it has got. Reuses the element the user is already looking at rather than
   // adding markup, and keeps progress out of showToast -- which also feeds
   // App.Notify and would leave a notification behind for every export.
   //
@@ -885,13 +900,16 @@ App.Print = {
     const btn = typeof buttonId === 'string' ? document.getElementById(buttonId) : (buttonId || null);
     const html = btn ? btn.innerHTML : null;
     const disabled = btn ? btn.disabled : false;
-    if (btn) {
-      btn.disabled = true;
-      btn.innerHTML =
-        '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>' + label;
-    }
+    const relabel = text => {
+      if (btn) {
+        btn.innerHTML =
+          '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>' + text;
+      }
+    };
+    if (btn) btn.disabled = true;
+    relabel(label);
     try {
-      return await work();
+      return await work(relabel);
     } finally {
       if (btn) {
         btn.innerHTML = html;
@@ -962,7 +980,8 @@ App.Print = {
   //
   // Rendered in ONE request (the server returns an archive) and then unpacked
   // client-side, rather than one request per record: the earlier design made
-  // N round trips with a deliberate pause between them.
+  // N round trips with a deliberate pause between them. A batch of more than
+  // about 40 is that same request sent again until it is done (_postForBlob).
   //
   // Note for the caller: Chrome and Edge prompt once per origin for
   // "automatic downloads" the first time a batch saves more than one file. If
@@ -994,11 +1013,12 @@ App.Print = {
       density: doc.density || this.fitDensityFor(doc.html)
     }));
 
-    const body = { documents: sized, zipName };
+    const body = { documents: sized, zipName, inParts: true };
     if (combineAs) body.combineAs = combineAs;
     const blob = await this._whileBusy(
-      buttonId, `Preparing ${documents.length}…`, () =>
-        this._postForBlob(this.SERVER_PDF_BATCH_URL, body)
+      buttonId, `Preparing ${documents.length}…`, relabel =>
+        this._postForBlob(this.SERVER_PDF_BATCH_URL, body,
+          (done, total) => relabel(`${done} of ${total} ready…`))
     );
 
     if (!blob) {
