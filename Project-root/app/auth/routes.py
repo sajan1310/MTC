@@ -463,13 +463,17 @@ def _login_account_key() -> str:
     return "acct:" + hashlib.sha256(email.encode("utf-8")).hexdigest()[:32]
 
 
+def _login_address_limit() -> str:
+    return current_app.config.get("RATELIMIT_LOGIN_PER_ADDRESS", "30 per minute")
+
+
 def _login_account_limit() -> str:
     return current_app.config.get("RATELIMIT_LOGIN_PER_ACCOUNT", "10 per 15 minutes")
 
 
 @auth_bp.route("/api/login", methods=["POST"])
 # Per-IP: protects the server from one noisy client.
-@limiter.limit("10 per minute")
+@limiter.limit(_login_address_limit, key_func=get_remote_address)
 # Per-account: protects one account from many clients (SEC-009). The per-IP
 # limit above cannot do this -- an attacker rotating addresses gets unlimited
 # guesses at a single password, and conversely an office behind one NAT
@@ -569,7 +573,7 @@ def api_login():
 
 
 @auth_bp.route("/api/signup", methods=["POST"])
-@limiter.limit("5 per hour")
+@limiter.limit("5 per hour", key_func=get_remote_address)
 def api_signup():
     if not self_signup_enabled():
         return (
@@ -675,7 +679,7 @@ def api_signup():
 
 
 @auth_bp.route("/api/forgot-password", methods=["POST"])
-@limiter.limit("5 per hour")
+@limiter.limit("5 per hour", key_func=get_remote_address)
 def api_forgot_password():
     data = request.get_json() or {}
     email = (data.get("email") or "").strip().lower()
@@ -791,7 +795,7 @@ def reset_password(token):
 
 
 @auth_bp.route("/api/reset-password", methods=["POST"])
-@limiter.limit("10 per hour")
+@limiter.limit("10 per hour", key_func=get_remote_address)
 def api_reset_password():
     data = request.get_json() or {}
     token = data.get("token") or ""

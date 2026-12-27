@@ -361,8 +361,9 @@ path, plus the audit and backup threads. `provision.sh` sets
   libraries and only fails at render time. A bad deploy aborts while the old
   workers are still serving.
 - **`PROXY_FIX=x_for=1,x_proto=1`.** Without it Flask trusts no proxy header,
-  so every request looks like `127.0.0.1` over http. The rate limiter keys on
-  `remote_addr`, putting the entire userbase in one 200/day bucket; and
+  so every request looks like `127.0.0.1` over http. Limits on callers who are
+  not signed in (login, password reset) count per `remote_addr`, putting
+  everybody in one allowance; and
   `url_for(_external=True)` emits `http://`, so Google rejects the OAuth
   `redirect_uri`.
 - **`Asia/Kolkata`.** The app stores naive datetimes and reads local time for
@@ -688,10 +689,9 @@ Expected response:
 
 It returns **200** when the database answers and **503** when it does not, so a
 load balancer actually drains a broken instance instead of leaving it in
-rotation behind a cheerful 200. The check is exempt from the rate limiter --
-`RATELIMIT_DEFAULT` is 200/day and a 10-second probe interval is 8,640
-requests/day, which would otherwise start returning 429 within the hour and
-fail every instance at once.
+rotation behind a cheerful 200. The check is exempt from the rate limiter: a
+probe that met a 429 would read it as a dead instance, and every instance would
+fail at once.
 
 The `/health` endpoint can be used for:
 - **Load balancer health checks**: Configure AWS ALB, Azure LB, or GCP Load Balancer to use `/health` as the health check path.

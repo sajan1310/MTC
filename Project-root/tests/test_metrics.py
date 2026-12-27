@@ -213,9 +213,9 @@ def test_a_database_failure_does_not_leak_connection_details(app, monkeypatch):
 
 
 def test_the_scrape_is_exempt_from_the_rate_limiter(app):
-    """RATELIMIT_DEFAULT is "200 per day"; a scrape every 15s is 5,760. Without
-    the exemption the metrics go dark within the hour -- exactly when a
-    deployment is busy enough to be worth watching."""
+    """A scraper polls for ever. Without the exemption a limit reached makes
+    the metrics go dark -- exactly when a deployment is busy enough to be
+    worth watching."""
     app.config["METRICS_TOKEN"] = "scrape-me-please"
     client = app.test_client()
     for _ in range(30):

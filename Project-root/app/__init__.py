@@ -51,15 +51,44 @@ from flask_mail import Mail
 from flask_talisman import Talisman
 from flask_wtf import CSRFProtect
 from flask_wtf.csrf import CSRFError
+from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 # Shared extension instances (do not reassign these later)
 csrf = CSRFProtect()
 login_manager = LoginManager()
 mail = Mail()
+
+
+def user_or_address_key() -> str:
+    """Whose allowance a request uses: the signed-in user's, else the address's.
+
+    Not the address alone. Behind Tailscale every user arrives as 127.0.0.1,
+    and a factory LAN can present one address too, so a per-address limit
+    makes everybody share one allowance: one busy screen stops the shop floor.
+
+    Routes that are about a caller who has not signed in yet (login, signup,
+    password reset) name get_remote_address themselves.
+    """
+    from flask_login import current_user
+
+    try:
+        if current_user and current_user.is_authenticated:
+            return f"user:{current_user.id}"
+    except HTTPException:
+        # load_user() answers 503 when the database is gone. That answer is
+        # for the route to give, not for a question about allowances: forget
+        # that it was given here, or load_user() takes the route's own look at
+        # current_user for the error page's and says "signed out" instead.
+        g.pop("_pool_unavailable", None)
+    except Exception:  # noqa: BLE001 -- outside a login context
+        pass
+    return f"ip:{get_remote_address()}"
+
+
 # Module-level limiter instance; configure storage and defaults via app.config
 # and call limiter.init_app(app) exactly once in create_app.
-limiter = Limiter(key_func=get_remote_address)
+limiter = Limiter(key_func=user_or_address_key)
 
 
 class _SessionInterface(SecureCookieSessionInterface):
@@ -239,6 +268,9 @@ def _load_config(app: Flask, config_name: str) -> None:
     }
     if config_name == "testing":
         override_keys.discard("DATABASE_URL")
+        # Counters in a developer's Redis outlive the run that made them, so
+        # a second run inside the hour would meet the first one's 429s.
+        override_keys.discard("RATELIMIT_STORAGE_URL")
     app.config.update({k: v for k, v in os.environ.items() if k in override_keys})
 
     app.config.setdefault("RATELIMIT_STORAGE_URL", "redis://localhost:6379/0")
@@ -405,7 +437,16 @@ def _register_error_handlers(app: Flask) -> None:
         return render_template("500.html"), 500
 
     @app.errorhandler(429)
-    def ratelimit_handler(_e):
+    def ratelimit_handler(e):
+        # A script cannot show the page: the login form said "Request failed
+        # (code 429)", and an RPC dropped the sentence its limit came with.
+        if _client_wants_json():
+            message = getattr(getattr(e, "limit", None), "error_message", None) or (
+                "Too many tries in a short time. Wait a few minutes and try again."
+            )
+            return jsonify(
+                {"success": False, "data": None, "message": message, "error": message}
+            ), 429
         return render_template("429.html"), 429
 
     @app.errorhandler(503)
@@ -517,23 +558,6 @@ EXPENSIVE_RPC_METHODS = frozenset(
 )
 
 
-def _rpc_rate_limit_key() -> str:
-    """Rate-limit bucket for an RPC call: the user, falling back to the IP.
-
-    Per-IP is close to meaningless here -- a factory LAN presents one public
-    address, so every user shares a bucket: one busy client throttles the shop
-    floor, while an authenticated abuser is barely constrained.
-    """
-    from flask_login import current_user
-
-    try:
-        if current_user and current_user.is_authenticated:
-            return f"user:{current_user.id}"
-    except Exception:  # noqa: BLE001 -- outside a login context
-        pass
-    return f"ip:{get_remote_address()}"
-
-
 def _rpc_rate_limit() -> str:
     """The limit for THIS call, chosen from the method being invoked.
 
@@ -547,7 +571,7 @@ def _rpc_rate_limit() -> str:
     if request.view_args:
         method = str(request.view_args.get("method") or "")
     if method in EXPENSIVE_RPC_METHODS:
-        return current_app.config.get("RATELIMIT_RPC_EXPENSIVE", "40 per minute")
+        return current_app.config.get("RATELIMIT_RPC_EXPENSIVE", "120 per minute")
     return current_app.config.get("RATELIMIT_RPC_DEFAULT", "600 per minute")
 
 
@@ -771,16 +795,13 @@ def create_app(config_name: str | None = None) -> Flask:
     # Configure rate limiter via app.config before init_app
     # Keep defaults in a config key so we don't reassign limiter objects
     app.config.setdefault(
-        "RATELIMIT_STORAGE_URL", app.config.get("RATELIMIT_STORAGE_URL")
-    )
-    app.config.setdefault(
         "RATELIMIT_STRATEGY", app.config.get("RATELIMIT_STRATEGY", "fixed-window")
     )
     # Set default limits via config so limiter picks them up on init.
     # Use a comma-separated string by default because some config loaders
     # may coerce lists to strings; we also normalise any list/tuple values
     # into the internal structure expected by flask-limiter after init.
-    app.config.setdefault("RATELIMIT_DEFAULT", "200 per day,50 per hour")
+    app.config.setdefault("RATELIMIT_DEFAULT", "300 per minute")
 
     # Attempt to validate Redis connectivity if a non-memory store is configured
     # PHASE 1B: Harden rate limiter - in production, fail-fast if Redis is misconfigured
@@ -828,6 +849,27 @@ def create_app(config_name: str | None = None) -> Flask:
                 e,
             )
             app.config["RATELIMIT_STORAGE_URL"] = "memory://"
+
+    # Hand the extension the backend that was just checked, under the one name
+    # it reads. Flask-Limiter takes RATELIMIT_STORAGE_URI; the setting this
+    # application documents, probes and reports is RATELIMIT_STORAGE_URL. For
+    # as long as nothing joined the two, the probe above passed, /health called
+    # Redis reachable, and every worker counted in its own memory: with four
+    # workers, 34 wrong passwords got through a limit of 10, and the counters
+    # started again each time a worker was recycled.
+    storage = app.config.get("RATELIMIT_STORAGE_URL") or "memory://"
+    app.config["RATELIMIT_STORAGE_URI"] = storage
+    if not storage.startswith("memory://"):
+        # Counting now needs Redis on every request, so losing Redis must not
+        # lose the application: without this, each request became a 500. The
+        # limits stay, counted per worker, until Redis answers again.
+        app.config.setdefault("RATELIMIT_IN_MEMORY_FALLBACK_ENABLED", True)
+        # A Redis that accepts the connection and never replies would
+        # otherwise hold every request for as long as TCP cares to wait.
+        app.config.setdefault(
+            "RATELIMIT_STORAGE_OPTIONS",
+            {"socket_connect_timeout": 1, "socket_timeout": 1},
+        )
 
     # Initialize limiter with the configured app-level settings (single instance)
     limiter.init_app(app)
@@ -1166,10 +1208,9 @@ def create_app(config_name: str | None = None) -> Flask:
     app.register_blueprint(erp_rpc_bp, url_prefix="/api/erp")
 
     # Operational metrics (OBS-002). Exempt from the rate limiter for the
-    # same reason /health is: RATELIMIT_DEFAULT is "200 per day" and a scrape
-    # every 15s is 5,760 requests/day, so the limiter would start returning
-    # 429 within the hour and the metrics would go dark exactly when a
-    # deployment is busy enough to be worth watching.
+    # same reason /health is: whoever polls them polls for ever, and a limit
+    # reached would make the metrics go dark exactly when a deployment is
+    # busy enough to be worth watching.
     from .metrics import metrics_bp
 
     app.register_blueprint(metrics_bp)
@@ -1197,7 +1238,7 @@ def create_app(config_name: str | None = None) -> Flask:
     if not app.config.get("TESTING"):
         limiter.limit(
             _rpc_rate_limit,
-            key_func=_rpc_rate_limit_key,
+            key_func=user_or_address_key,
             error_message=(
                 "You're sending requests faster than the server will accept. "
                 "Wait a moment and try again."
@@ -1311,11 +1352,10 @@ def create_app(config_name: str | None = None) -> Flask:
     # balancer or k8s probe reads, so anything 2xx keeps a broken instance in
     # rotation no matter what the JSON says.
     #
-    # Exempt from the rate limiter because RATELIMIT_DEFAULT is "200 per day"
-    # (see above) and a probe every 10s is 8,640 requests/day. Without this
-    # the limiter starts returning 429 within the hour, every instance fails
-    # its health check at once, and the rate limiter takes down the whole
-    # deployment -- a self-inflicted outage with no bad traffic involved.
+    # Exempt from the rate limiter: a probe that met a 429 would read it as a
+    # dead instance, every instance would fail its health check at once, and
+    # the rate limiter would take down the whole deployment -- a self-inflicted
+    # outage with no bad traffic involved.
     limiter.exempt(_health)
 
     app.add_url_rule("/health", endpoint="health", view_func=_health, methods=["GET"])
