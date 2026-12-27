@@ -141,9 +141,16 @@ def init_app(app):
             keepalives_idle=30,  # Start keepalives after 30s idle
             keepalives_interval=10,  # Send keepalive every 10s
             keepalives_count=5,  # Drop connection after 5 failed keepalives
+            # jit=off: Postgres compiles a query to machine code when its
+            # planner expects it to be expensive, and for the grouped queries
+            # behind Purchase Orders and the dashboard the compiling takes
+            # several times longer than the query. It pays off on reports that
+            # run for many seconds, and nothing here does. Set for this
+            # application's sessions only; the server's own setting stays.
             options=(
                 f"-c statement_timeout={statement_timeout} "
-                f"-c TimeZone={session_timezone}"
+                f"-c TimeZone={session_timezone} "
+                f"-c jit=off"
             ),
             **db_kwargs,
         )
