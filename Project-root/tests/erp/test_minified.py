@@ -147,7 +147,8 @@ def test_the_page_and_its_worker_name_the_same_files(signed_in, page, worker):
 
     client = signed_in(names)
     kept, reply = ours(client, worker)
-    assert kept and all(a.startswith("/static/erp/min/") for a in kept)
+    assert kept
+    assert all(a.startswith("/static/erp/min/") for a in kept)
     assert reply.headers["Service-Worker-Allowed"] == page
     assert reply.headers["Cache-Control"] == "no-cache"
     again = client.get(worker, headers={"If-None-Match": reply.headers["ETag"]})

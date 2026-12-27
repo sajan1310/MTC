@@ -660,26 +660,15 @@ App.Print = {
     }
   },
 
-  // POSTs `body` and returns a Blob, or null when this server cannot render.
-  // `onPart(done, total)` hears how far a batch that takes several requests is.
-  async _postForBlob(url, body, onPart = null) {
-    this.lastDownloadMessage = null;
-    const payload = JSON.stringify(body);
-    const cacheKey = `${url}\n${payload}`;
-    const cached = this._cachedRender(cacheKey);
-    if (cached) {
-      this.lastDownloadError = null;
-      return cached;
-    }
-    if (this.serverPdfAvailable === false) return null;
-
-    let controller;
-    let res;
+  // POSTs `payload` and returns the reply with the controller that can cut it
+  // short, or null (and lastDownloadError) when there was none to be had.
+  async _postUntilDone(url, payload, waitMs, onPart) {
     let done = 0;
     for (;;) {
-      controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let res;
       try {
-        res = await this._within(this._renderWaitMs(body), controller, fetch(url, {
+        res = await this._within(waitMs, controller, fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRFToken': this._csrfToken() },
           credentials: 'same-origin',
@@ -702,34 +691,38 @@ App.Print = {
 
       // 202: a batch too long for one request (body.inParts). The server has
       // kept what it finished, and the same request goes on from there.
-      if (res.status !== 202) break;
-      const soFar = await this._replyBody(res);
-      if (!soFar || !(soFar.done > done)) {
+      if (res.status !== 202) return { res, controller };
+      const soFar = (await this._replyBody(res)) || {};
+      if ((Number(soFar.done) || 0) <= done) {
         this.lastDownloadError = 'failed';
         return null;
       }
       done = soFar.done;
       if (onPart) onPart(done, soFar.total);
     }
+  },
 
-    if (res.status === 503) {
-      // The endpoint is there; the renderer behind it is not installed.
-      this.lastDownloadError = 'no-renderer';
-      this.serverPdfAvailable = false;
-      return null;
-    }
-    if (res.status === 404) {
-      // The build being served predates this endpoint -- almost always a
-      // server that has not been restarted since the code changed.
-      this.lastDownloadError = 'no-endpoint';
-      this.serverPdfAvailable = false;
-      return null;
-    }
-    if (res.status === 401) {
-      // Signed out: the session lapsed while the page stayed open.
-      this.lastDownloadError = 'rejected';
-      return null;
-    }
+  // What each refusal is called in lastDownloadError.
+  REFUSED: {
+    // The endpoint is there; the renderer behind it is not installed.
+    503: 'no-renderer',
+    // The build being served predates this endpoint -- almost always a
+    // server that has not been restarted since the code changed.
+    404: 'no-endpoint',
+    // Signed out: the session lapsed while the page stayed open.
+    401: 'rejected',
+    400: 'rejected',
+    403: 'rejected',
+    // The proxy's cap on a request body, before the app is asked.
+    413: 'too-large',
+    429: 'busy',
+    // nginx stops waiting on a render after 120 s.
+    504: 'slow'
+  },
+
+  // Why this reply holds no file, or null when it does.
+  async _refusal(res, url) {
+    if (res.status === 503 || res.status === 404) this.serverPdfAvailable = false;
     if (res.status === 400 || res.status === 403) {
       // The PDF endpoints' own refusals name their reason -- "Too many
       // documents in one export (limit 200).", an account still awaiting
@@ -738,36 +731,40 @@ App.Print = {
       // a stale page, which the generic advice (reload) does answer.
       const said = await this._replyBody(res);
       if (said && said.message && !said.error) this.lastDownloadMessage = String(said.message);
-      this.lastDownloadError = 'rejected';
-      return null;
     }
-    if (res.status === 413) {
-      // The proxy's cap on a request body, before the app is asked.
-      this.lastDownloadError = 'too-large';
-      return null;
-    }
-    if (res.status === 429) {
-      this.lastDownloadError = 'busy';
-      return null;
-    }
-    if (res.status === 504) {
-      // nginx stops waiting on a render after 120 s.
-      this.lastDownloadError = 'slow';
-      return null;
-    }
+    if (this.REFUSED[res.status]) return this.REFUSED[res.status];
     if (!res.ok) {
-      this.lastDownloadError = 'failed';
       console.warn('[PDF] server render failed:', res.status);
-      return null;
+      return 'failed';
     }
-    if (!this._isFileReply(res, url)) {
-      // A page where the file should be: the login screen, or the ERP shell a
-      // remembered user is sent on to, reached through a redirect. The server
-      // now answers an expired session with a 401 instead (app/__init__.py's
-      // _client_wants_json), but this is what one looked like before: saved
-      // under the document's name it was a ".pdf" that would not open, and
-      // Share sent it to the vendor.
-      this.lastDownloadError = 'rejected';
+    // A page where the file should be: the login screen, or the ERP shell a
+    // remembered user is sent on to, reached through a redirect. The server
+    // now answers an expired session with a 401 instead (app/__init__.py's
+    // _client_wants_json), but this is what one looked like before: saved
+    // under the document's name it was a ".pdf" that would not open, and
+    // Share sent it to the vendor.
+    return this._isFileReply(res, url) ? null : 'rejected';
+  },
+
+  // POSTs `body` and returns a Blob, or null when this server cannot render.
+  // `onPart(done, total)` hears how far a batch that takes several requests is.
+  async _postForBlob(url, body, onPart = null) {
+    this.lastDownloadMessage = null;
+    const payload = JSON.stringify(body);
+    const cacheKey = `${url}\n${payload}`;
+    const cached = this._cachedRender(cacheKey);
+    if (cached) {
+      this.lastDownloadError = null;
+      return cached;
+    }
+    if (this.serverPdfAvailable === false) return null;
+
+    const reply = await this._postUntilDone(url, payload, this._renderWaitMs(body), onPart);
+    if (!reply) return null;
+    const { res, controller } = reply;
+    const refused = await this._refusal(res, url);
+    if (refused) {
+      this.lastDownloadError = refused;
       return null;
     }
     this.serverPdfAvailable = true;

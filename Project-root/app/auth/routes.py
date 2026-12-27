@@ -534,8 +534,8 @@ def api_login():
     stored_hash = row.get("password_hash") if row else None
     try:
         password_matches = check_password_hash(stored_hash or _NO_ACCOUNT, password)
-    except Exception as e:
-        current_app.logger.error(f"[AUTH] Password check failed: {e}")
+    except Exception:
+        current_app.logger.exception("[AUTH] Password check failed")
         password_matches = False
 
     if stored_hash:

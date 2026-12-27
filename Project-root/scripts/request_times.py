@@ -68,13 +68,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--log", default="logs/app.log", help="today's log file")
     parser.add_argument("--days", type=int, default=0, help="earlier days to add")
     parser.add_argument("--grep", default="", help="only addresses containing this")
     parser.add_argument("--top", type=int, default=30, help="how many to list")
     args = parser.parse_args()
 
-    today = Path(args.log)
+    today = Path("logs/app.log")
     earlier = sorted(today.parent.glob(f"{today.name}.????-??-??"), reverse=True)
     paths = [p for p in [today, *earlier[: args.days]] if p.exists()]
     if not paths:

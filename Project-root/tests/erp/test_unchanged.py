@@ -54,7 +54,8 @@ def as_role(erp_app, erp_client, erp_test_user):
 
 def test_a_list_nobody_has_changed_is_one_line(erp_client):
     first, version, second = _ask_twice(erp_client)
-    assert first["success"] and "data" in first
+    assert first["success"]
+    assert "data" in first
     assert version
     assert second.pop("at")
     assert second == {"success": True, "unchanged": True}
@@ -70,7 +71,8 @@ def test_a_write_anywhere_sends_it_again(erp_app, erp_client):
             (f"test-unchanged-{uuid.uuid4().hex[:8]}",),
         )
     again, new_version = _ask(erp_client, "getItemsData", known=version)
-    assert "data" in again and "unchanged" not in again
+    assert "data" in again
+    assert "unchanged" not in again
     assert new_version != version
 
 
@@ -159,7 +161,8 @@ def test_nothing_is_kept_past_midnight(monkeypatch):
 def test_the_list_is_sent_when_its_version_cannot_be_told(erp_client, monkeypatch):
     monkeypatch.setattr(unchanged, "version", lambda *_: None)
     body, version = _ask(erp_client, "getItemsData", known=None)
-    assert "data" in body and version is None
+    assert "data" in body
+    assert version is None
 
 
 def test_other_reads_carry_no_version(erp_client):
@@ -180,7 +183,8 @@ def test_a_listed_read_answers_from_the_database_alone(erp_client, as_role, meth
     as_role("admin")
     first, version, second = _ask_twice(erp_client, method)
     assert first["success"], first
-    assert version and second.get("unchanged"), second
+    assert version
+    assert second.get("unchanged"), second
 
     built_again, _ = _ask(erp_client, method)
     for body in (first, built_again):

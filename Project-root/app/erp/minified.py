@@ -55,43 +55,62 @@ def _starts_a_regex(previous: str) -> bool:
     return not previous or previous[-1] not in ")]'\"`"
 
 
+class _JavaScript:
+    """Reads what one token cannot tell: where a regular expression ends, and
+    which of a template string's braces are code."""
+
+    def __init__(self, source: str):
+        self.source = source
+        # One entry per `${` that is open: how many braces are open inside it.
+        self.in_templates: list[int] = []
+
+    def whole(self, text: str, at: int, previous: str) -> str:
+        """All of what starts with the token `text`, found at `at`."""
+        if text == "/" and _starts_a_regex(previous):
+            regex = _REGEX.match(self.source, at)
+            return regex.group() if regex else text
+        if text == "`":
+            return text + self._words(at + 1)
+        if self.in_templates and text in "{}":
+            return self._brace(text, at)
+        return text
+
+    def _brace(self, text: str, at: int) -> str:
+        if text == "{":
+            self.in_templates[-1] += 1
+        elif self.in_templates[-1]:
+            self.in_templates[-1] -= 1
+        else:  # the one that closes `${`: back to the template's words
+            self.in_templates.pop()
+            return text + self._words(at + 1)
+        return text
+
+    def _words(self, at: int) -> str:
+        """The words of a template string, to its end or its next `${`."""
+        words = _TEMPLATE_TEXT.match(self.source, at).group()
+        if words.endswith("${"):
+            self.in_templates.append(0)
+        return words
+
+
 def strip(source: str, css: bool = False) -> str:
     """`source` without comments, blank lines and the spaces around lines."""
     tokens = _CSS if css else _JS
+    javascript = None if css else _JavaScript(source)
     out: list[str] = []
     gap = ""  # what stands between the last thing written and the next
-    # One entry per `${` that is open: how many braces are open inside it.
-    in_templates: list[int] = []
     at = 0
     while at < len(source):
         found = tokens.match(source, at)
         text = found.group()
-        if found.lastgroup != "code":
+        if found.lastgroup == "code":
+            if javascript:
+                text = javascript.whole(text, at, out[-1] if out else "")
+            out += [gap, text] if gap and out else [text]
+            gap = ""
+        else:
             # A line break stays one: JavaScript can end a statement on it.
             gap = "\n" if "\n" in text or gap == "\n" else " "
-            at = found.end()
-            continue
-
-        if not css:
-            if text == "/" and _starts_a_regex(out[-1] if out else ""):
-                regex = _REGEX.match(source, at)
-                text = regex.group() if regex else text
-            elif text == "{" and in_templates:
-                in_templates[-1] += 1
-            elif text == "}" and in_templates and in_templates[-1]:
-                in_templates[-1] -= 1
-            elif text == "`" or (text == "}" and in_templates):
-                # The words of a template string, to its end or its next `${`.
-                if text == "}":
-                    in_templates.pop()
-                text += _TEMPLATE_TEXT.match(source, at + 1).group()
-                if text.endswith("${"):
-                    in_templates.append(0)
-
-        if gap and out:
-            out.append(gap)
-        gap = ""
-        out.append(text)
         at += len(text)
     return "".join(out) + "\n"
 

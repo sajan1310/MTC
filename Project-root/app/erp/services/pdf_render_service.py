@@ -629,6 +629,31 @@ def _kept_renders() -> _KeptRenders | None:
         return None
 
 
+def _render_all(documents: list[dict], kept: _KeptRenders | None):
+    """The PDF of each document in turn. With somewhere to keep them, stops at
+    BATCH_SECONDS by raising BatchUnfinished."""
+    answer_by = time.monotonic() + BATCH_SECONDS
+    made = 0
+    for done, doc in enumerate(documents):
+        pdf = kept.get(doc) if kept else None
+        if pdf is None:
+            if made and kept and time.monotonic() > answer_by:
+                raise BatchUnfinished(done, len(documents))
+            pdf = render_pdf(
+                doc.get("html"),
+                landscape=bool(doc.get("landscape")),
+                density=str(doc.get("density") or ""),
+                one_page=bool(doc.get("onePage")),
+            )
+            if kept:
+                try:
+                    kept.keep(doc, pdf)
+                    made += 1
+                except OSError:  # a full disk: finish it in this request
+                    kept = None
+        yield pdf
+
+
 def render_batch(
     documents: list[dict], combined_name: str | None = None, in_parts: bool = False
 ) -> tuple[bytes, list[str]]:
@@ -672,30 +697,11 @@ def render_batch(
         ]
     )
 
-    kept = _kept_renders() if in_parts else None
-    answer_by = time.monotonic() + BATCH_SECONDS
-    made = 0
-
+    pdfs = _render_all(documents, _kept_renders() if in_parts else None)
     buffer = io.BytesIO()
     rendered = []
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
-        for name, doc in zip(names, documents):
-            pdf = kept.get(doc) if kept else None
-            if pdf is None:
-                if kept and made and time.monotonic() > answer_by:
-                    raise BatchUnfinished(len(rendered), len(documents))
-                pdf = render_pdf(
-                    doc.get("html"),
-                    landscape=bool(doc.get("landscape")),
-                    density=str(doc.get("density") or ""),
-                    one_page=bool(doc.get("onePage")),
-                )
-                if kept:
-                    try:
-                        kept.keep(doc, pdf)
-                        made += 1
-                    except OSError:  # a full disk: finish it in this request
-                        kept = None
+        for name, pdf in zip(names, pdfs):
             archive.writestr(name, pdf)
             rendered.append((name, pdf))
         if combined_name:
