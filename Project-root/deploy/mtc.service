@@ -122,8 +122,8 @@ TimeoutStartSec=900
 Restart=always
 RestartSec=5
 
-# Journal only. The app ALSO writes logs/app.log itself (10 MB × 10
-# backups), so do not add a second file sink here.
+# Journal only. The app ALSO writes logs/app.log itself (a file a day, 30
+# kept), so do not add a second file sink here.
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=mtc

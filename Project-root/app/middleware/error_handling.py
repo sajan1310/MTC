@@ -299,18 +299,28 @@ def log_response_handler():
         rid = RequestContext.get_request_id()
         duration = RequestContext.get_duration_ms()
 
-        # Log response
+        # One line per request, and its figures as fields of their own
+        # (logging_config.JsonFormatter) rather than JSON inside the message,
+        # which nothing could add up.
+        user = getattr(g, "_login_user", None)
         current_app.logger.info(
-            json.dumps(
-                {
-                    "event": "request_end",
-                    "request_id": rid,
-                    "method": request.method,
-                    "path": request.path,
-                    "status_code": response.status_code,
-                    "duration_ms": duration,
-                }
-            )
+            "%s %s %s in %.0f ms",
+            request.method,
+            request.path,
+            response.status_code,
+            duration,
+            extra={
+                "event": "request_end",
+                "request_id": rid,
+                "method": request.method,
+                "path": request.path,
+                "status_code": response.status_code,
+                "duration_ms": round(duration, 1),
+                "ip_address": request.remote_addr,
+                # As already loaded for this request, or left out: asking
+                # current_user here would read the database for a static file.
+                "user_id": getattr(user, "id", None),
+            },
         )
 
         # Add request ID to response headers

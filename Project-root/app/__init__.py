@@ -357,23 +357,10 @@ def _init_logging(app: Flask) -> None:
     sh.setLevel(level)
 
     root_logger = logging.getLogger()
-    werk_logger = logging.getLogger("werkzeug")
-
-    root_has_stream = any(
-        isinstance(h, logging.StreamHandler) for h in root_logger.handlers
-    )
-    werk_has_stream = any(
-        isinstance(h, logging.StreamHandler) for h in werk_logger.handlers
-    )
-    app_has_stream = any(
-        isinstance(h, logging.StreamHandler) for h in app.logger.handlers
-    )
-    if not app_has_stream and not (root_has_stream or werk_has_stream):
-        app.logger.addHandler(sh)
-    if not root_has_stream:
+    # On the root logger alone: the app's and werkzeug's own events reach it
+    # from theirs, so a handler on each put every line on the console twice.
+    if not any(isinstance(h, logging.StreamHandler) for h in root_logger.handlers):
         root_logger.addHandler(sh)
-    if not werk_has_stream:
-        werk_logger.addHandler(sh)
 
     os.makedirs("logs", exist_ok=True)
 
@@ -390,8 +377,11 @@ def _init_logging(app: Flask) -> None:
 
     def _writes_to_log_file(handler) -> bool:
         base = getattr(handler, "baseFilename", None)
+        # Any file handler, not only a RotatingFileHandler: production's
+        # (logging_config) rotates by date and is not one, so this added a
+        # second handler and app.log had every event twice, as JSON and as text.
         return (
-            isinstance(handler, RotatingFileHandler)
+            isinstance(handler, logging.FileHandler)
             and base is not None
             and os.path.normcase(os.path.abspath(base)) == log_path
         )
@@ -954,9 +944,8 @@ def create_app(config_name: str | None = None) -> Flask:
             import logging_config
 
             logging_config.setup_logging(app)
-            # These helpers may raise if misconfigured; let them surface so ops
-            # can fix configuration rather than failing silently.
-            logging_config.log_request_info(app)
+            # May raise if misconfigured; let it surface so ops can fix the
+            # configuration rather than failing silently.
             logging_config.log_errors(app)
         except ImportError as e:
             # Optional structured logging package missing: fallback safe handler

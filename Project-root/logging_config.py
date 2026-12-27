@@ -1,30 +1,52 @@
 """
-Production-grade logging configuration for the Inventory Management System.
+Production logging.
 
-Features:
-- Rotating file handlers to prevent disk space issues
-- Structured JSON logging for machine parsing
-- Separate error log file for critical issues
-- Console handler for development
-- Request/response logging middleware
+- logs/app.log: one JSON object per line, a new file each day
+- logs/error.log: the errors among them, a new file each week
+- the console (the journal, under systemd): the same events as plain text
+
+Every request is one event, "request_end", with its id, status and duration
+(app/middleware/error_handling.py). scripts/request_times.py adds them up into
+median and p95 times per address.
 """
 
 import json
 import logging
 import logging.handlers
-from datetime import datetime
+import os
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+
+from flask.logging import default_handler
+
+try:
+    import fcntl
+except ImportError:  # Windows: one process, nobody to take turns with
+    fcntl = None
+
+# What every LogRecord has. Anything else on a record was passed as `extra`.
+_RECORD_ATTRIBUTES = frozenset(logging.makeLogRecord({}).__dict__) | {
+    "message",
+    "asctime",
+    "taskName",
+}
 
 
 class JsonFormatter(logging.Formatter):
-    """
-    Custom JSON formatter for structured logging.
-    Makes logs machine-readable for log aggregation tools (Splunk, ELK, etc.)
+    """One JSON object per event, with whatever the caller passed as `extra`.
+
+    It used to write only three named extras and drop the rest -- among them
+    the status and duration of every request, the two things a slow afternoon
+    is looked up by.
     """
 
     def format(self, record):
         log_data = {
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": datetime.fromtimestamp(record.created, timezone.utc)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
@@ -32,35 +54,77 @@ class JsonFormatter(logging.Formatter):
             "function": record.funcName,
             "line": record.lineno,
         }
-
-        # Add exception info if present
+        for name, value in record.__dict__.items():
+            if name not in _RECORD_ATTRIBUTES and value is not None:
+                log_data.setdefault(name, value)
         if record.exc_info:
             log_data["exception"] = self.formatException(record.exc_info)
 
-        # Add extra fields
-        if hasattr(record, "user_id"):
-            log_data["user_id"] = record.user_id
-        if hasattr(record, "request_id"):
-            log_data["request_id"] = record.request_id
-        if hasattr(record, "ip_address"):
-            log_data["ip_address"] = record.ip_address
+        # default=str: a value JSON has no form for must not cost the event.
+        return json.dumps(log_data, default=str)
 
-        return json.dumps(log_data)
+
+class RequestIdFilter(logging.Filter):
+    """Puts the current request's id on everything logged while it runs, so
+    the lines of one request can be found from any of them -- or from the
+    reference a user was shown with an error."""
+
+    def filter(self, record):
+        if not hasattr(record, "request_id"):
+            from flask import g, has_request_context
+
+            if has_request_context():
+                record.request_id = getattr(g, "request_id", None)
+        return True
+
+
+@contextmanager
+def _one_worker_at_a_time(path):
+    if fcntl is None:
+        yield
+        return
+    with open(path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+class SharedTimedRotatingFileHandler(logging.handlers.TimedRotatingFileHandler):
+    """TimedRotatingFileHandler for a file that several workers write.
+
+    The standard one is made for one process. The first worker to log after
+    midnight renames app.log and starts a new one; the others find the renamed
+    file in place, take the job as done, and go on writing to the file they
+    have open -- the previous day's -- until they are recycled. Two of them in
+    the same instant could each rename, the second over the first's.
+
+    Here one worker renames while the others wait, and each of those then
+    opens the new file.
+    """
+
+    def _file_was_replaced(self):
+        if self.stream is None:
+            return False
+        try:
+            return not os.path.samestat(
+                os.fstat(self.stream.fileno()), os.stat(self.baseFilename)
+            )
+        except FileNotFoundError:
+            return True
+
+    def doRollover(self):
+        with _one_worker_at_a_time(self.baseFilename + ".lock"):
+            if not self._file_was_replaced():
+                super().doRollover()
+                return
+            self.stream.close()
+            self.stream = self._open()
+            self.rolloverAt = self.computeRollover(int(time.time()))
 
 
 def setup_logging(app):
-    """
-    Configure production-grade logging for Flask application.
-
-    Creates:
-    - logs/app.log: General application logs (rotated daily, 30 day retention)
-    - logs/error.log: Error and critical logs only (rotated weekly, 90 day retention)
-    - Console output: Colored logs for development
-
-    Usage:
-        from logging_config import setup_logging
-        setup_logging(app)
-    """
+    """Send everything the application logs to logs/app.log (JSON, a file a
+    day, LOG_RETENTION_DAYS of them), its errors also to logs/error.log (a
+    file a week, ERROR_LOG_RETENTION_WEEKS), and all of it to the console."""
 
     # Create logs directory.
     #
@@ -86,14 +150,16 @@ def setup_logging(app):
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
 
-    # Remove existing handlers to avoid duplicates
+    # Remove existing handlers to avoid duplicates -- Flask's own too, which
+    # sits on the app's logger and put every event on the console twice.
     root_logger.handlers = []
+    app.logger.removeHandler(default_handler)
 
     # === FILE HANDLER: General Application Logs ===
     # Rotates daily. Retention (number of rotated files) is configurable via
     # LOG_RETENTION_DAYS (default 30).
     retention_days = int(app.config.get("LOG_RETENTION_DAYS", 30))
-    file_handler = logging.handlers.TimedRotatingFileHandler(
+    file_handler = SharedTimedRotatingFileHandler(
         filename=log_dir / "app.log",
         when="midnight",
         interval=1,
@@ -116,7 +182,7 @@ def setup_logging(app):
     # === FILE HANDLER: Error Logs Only ===
     # Rotates weekly, keeps 90 days of logs
     error_retention_weeks = int(app.config.get("ERROR_LOG_RETENTION_WEEKS", 12))
-    error_handler = logging.handlers.TimedRotatingFileHandler(
+    error_handler = SharedTimedRotatingFileHandler(
         filename=log_dir / "error.log",
         when="W0",  # Monday
         interval=1,
@@ -137,6 +203,9 @@ def setup_logging(app):
     )
     console_handler.setFormatter(console_formatter)
     root_logger.addHandler(console_handler)
+
+    for handler in root_logger.handlers:
+        handler.addFilter(RequestIdFilter())
 
     # === CONFIGURE THIRD-PARTY LOGGERS ===
     # Reduce noise from verbose libraries. Keep `werkzeug` at INFO when the
@@ -159,56 +228,6 @@ def setup_logging(app):
     )
 
 
-def log_request_info(app):
-    """
-    Middleware to log all incoming requests with timing.
-
-    Logs:
-    - HTTP method and path
-    - Query parameters
-    - Client IP address
-    - User agent
-    - Request duration
-    """
-    import time
-
-    from flask import g, request
-
-    @app.before_request
-    def before_request():
-        g.start_time = time.time()
-
-        # Log request details
-        app.logger.info(
-            f"REQUEST: {request.method} {request.path}",
-            extra={
-                "ip_address": request.remote_addr,
-                "user_agent": request.user_agent.string,
-                "query_params": dict(request.args),
-            },
-        )
-
-    @app.after_request
-    def after_request(response):
-        # Calculate request duration; guard against missing start_time
-        # (e.g. 404 for an unregistered URL where before_request never fires)
-        start_time = getattr(g, "start_time", None)
-        if start_time is None:
-            return response
-        duration = time.time() - start_time
-
-        # Log response details
-        app.logger.info(
-            f"RESPONSE: {response.status_code} | {request.method} {request.path} | {duration:.3f}s",
-            extra={
-                "status_code": response.status_code,
-                "duration_ms": round(duration * 1000, 2),
-            },
-        )
-
-        return response
-
-
 def log_errors(app):
     """
     Global error handler to log all unhandled exceptions.
@@ -227,23 +246,3 @@ def log_errors(app):
 
         # Return generic error to user (don't leak details)
         return {"error": "Internal server error"}, 500
-
-
-# === EXAMPLE USAGE ===
-if __name__ == "__main__":
-    from flask import Flask
-
-    app = Flask(__name__)
-    app.config["ENV"] = "production"
-    app.config["LOG_LEVEL"] = "INFO"
-
-    setup_logging(app)
-    log_request_info(app)
-    log_errors(app)
-
-    @app.route("/test")
-    def test():
-        app.logger.info("Test endpoint called")
-        return {"status": "ok"}
-
-    app.run(debug=False)

@@ -316,7 +316,7 @@ limiter.enabled = False  # In test fixtures
 
 ### Application Logs
 
-**Location:** `logs/app.log` (rotating file, 10MB max, 5 backups)
+**Location:** `logs/app.log` (a file a day, 30 kept; see `docs/LOGGING.md`)
 
 **Sensitive Data Exclusion:**
 - Never log passwords, tokens, or full credit card numbers

@@ -772,8 +772,9 @@ Worth alerting on:
 
 **There are no request-rate metrics, deliberately.** With 4 workers behind one
 port, a scrape reaches one worker, so a per-worker counter would report a
-random fraction of traffic. Use the reverse proxy's access log, which sees
-every request exactly once. Adding real request metrics means configuring
+random fraction of traffic. `logs/app.log` has every request exactly once with
+its duration, and `scripts/request_times.py` adds them up into a median and a
+p95 per address (see [Logging](docs/LOGGING.md)). Adding real request metrics means configuring
 `prometheus_client` multiprocess mode — a dependency, a shared writable
 directory, `PROMETHEUS_MULTIPROC_DIR`, and a gunicorn `child_exit` hook.
 

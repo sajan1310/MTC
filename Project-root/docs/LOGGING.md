@@ -17,11 +17,27 @@ Set the log level via the `LOG_LEVEL` environment variable (default: `INFO` in p
 ## Log Locations
 
 - **Development**: Logs are output to the console/terminal.
-- **Production**: 
-  - Application logs: `logs/app.log` (rotating, max 10MB per file, 10 backup files)
-  - Error logs: Console (captured by WSGI server or systemd)
+- **Production**:
+  - `logs/app.log`: everything, one JSON object per line. A new file each day; the previous ones are `app.log.2026-12-26` and so on, and `LOG_RETENTION_DAYS` (30) of them are kept.
+  - `logs/error.log`: the errors only. A new file each week, `ERROR_LOG_RETENTION_WEEKS` (12) kept.
+  - The console, which systemd keeps in the journal (`journalctl -u mtc`): the same events as plain text.
 
-Log rotation is automatic using Python's `RotatingFileHandler`. Old logs are archived with numeric suffixes: `app.log.1`, `app.log.2`, etc.
+`logging_config.py` sets this up.
+
+## How long requests take
+
+Every request is one event, with its figures as fields:
+
+```json
+{"timestamp": "2026-12-27T04:10:02.114Z", "level": "INFO", "event": "request_end", "method": "POST", "path": "/api/erp/rpc/getBillData", "status_code": 200, "duration_ms": 412.7, "user_id": 3, "ip_address": "192.168.1.20", "request_id": "…"}
+```
+
+To add them up into a median and a p95 per address, on the server:
+
+```bash
+cd /opt/mtc/src/Project-root
+sudo -u mtc python3 scripts/request_times.py --days 7
+```
 
 ## Request ID Tracking
 
@@ -29,7 +45,7 @@ Every incoming request is automatically assigned a unique request ID (UUID) for 
 
 - **Request Header**: Clients can send `X-Request-ID` to propagate IDs across services.
 - **Response Header**: The app returns `X-Request-ID` in all responses.
-- **Logging**: Request IDs are logged at DEBUG level for request start.
+- **Logging**: Everything logged while a request runs carries its `request_id`, so `grep <id> logs/app.log` finds all of it.
 
 ### Usage in Code
 
@@ -45,29 +61,12 @@ def some_function():
 
 Set `DISABLE_REQUEST_ID_MIDDLEWARE=true` in your environment or config to disable request ID tracking (useful for minimal overhead in high-throughput scenarios).
 
-## Structured Logging (Optional)
+## Adding Fields to a Log Line
 
-For production environments with centralized logging (e.g., ELK stack, Datadog, Splunk), consider structured JSON logging:
+Pass them as `extra`; each becomes a field of its own in `logs/app.log`:
 
 ```python
-import json
-import logging
-
-class JSONFormatter(logging.Formatter):
-    def format(self, record):
-        from app.middleware import get_request_id
-        log_data = {
-            'timestamp': self.formatTime(record),
-            'level': record.levelname,
-            'message': record.getMessage(),
-            'module': record.module,
-            'request_id': get_request_id(),
-        }
-        if record.exc_info:
-            log_data['exception'] = self.formatException(record.exc_info)
-        return json.dumps(log_data)
-
-# Apply to handlers in _init_logging
+app.logger.info("Backup finished", extra={"size_mb": 412, "duration_ms": 8300})
 ```
 
 ## Best Practices
