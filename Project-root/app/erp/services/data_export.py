@@ -12,7 +12,6 @@ which is why _SECRET goes by the column's name and not by a list of tables.
 from __future__ import annotations
 
 import json
-import re
 import tempfile
 from datetime import date, datetime
 from decimal import Decimal
@@ -34,10 +33,18 @@ _HOUSEKEEPING = {
     "password_reset_tokens",
     "rpc_mutations",
 }
-_SECRET = re.compile(r"password_hash|secret|(?:^|_)token$")
 
 _LONGEST_CELL = 32_767
 _MOST_ROWS = 1_048_575  # and the heading
+
+
+def _is_secret(column: str) -> bool:
+    return (
+        "password_hash" in column
+        or "secret" in column
+        or column == "token"
+        or column.endswith("_token")
+    )
 
 
 def _heading(name: str) -> str:
@@ -56,7 +63,7 @@ def _tables(cur) -> list[tuple[str, str, list[str]]]:
         """
     )
     return [
-        (schema, table, [name for name in columns if not _SECRET.search(name)])
+        (schema, table, [name for name in columns if not _is_secret(name)])
         for schema, table, columns in cur.fetchall()
         if table not in _HOUSEKEEPING
     ]
