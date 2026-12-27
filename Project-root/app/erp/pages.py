@@ -22,7 +22,7 @@ from flask_login import current_user, login_required
 from flask_wtf.csrf import generate_csrf
 
 from .. import limiter, user_or_address_key
-from . import config_maps, erp_bp
+from . import config_maps, erp_bp, minified
 from .services.financials import FINANCE_ROLES, may_save_prices, sees_financials
 from .services.roles_service import get_role_permissions
 
@@ -165,6 +165,32 @@ def pending_approval():
     return render_template("erp/pending_approval.html")
 
 
+# A script or stylesheet of ours as the workers name it.
+_SHELL_ASSET_RE = re.compile(r"/static/erp/([\w-]+\.(?:js|css))\b")
+
+
+def _worker_script(filename: str):
+    """A service worker, naming the copies the pages name (minified.py). The
+    two have to agree: a worker keeps a file for a page that asks for it under
+    the same address."""
+    copies = current_app.config.get("MINIFIED_ASSETS")
+    static_dir = os.path.join(current_app.static_folder, "erp")
+    if not copies:
+        return send_from_directory(
+            static_dir, filename, mimetype="application/javascript"
+        )
+    with open(os.path.join(static_dir, filename), encoding="utf-8") as fh:
+        script = _SHELL_ASSET_RE.sub(
+            lambda m: (
+                f"/static/erp/{minified.FOLDER}/{m[1]}" if m[1] in copies else m[0]
+            ),
+            fh.read(),
+        )
+    resp = Response(script, mimetype="application/javascript")
+    resp.add_etag()
+    return resp.make_conditional(request)
+
+
 @erp_bp.route("/erp/sw.js")
 def service_worker():
     """Service worker script, served at /erp/sw.js (not /static/erp/sw.js)
@@ -177,8 +203,7 @@ def service_worker():
     the browser's periodic background revalidation of the script hitting a
     login redirect instead of the JS file.
     """
-    static_dir = os.path.join(current_app.static_folder, "erp")
-    resp = send_from_directory(static_dir, "sw.js", mimetype="application/javascript")
+    resp = _worker_script("sw.js")
     # Service workers should never be aggressively HTTP-cached -- the SW's
     # own versioned-cache-name update mechanism is what should govern when
     # clients pick up a new script, not a stale browser HTTP cache entry.
@@ -212,10 +237,7 @@ def mobile_service_worker():
     Same routing rationale as /erp/sw.js: served at /erp/mobile/sw.js (not
     /static/erp/mobile-sw.js) so its default scope covers /erp/mobile/*.
     """
-    static_dir = os.path.join(current_app.static_folder, "erp")
-    resp = send_from_directory(
-        static_dir, "mobile-sw.js", mimetype="application/javascript"
-    )
+    resp = _worker_script("mobile-sw.js")
     resp.headers["Cache-Control"] = "no-cache"
     # Same reasoning as /erp/sw.js's Service-Worker-Allowed -- without it,
     # a SW at /erp/mobile/sw.js could only register scopes starting with

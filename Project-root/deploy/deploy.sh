@@ -253,6 +253,14 @@ DATABASE_URL="$DATABASE_URL" runuser -u "$APP_USER" -- \
     "$VENV_DIR/bin/python" "$PROJECT_DIR/migrations/erp/runner.py" \
     || fail "Migrations failed -- not restarting the service."
 
+# ── Scripts and stylesheets ──────────────────────────────────────────────
+# Copies without comments, about half the download (app/erp/minified.py). The
+# app uses a copy only for the exact source it was made from, so a deploy
+# where this fails serves the sources, as before it existed.
+log "Making the scripts smaller"
+sudo -u "$APP_USER" "$VENV_DIR/bin/python" "$PROJECT_DIR/app/erp/minified.py" \
+    || log "WARNING: could not write static/erp/min -- serving the sources"
+
 # ── Ownership ────────────────────────────────────────────────────────────
 # git may have written new files as root if anyone ran a command by hand.
 chown -R "$APP_USER:$APP_USER" "$SRC_DIR"

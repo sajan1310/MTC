@@ -1222,6 +1222,21 @@ def create_app(config_name: str | None = None) -> Flask:
     # ERP is the only UI this app serves; "/" and "/dashboard" redirect into it.
     app.register_blueprint(auth_bp, url_prefix="/auth")
     app.register_blueprint(erp_bp)
+
+    # The copies of our scripts and stylesheets without comments, where a
+    # deploy has made them (app/erp/minified.py). Not in debug, where a source
+    # edited since would be ignored until the next restart.
+    from .erp import minified
+
+    copies = frozenset() if app.debug else minified.fresh(app.static_folder)
+    app.config["MINIFIED_ASSETS"] = copies
+
+    @app.url_defaults
+    def _name_the_minified_copy(endpoint, values):
+        folder, _, name = values.get("filename", "").partition("/")
+        if endpoint == "static" and folder == "erp" and name in copies:
+            values["filename"] = f"erp/{minified.FOLDER}/{name}"
+
     app.register_blueprint(erp_rpc_bp, url_prefix="/api/erp")
 
     # Operational metrics (OBS-002). Exempt from the rate limiter for the

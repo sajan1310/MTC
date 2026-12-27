@@ -24,7 +24,7 @@ module.exports = [
     // errors about code we neither wrote nor may edit -- the files must stay
     // byte-identical to the published releases their SRI hashes were checked
     // against.
-    ignores: ['static/erp/tests/**', 'static/erp/vendor/**'],
+    ignores: ['static/erp/tests/**', 'static/erp/vendor/**', 'static/erp/min/**'],
     languageOptions: {
       sourceType: 'script', // classic <script> tags, not ES modules -- see FE-003
       ecmaVersion: 2021,
