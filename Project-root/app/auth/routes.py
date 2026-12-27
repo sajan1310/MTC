@@ -329,9 +329,12 @@ def _deliver(app, to_email: str, message) -> bool:
     """Runs on the pool. Owns its own app context -- the request's is gone."""
     with app.app_context():
         try:
-            with _MAIL_RELAY.guard(), telemetry.span("send mail"):
-                with _TimeoutConnection(mail) as connection:
-                    connection.send(message)
+            with (
+                _MAIL_RELAY.guard(),
+                telemetry.span("send mail"),
+                _TimeoutConnection(mail) as connection,
+            ):
+                connection.send(message)
             app.logger.info("[ForgotPassword] Reset email delivered to %s", to_email)
             return True
         except Exception as e:  # noqa: BLE001 -- a broken relay must not kill the pool thread
@@ -578,8 +581,8 @@ def api_login():
                     detail="Password sign-in",
                 )
                 return jsonify({"success": True, "redirect_url": url_for("main.home")})
-        except Exception as e:
-            current_app.logger.error(f"[AUTH] Sign-in failed: {e}")
+        except Exception:
+            current_app.logger.exception("[AUTH] Sign-in failed")
 
     # Demo fallback in dev/test
     if current_app.debug or current_app.config.get("TESTING"):

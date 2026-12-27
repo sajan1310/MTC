@@ -44,8 +44,9 @@ def _call(line, error=None):
 
 def _fail(line, times):
     for _ in range(times):
+        down = Down()
         with pytest.raises(Down):
-            _call(line, Down())
+            _call(line, down)
 
 
 def test_it_opens_after_failures_in_a_row_and_not_before(line):
@@ -103,8 +104,9 @@ def test_a_late_failure_does_not_put_off_the_next_try(line, clock):
 def test_a_thread_that_is_stopped_does_not_leave_it_half_open(line, clock):
     _fail(line, 3)
     clock[0] += 10
+    stopped = SystemExit()
     with pytest.raises(SystemExit):
-        _call(line, SystemExit())
+        _call(line, stopped)
     assert line.state == "open"
 
 
@@ -155,12 +157,15 @@ def test_it_is_used_again_as_soon_as_it_is_back(dead_database, monkeypatch, cloc
 
 
 def test_a_failing_query_says_nothing_about_the_server(erp_app):
+    def ask():
+        with database.get_conn() as (_conn, cur):
+            cur.execute("SELECT nothing FROM nowhere")
+
     database._CONNECTING.reset()
     with erp_app.app_context():
         for _ in range(6):
             with pytest.raises(psycopg2.Error):
-                with database.get_conn() as (_conn, cur):
-                    cur.execute("SELECT nothing FROM nowhere")
+                ask()
     assert database._CONNECTING.state == "closed"
 
 

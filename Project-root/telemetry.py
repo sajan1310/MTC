@@ -33,6 +33,7 @@ import psycopg2.extensions
 
 # Asked every few seconds by machines; they would bury the requests of people.
 _NOT_TRACED = ("/health", "/metrics")
+_STATUS = "http.response.status_code"
 _ROUTE = "mtc.route"
 
 _tracer = None
@@ -154,7 +155,7 @@ def _traced(handle):
         about = {
             "http.request.method": method,
             # If nothing is answered, gunicorn answers this.
-            "http.response.status_code": 500,
+            _STATUS: 500,
         }
         began = time.perf_counter()
         # Always a trace of its own: one named by the browser could be anything.
@@ -167,7 +168,7 @@ def _traced(handle):
         ) as current:
 
             def answer(status, headers, *exc_info):
-                about["http.response.status_code"] = int(status[:3])
+                about[_STATUS] = int(status[:3])
                 # The reference a user is shown with an error.
                 for name, value in headers:
                     if name.lower() == "x-request-id":
@@ -181,7 +182,7 @@ def _traced(handle):
                     about["http.route"] = environ[_ROUTE]
                     current.update_name(f"{method} {environ[_ROUTE]}")
                 current.set_attributes(about)
-                if about["http.response.status_code"] >= 500:
+                if about[_STATUS] >= 500:
                     current.set_status(Status(StatusCode.ERROR))
                 _durations.record(time.perf_counter() - began, about)
 

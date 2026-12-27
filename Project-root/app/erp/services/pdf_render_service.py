@@ -686,21 +686,23 @@ def _render_all(documents: list[dict], kept: _KeptRenders | _SharedRenders | Non
     made = 0
     for done, doc in enumerate(documents):
         pdf = kept.get(doc) if kept else None
-        if pdf is None:
-            if made and kept and time.monotonic() > answer_by:
-                raise BatchUnfinished(done, len(documents))
-            pdf = render_pdf(
-                doc.get("html"),
-                landscape=bool(doc.get("landscape")),
-                density=str(doc.get("density") or ""),
-                one_page=bool(doc.get("onePage")),
-            )
-            if kept:
-                try:
-                    kept.keep(doc, pdf)
-                    made += 1
-                except OSError:  # a full disk, no Redis: finish it in this request
-                    kept = None
+        if pdf is not None:
+            yield pdf
+            continue
+        if made and kept and time.monotonic() > answer_by:
+            raise BatchUnfinished(done, len(documents))
+        pdf = render_pdf(
+            doc.get("html"),
+            landscape=bool(doc.get("landscape")),
+            density=str(doc.get("density") or ""),
+            one_page=bool(doc.get("onePage")),
+        )
+        if kept:
+            try:
+                kept.keep(doc, pdf)
+                made += 1
+            except OSError:  # a full disk, no Redis: finish it in this request
+                kept = None
         yield pdf
 
 

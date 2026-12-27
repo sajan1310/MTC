@@ -97,7 +97,7 @@ def strip(source: str, css: bool = False) -> str:
     """`source` without comments, blank lines and the spaces around lines."""
     tokens = _CSS if css else _JS
     javascript = None if css else _JavaScript(source)
-    out: list[str] = []
+    out = [""]
     gap = ""  # what stands between the last thing written and the next
     at = 0
     while at < len(source):
@@ -105,14 +105,14 @@ def strip(source: str, css: bool = False) -> str:
         text = found.group()
         if found.lastgroup == "code":
             if javascript:
-                text = javascript.whole(text, at, out[-1] if out else "")
-            out += [gap, text] if gap and out else [text]
+                text = javascript.whole(text, at, out[-1])
+            out += [gap, text]
             gap = ""
         else:
             # A line break stays one: JavaScript can end a statement on it.
             gap = "\n" if "\n" in text or gap == "\n" else " "
         at += len(text)
-    return "".join(out) + "\n"
+    return "".join(out).lstrip() + "\n"
 
 
 def _digest(path: Path) -> str:
