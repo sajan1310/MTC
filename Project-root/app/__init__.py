@@ -428,6 +428,30 @@ def _client_wants_json() -> bool:
 
 
 def _register_error_handlers(app: Flask) -> None:
+    @app.errorhandler(HTTPException)
+    def http_error(e):
+        # Every refusal without a handler of its own below: 400, 405, 413,
+        # 415 and the rest. It keeps its code. In production they all fell
+        # through to logging_config.log_errors, whose handler for Exception
+        # answers 500 -- so a photo over the size limit read "Internal server
+        # error", and each one was logged as a crash with a traceback, among
+        # which a real crash was hard to find.
+        #
+        # The exception's own response is kept, for what it carries besides
+        # the body: a 405 says which methods are allowed.
+        response = e.get_response()
+        if e.code is not None and _client_wants_json():
+            response.data = app.json.dumps(
+                {
+                    "success": False,
+                    "data": None,
+                    "message": e.description,
+                    "error": e.description,
+                }
+            )
+            response.content_type = "application/json"
+        return response
+
     @app.errorhandler(404)
     def not_found(_e):
         return render_template("404.html"), 404
