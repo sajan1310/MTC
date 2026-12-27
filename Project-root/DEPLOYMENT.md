@@ -800,10 +800,47 @@ its server's log say why.
 sign-in tokens and photos are not in it. It is for reading, not for restoring:
 that is what the [backups](#database-backups) are for.
 
+**Copies on a Computer** has a Windows PC in the company's office collect a copy
+of its data every day, by itself: see
+[Copies on the company's own computer](#copies-on-the-companys-own-computer).
+
 The company's administrator cannot change or remove your account, but sees it
 under **Users**, and your sign-ins and downloads in the **Activity Log**. The
 setup page tells them of it too. Say so in your contract as well: it is their
 data.
+
+### Copies on the Company's Own Computer
+
+For when the server is lost, or you are: the company has its own data in its own
+office. It needs a Windows 10 or 11 PC that can open the ERP and is on for a part
+of most days.
+
+1. Open the company from **My Companies**. In its menu choose **Copies on a
+   Computer**, name the PC and send the link to the person who sits at it.
+2. They open it on that PC and follow three steps: copy a line, open PowerShell,
+   paste. The link works once, for a day. No administrator rights are needed.
+
+A folder then holds, and Windows adds to it at 11:00 and 17:00 or as soon after
+as the PC is on:
+
+| File | What for |
+|---|---|
+| `Data 2026-12-27.xlsx` | Reading. A sheet for each list; opens in Excel, needs nobody's help |
+| `For restoring/mtc_….dump` | Bringing everything back: last night's backup from the server |
+
+Each file is checked before it counts. The PC keeps the 30 newest and the last of
+every month, and never deletes one because the server no longer has it. When a PC
+has collected nothing for four days, the list says so and
+[the monitor](deploy/README.md) mails you.
+
+**To bring a company back from its copy**, set a server up as in
+[Moving an existing system across](#moving-an-existing-system-across), with the
+newest `.dump` as the file to restore. Give the new installation the old address
+and the PC goes on collecting from it. A new address needs a new link.
+
+The PC's key opens the newest backup and the Excel file and nothing else, and
+**Remove** ends it. The copies hold everything, so the PC should have a password
+and, better, [BitLocker](https://support.microsoft.com/windows/device-encryption-in-windows-cf7e2b6f-3e70-4882-9532-18633605b7df).
 
 ### What Keeps Companies Apart
 

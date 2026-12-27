@@ -586,6 +586,11 @@
             </a>
           </li>
           <li>
+            <a class="dropdown-item" href="{{ url_for('erp.copies') }}">
+              <i class="bi bi-pc-display me-2"></i>Copies on a Computer
+            </a>
+          </li>
+          <li>
             <form method="post" action="{{ url_for('erp.company_data') }}" onsubmit="App.Utils.showToast('Preparing the Excel file. It downloads by itself.')">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button type="submit" class="dropdown-item">

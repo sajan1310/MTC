@@ -111,6 +111,29 @@ jobs:
         working-directory: Project-root
         run: npm run verify
 
+  # The scripts that run on a company's own PC, in the Windows PowerShell that
+  # is on every one of them. No other PowerShell reacts to errors as it does,
+  # and nowhere else is there a Task Scheduler.
+  windows-scripts:
+    name: Windows scripts
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Test
+        working-directory: Project-root
+        run: |
+          python -m pip install --quiet pytest
+          python -m pytest tests/test_windows_scripts.py --noconftest --override-ini addopts= -v
+
   #============================================================================
   # JOB 1: Code Linting and Style Checks
   #============================================================================

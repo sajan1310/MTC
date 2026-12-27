@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Copies on a Computer</title>
+    <link rel="icon" href="{{ company().icon_url(48) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v={{ config.VERSION }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/login.css') }}?v={{ config.VERSION }}">
+</head>
+<body class="login-page">
+    <script>(function(){if(localStorage.getItem('theme')==='dark')document.body.classList.add('dark-mode');})()</script>
+    <main class="login-container card setup-card">
+        <div class="login-header">
+            <h1 class="login-title">Copies on a Computer</h1>
+            <p class="login-subtitle">The data of {{ company().name or 'this company' }}, collected every day by its own Windows PC.</p>
+        </div>
+
+        {% if link %}
+        <div role="status">
+            <p><strong>Open this link on {{ for_computer }}</strong> and follow the three steps there:</p>
+            <pre class="companies-command">{{ link }}</pre>
+            <p class="form-text">It works once, until this time tomorrow. Send it only to the person at that computer: it
+                gives them all of the company's data.</p>
+        </div>
+        {% endif %}
+
+        {% if computers %}
+        <ul class="companies">
+            {% for one in computers %}
+            <li>
+                <div><strong>{{ one.name }}</strong>
+                    <small{% if one.late %} class="error-text"{% endif %}>
+                    {%- if one.last_copy_at %}Last copy {{ one.last_copy_at.strftime('%d %b %Y, %H:%M') }}{% if one.late %}. Is it switched on?{% endif %}
+                    {%- elif one.set_up_at %}Set up, no copy yet
+                    {%- elif one.waiting %}Waiting for its link to be opened
+                    {%- else %}Its link is too old. Remove it and add it again.{% endif -%}
+                    </small></div>
+                <form method="post" action="{{ url_for('erp.remove_computer', computer_id=one.computer_id) }}" onsubmit="return confirm('Stop copies to this computer? The copies already on it stay there.')">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="button secondary" aria-label="Remove {{ one.name }}">Remove</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+
+        <form method="post" action="{{ url_for('erp.copies') }}" class="login-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% if error %}<p class="error-text" role="alert">{{ error }}</p>{% endif %}
+            <div class="form-group">
+                <label for="computer-name">Add a computer</label>
+                <input type="text" id="computer-name" name="name" class="form-control" maxlength="100" placeholder="Office PC" required>
+            </div>
+            <button type="submit" class="button primary full">Make its link</button>
+        </form>
+        <p class="form-text"><a href="{{ url_for('erp.index') }}">Back to the ERP</a></p>
+    </main>
+</body>
+</html>

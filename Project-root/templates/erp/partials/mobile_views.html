@@ -1127,6 +1127,13 @@
       </div>
       <div class="mb-card-sub">Open any company you look after</div>
     </a>
+    <a href="{{ url_for('erp.copies') }}" class="mb-card mb-card-tappable" style="display:block;color:inherit;text-decoration:none;">
+      <div class="mb-card-row">
+        <span class="mb-card-title">Copies on a Computer</span>
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+      </div>
+      <div class="mb-card-sub">The company's data, collected every day by its own PC</div>
+    </a>
     <form method="post" action="{{ url_for('erp.company_data') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit" class="mb-card mb-card-tappable" style="border:none;width:100%;">

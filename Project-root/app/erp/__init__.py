@@ -17,6 +17,7 @@ erp_rpc_bp = Blueprint("erp_rpc", __name__)
 from . import services  # noqa: E402,F401  (populates registry.RPC_METHODS)
 from . import pages  # noqa: E402,F401  (registers routes on erp_bp)
 from . import rpc  # noqa: E402,F401  (registers routes on erp_rpc_bp)
+from . import copies  # noqa: E402,F401  (registers routes on erp_bp)
 from .services.company_settings_service import company  # noqa: E402
 
 # {{ company().name }} in every template, those before signing in included.
