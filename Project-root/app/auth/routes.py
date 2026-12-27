@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import smtplib
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -31,6 +32,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from flask_limiter.util import get_remote_address
 from flask_mail import Connection as FlaskMailConnection
+
+from breaker import Breaker, Open
 
 from .. import limiter, mail
 from ..models.user import User, credential_fingerprint
@@ -127,6 +130,23 @@ _GOOGLE_HTTP.mount(
         )
     ),
 )
+
+# With the internet down, a sign-in would hold its thread for 13 s before
+# saying so. After three of those the answer comes at once.
+_GOOGLE = Breaker("google sign-in", failures=3, wait=30, on=RequestException)
+
+
+def _ask_google(send, *args, **kwargs):
+    try:
+        with _GOOGLE.guard():
+            response = send(*args, timeout=_HTTP_TIMEOUT, **kwargs)  # REL-001
+            if response.status_code >= 500:
+                response.raise_for_status()
+            return response
+    except Open as exc:
+        # What the callers already know as "could not reach Google".
+        raise requests.exceptions.ConnectionError(str(exc)) from exc
+
 
 # What the login page tells an operator whose Google sign-in died before it
 # could finish. Codes rather than free text: the value travels back in a
@@ -264,6 +284,16 @@ _MAIL_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mtc-mail")
 # hole is not indistinguishable from one.
 _SMTP_TIMEOUT_SECONDS = 20
 
+# A relay that is down would otherwise be waited for once per queued mail, two
+# at a time, long after it is back. A refused address is an answer.
+_MAIL_RELAY = Breaker(
+    "mail",
+    failures=3,
+    wait=60,
+    on=OSError,  # smtplib's own errors are among these
+    ignore=(smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError),
+)
+
 
 class _TimeoutConnection(FlaskMailConnection):
     """flask-mail's Connection, with a socket timeout.
@@ -276,8 +306,6 @@ class _TimeoutConnection(FlaskMailConnection):
     """
 
     def configure_host(self):
-        import smtplib
-
         if self.mail.use_ssl:
             host = smtplib.SMTP_SSL(
                 self.mail.server, self.mail.port, timeout=_SMTP_TIMEOUT_SECONDS
@@ -300,8 +328,9 @@ def _deliver(app, to_email: str, message) -> bool:
     """Runs on the pool. Owns its own app context -- the request's is gone."""
     with app.app_context():
         try:
-            with _TimeoutConnection(mail) as connection:
-                connection.send(message)
+            with _MAIL_RELAY.guard():
+                with _TimeoutConnection(mail) as connection:
+                    connection.send(message)
             app.logger.info("[ForgotPassword] Reset email delivered to %s", to_email)
             return True
         except Exception as e:  # noqa: BLE001 -- a broken relay must not kill the pool thread
@@ -404,10 +433,7 @@ def _google_cfg():
     if cached is not None and (time.monotonic() - cached[0]) < _GOOGLE_CFG_TTL_SECONDS:
         return cached[1]
 
-    response = _GOOGLE_HTTP.get(
-        current_app.config["GOOGLE_DISCOVERY_URL"],
-        timeout=_HTTP_TIMEOUT,
-    )
+    response = _ask_google(_GOOGLE_HTTP.get, current_app.config["GOOGLE_DISCOVERY_URL"])
     response.raise_for_status()
     cfg = response.json()
     _GOOGLE_CFG_CACHE = (time.monotonic(), cfg)
@@ -1025,7 +1051,8 @@ def auth_google_callback():
             redirect_url=redirect_uri,
             code=code,
         )
-        token_response = _GOOGLE_HTTP.post(
+        token_response = _ask_google(
+            _GOOGLE_HTTP.post,
             token_url,
             headers=headers,
             data=body,
@@ -1033,18 +1060,14 @@ def auth_google_callback():
                 current_app.config["GOOGLE_CLIENT_ID"],
                 current_app.config["GOOGLE_CLIENT_SECRET"],
             ),
-            timeout=_HTTP_TIMEOUT,  # REL-001
         )
         token_response.raise_for_status()
         client.parse_request_body_response(json.dumps(token_response.json()))
 
         userinfo_endpoint = google_cfg["userinfo_endpoint"]
         uri, headers, body = client.add_token(userinfo_endpoint)
-        userinfo_response = _GOOGLE_HTTP.get(
-            uri,
-            headers=headers,
-            data=body,
-            timeout=_HTTP_TIMEOUT,  # REL-001
+        userinfo_response = _ask_google(
+            _GOOGLE_HTTP.get, uri, headers=headers, data=body
         )
         userinfo_response.raise_for_status()
         user_info = userinfo_response.json()

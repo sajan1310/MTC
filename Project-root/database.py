@@ -8,7 +8,16 @@ import psycopg2
 import psycopg2.extras
 from psycopg2 import pool
 
+from breaker import Breaker
+
 db_pool = None
+
+# Around drawing a connection, not around queries: an idle one is handed out
+# without asking the server anything, so what is counted here is failing to
+# connect. One second, because a restart of Postgres is over in two.
+_CONNECTING = Breaker(
+    "database", failures=5, wait=1, on=(psycopg2.OperationalError, OSError)
+)
 
 
 def _warn_if_clock_frames_disagree(app, session_timezone: str) -> None:
@@ -343,6 +352,28 @@ class _DictCursor(psycopg2.extensions.cursor):
         return dict(zip(self._names(), super().__next__()))
 
 
+def _draw_connection():
+    """A live connection from the pool."""
+    conn = db_pool.getconn()
+    # Verify connection is still alive (handles stale connections). A restart
+    # drops every idle connection at once, so the replacement can be just as
+    # dead: keep drawing. The pool holds at most minconn idle, and past those
+    # it opens a fresh one.
+    for _ in range(db_pool.minconn + 1):
+        if not _server_hung_up(conn):
+            break
+        # Try to log warning if Flask app context is available
+        try:
+            from flask import current_app
+
+            current_app.logger.warning("Stale connection detected, reconnecting...")
+        except (ImportError, RuntimeError):
+            print("WARNING: Stale connection detected, reconnecting...")
+        db_pool.putconn(conn, close=True)
+        conn = db_pool.getconn()
+    return conn
+
+
 @contextmanager
 def get_conn(cursor_factory=None, autocommit=False):
     """
@@ -384,28 +415,8 @@ def get_conn(cursor_factory=None, autocommit=False):
     conn = None
     cur = None
     try:
-        # Get connection from pool
-        conn = db_pool.getconn()
-
-        # Verify connection is still alive (handles stale connections). A
-        # restart drops every idle connection at once, so the replacement can
-        # be just as dead: keep drawing. The pool holds at most minconn idle,
-        # and past those it opens a fresh one.
-        for _ in range(db_pool.minconn + 1):
-            if not _server_hung_up(conn):
-                break
-            # Try to log warning if Flask app context is available
-            try:
-                from flask import current_app
-
-                current_app.logger.warning("Stale connection detected, reconnecting...")
-            except (ImportError, RuntimeError):
-                print("WARNING: Stale connection detected, reconnecting...")
-            db_pool.putconn(conn, close=True)
-            # Cleared first: if the pool cannot supply another, the handlers
-            # below must not touch the one that has already been handed back.
-            conn = None
-            conn = db_pool.getconn()
+        with _CONNECTING.guard():
+            conn = _draw_connection()
 
         conn.autocommit = autocommit
         if cursor_factory is psycopg2.extras.RealDictCursor:

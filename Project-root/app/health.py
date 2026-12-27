@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import time
 
 from flask import current_app, request
 
+import breaker
 import database
 
 _PROCESS_START = time.time()
@@ -167,7 +169,15 @@ def _app_section() -> dict:
         "uptime_seconds": int(time.time() - _PROCESS_START),
         "pid": os.getpid(),
         "debug": bool(current_app.debug),
+        "host": socket.gethostname(),  # which server answered, of several
     }
+
+
+def _outside_section() -> dict:
+    """Each system this worker calls: closed is normal, open means it stopped
+    answering and is not being waited for (breaker.py)."""
+    states = breaker.states()
+    return {**states, "ok": all(state == "closed" for state in states.values())}
 
 
 def _database_section() -> dict:
@@ -290,6 +300,7 @@ _SECTIONS = {
     "app": _app_section,
     "database": _database_section,
     "redis": _redis_section,
+    "breakers": _outside_section,
     "backups": _backups_section,
 }
 

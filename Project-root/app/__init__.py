@@ -1171,8 +1171,9 @@ def create_app(config_name: str | None = None) -> Flask:
                         )
                         return None
                     return User(row)
-        except ConnectionError as e:
-            # The POOL is gone -- infrastructure, not authentication.
+        except (ConnectionError, psycopg2.OperationalError) as e:
+            # The POOL is gone, or the server behind it is -- infrastructure,
+            # not authentication.
             #
             # Falling into the generic handler below returns None, which
             # Flask-Login reads as "no such user": @login_required then
