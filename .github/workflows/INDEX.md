@@ -9,7 +9,6 @@
 ```
 .github/workflows/
 ├── ci.yml                          # Main CI Pipeline
-├── test.yml                        # Dedicated Test Suite
 ├── README.md                       # Complete Documentation (START HERE)
 ├── QUICK_REFERENCE.md              # Quick Commands & Tips
 ├── IMPLEMENTATION_SUMMARY.md       # What Was Built & Why
@@ -132,25 +131,6 @@ python .github/workflows/validate_workflows.py
 
 ---
 
-### [`test.yml`](test.yml) - Test Suite
-**Purpose**: Dedicated testing with comprehensive coverage
-
-**Triggers**:
-- Manual via workflow_dispatch
-- Push to branches (when Python files change)
-- Pull requests (when Python files change)
-
-**Jobs**:
-1. **Unit Tests** - Fast, no DB
-2. **Integration Tests** - With PostgreSQL
-3. **Full Test Suite** - Complete coverage (matrix)
-4. **Test Summary** - Aggregated results
-
-**Runtime**: ~15-20 minutes  
-**Lines**: 443
-
----
-
 ## 🛠️ Tool Files
 
 ### [`validate_workflows.py`](validate_workflows.py) - Comprehensive Validator
@@ -238,7 +218,7 @@ python simple_validate.py
 
 ### "I want to modify the workflows"
 1. Read [`README.md`](README.md) → Advanced Configuration
-2. Make changes to `ci.yml` or `test.yml`
+2. Make changes to `ci.yml`
 3. Validate: `python validate_workflows.py`
 4. Test with [`TESTING_CHECKLIST.md`](TESTING_CHECKLIST.md)
 5. Update documentation if needed
@@ -250,7 +230,6 @@ python simple_validate.py
 | File | Type | Lines | Purpose |
 |------|------|-------|---------|
 | `ci.yml` | Workflow | 386 | CI Pipeline |
-| `test.yml` | Workflow | 443 | Test Suite |
 | `README.md` | Docs | ~500 | Main guide |
 | `QUICK_REFERENCE.md` | Docs | ~400 | Quick help |
 | `IMPLEMENTATION_SUMMARY.md` | Docs | ~600 | Summary |
@@ -282,7 +261,7 @@ python simple_validate.py
 
 ### Advanced (Workflow customization)
 1. [ ] Read [`README.md`](README.md) → Advanced Configuration
-2. [ ] Study workflow files (`ci.yml`, `test.yml`)
+2. [ ] Study the workflow file (`ci.yml`)
 3. [ ] Complete all tests in [`TESTING_CHECKLIST.md`](TESTING_CHECKLIST.md)
 4. [ ] Modify workflows and validate with tools
 

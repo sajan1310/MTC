@@ -30,17 +30,11 @@ def validate_workflow(filepath):
         return False
 
 
-# Validate both workflows
-workflows_dir = Path(r"C:\Users\erkar\OneDrive\Desktop\MTC\.github\workflows")
-ci_yml = workflows_dir / "ci.yml"
-test_yml = workflows_dir / "test.yml"
+ci_yml = Path(__file__).resolve().parent / "ci.yml"
 
 print("🔍 Validating GitHub Actions workflows...\n")
 
-all_valid = True
-all_valid &= validate_workflow(ci_yml)
-print()
-all_valid &= validate_workflow(test_yml)
+all_valid = validate_workflow(ci_yml)
 
 print("\n" + "=" * 50)
 if all_valid:

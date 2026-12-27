@@ -4,7 +4,8 @@
 # Purpose: Automates build validation, code quality checks, security scanning,
 #          and comprehensive testing for the Flask-based MTC application.
 #
-# Triggers: Runs on push to main/develop branches and on pull requests
+# Triggers: Runs on push to main/develop branches and on pull requests, or by
+#           hand (gh workflow run ci.yml --ref <branch>)
 #
 # Jobs:
 #   1. lint       - Code quality and style validation (Ruff)
@@ -22,6 +23,7 @@
 name: CI Pipeline
 
 on:
+  workflow_dispatch:
   push:
     branches: [main, develop]
   pull_request:
@@ -353,6 +355,10 @@ jobs:
       # entered "today" then sorts before a count taken seconds earlier, and
       # the Warehouse Pool tests fail on a calendar no deployment runs on.
       TZ: Asia/Kolkata
+      # How coverage watches the tests. On 3.12 its default took this job from
+      # about 10 minutes to over an hour; sysmon counts the same lines at full
+      # speed. Empty is the default, which is fast on the other versions.
+      COVERAGE_CORE: ${{ matrix.python-version == '3.12' && 'sysmon' || '' }}
 
     steps:
       - name: Checkout repository

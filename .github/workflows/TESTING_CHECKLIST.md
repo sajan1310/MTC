@@ -34,7 +34,6 @@ Use this checklist to verify that the CI/CD workflows are functioning correctly.
 
 - [ ] Verify workflows are in correct location
   - `.github/workflows/ci.yml` ✅
-  - `.github/workflows/test.yml` ✅
 
 - [ ] Check branch names match triggers
   - `main` branch exists ✅
