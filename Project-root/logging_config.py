@@ -21,6 +21,8 @@ from pathlib import Path
 
 from flask.logging import default_handler
 
+import telemetry
+
 try:
     import fcntl
 except ImportError:  # Windows: one process, nobody to take turns with
@@ -75,6 +77,8 @@ class RequestIdFilter(logging.Filter):
 
             if has_request_context():
                 record.request_id = getattr(g, "request_id", None)
+        if not hasattr(record, "trace_id"):
+            record.trace_id = telemetry.trace_id()  # None, and left out, when off
         return True
 
 

@@ -8,6 +8,7 @@ import psycopg2
 import psycopg2.extras
 from psycopg2 import pool
 
+import telemetry
 from breaker import Breaker
 
 db_pool = None
@@ -421,7 +422,7 @@ def get_conn(cursor_factory=None, autocommit=False):
         conn.autocommit = autocommit
         if cursor_factory is psycopg2.extras.RealDictCursor:
             cursor_factory = _DictCursor
-        cur = conn.cursor(cursor_factory=cursor_factory)
+        cur = conn.cursor(cursor_factory=telemetry.cursor(cursor_factory))
 
         yield conn, cur
 

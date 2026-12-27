@@ -33,6 +33,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from flask_limiter.util import get_remote_address
 from flask_mail import Connection as FlaskMailConnection
 
+import telemetry
 from breaker import Breaker, Open
 
 from .. import limiter, mail
@@ -138,7 +139,7 @@ _GOOGLE = Breaker("google sign-in", failures=3, wait=30, on=RequestException)
 
 def _ask_google(send, *args, **kwargs):
     try:
-        with _GOOGLE.guard():
+        with _GOOGLE.guard(), telemetry.span("google sign-in"):
             response = send(*args, timeout=_HTTP_TIMEOUT, **kwargs)  # REL-001
             if response.status_code >= 500:
                 response.raise_for_status()
@@ -328,7 +329,7 @@ def _deliver(app, to_email: str, message) -> bool:
     """Runs on the pool. Owns its own app context -- the request's is gone."""
     with app.app_context():
         try:
-            with _MAIL_RELAY.guard():
+            with _MAIL_RELAY.guard(), telemetry.span("send mail"):
                 with _TimeoutConnection(mail) as connection:
                     connection.send(message)
             app.logger.info("[ForgotPassword] Reset email delivered to %s", to_email)

@@ -59,6 +59,8 @@ import tempfile
 import time
 import zipfile
 
+import telemetry
+
 # Generous next to a purchase order (~4 KB) but far below anything that would
 # tie up a worker. Rejected before the renderer is involved at all.
 MAX_HTML_BYTES = 2_000_000
@@ -423,6 +425,7 @@ def log_availability(logger) -> bool:
     return ok
 
 
+@telemetry.span("render PDF", inside=True)
 def render_pdf(
     body_html: str,
     *,

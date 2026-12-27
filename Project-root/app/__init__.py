@@ -54,6 +54,8 @@ from flask_wtf.csrf import CSRFError
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+import telemetry
+
 # Shared extension instances (do not reassign these later)
 csrf = CSRFProtect()
 login_manager = LoginManager()
@@ -1409,6 +1411,9 @@ def create_app(config_name: str | None = None) -> Flask:
     from .erp import keep_warm
 
     keep_warm.start(app)
+
+    # Traces and metrics, only where somebody has set up a place to send them.
+    telemetry.start(app)
 
     # If specific view function names need exemption but are only available
     # after registration, we try to exempt them but log missing keys.

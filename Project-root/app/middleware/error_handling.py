@@ -303,17 +303,22 @@ def log_response_handler():
         # (logging_config.JsonFormatter) rather than JSON inside the message,
         # which nothing could add up.
         user = getattr(g, "_login_user", None)
+        # A password-reset link is a key for as long as it is valid.
+        path = request.path
+        token = (request.view_args or {}).get("token")
+        if token:
+            path = path.replace(token, "<token>")
         current_app.logger.info(
             "%s %s %s in %.0f ms",
             request.method,
-            request.path,
+            path,
             response.status_code,
             duration,
             extra={
                 "event": "request_end",
                 "request_id": rid,
                 "method": request.method,
-                "path": request.path,
+                "path": path,
                 "status_code": response.status_code,
                 "duration_ms": round(duration, 1),
                 "ip_address": request.remote_addr,

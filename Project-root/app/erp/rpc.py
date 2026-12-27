@@ -21,6 +21,7 @@ from flask import current_app, jsonify, request
 from flask_login import current_user, login_required
 
 import database
+import telemetry
 from app.middleware.request_id import get_request_id
 
 from . import erp_rpc_bp
@@ -308,7 +309,7 @@ def call(method: str):
             # What the screen needs to act on the refusal, when the error says
             # (edit_guard.RecordChanged). build_response blanks a refusal's data.
             result["data"] = getattr(exc, "data", None)
-        except Exception:  # noqa: BLE001 -- see _DOMAIN_ERROR_TYPES above
+        except Exception as exc:  # noqa: BLE001 -- see _DOMAIN_ERROR_TYPES above
             # Anything else is a bug, not a validation message: str(exc) here
             # could be a raw psycopg2/AttributeError/KeyError message exposing
             # internals to the client, and -- critically -- until this change
@@ -318,6 +319,7 @@ def call(method: str):
             # it, tell the user only that something went wrong plus a reference
             # id they can quote to support.
             unhandled = True
+            telemetry.failed(exc)
             request_id = get_request_id()
             current_app.logger.exception(
                 "RPC method %s failed unexpectedly (user=%s, request_id=%s)",
