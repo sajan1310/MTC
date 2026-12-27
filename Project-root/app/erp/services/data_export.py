@@ -4,9 +4,9 @@ The nightly snapshot (db_backup.py) is the backup: it restores the system, and
 only a technician can open it. This is the copy a person can read.
 
 A sheet for each table that has rows. Left out are sign-in secrets and the app's
-own housekeeping (_HOUSEKEEPING, _SECRET); a photo or the logo is a note in its
+own housekeeping (_HOUSEKEEPING, _is_secret); a photo or the logo is a note in its
 cell, because a cell holds 32,767 characters. A new table is in it by itself,
-which is why _SECRET goes by the column's name and not by a list of tables.
+which is why _is_secret goes by the column's name and not by a list of tables.
 """
 
 from __future__ import annotations
