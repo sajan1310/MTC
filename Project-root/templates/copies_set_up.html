@@ -26,8 +26,8 @@
         <p class="form-text">Do this only if the person who looks after your ERP sent you this page. Use a computer that
             only you and people you trust can open: the copies hold everything in the system.</p>
         <script>
-            document.getElementById('copy').addEventListener('click', function () {
-                var line = document.getElementById('command'), button = this;
+            var line = document.getElementById('command'), button = document.getElementById('copy');
+            button.addEventListener('click', function () {
                 getSelection().selectAllChildren(line);
                 // Without https there is no clipboard API, and a browser may refuse it.
                 (navigator.clipboard ? navigator.clipboard.writeText(line.textContent) : Promise.reject())

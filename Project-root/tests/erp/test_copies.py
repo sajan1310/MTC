@@ -194,6 +194,26 @@ def test_no_copies_without_a_key(
     assert computer.open(path, method=method).status_code == 403, "off the list"
 
 
+def test_another_site_cannot_use_a_signed_in_browser(
+    erp_app, erp_super_admin_client, computer, monkeypatch
+):
+    """The PC has no page to take a CSRF token from, so its two addresses ask
+    for none. A session must then count for nothing there, and the addresses
+    where it does count must go on asking."""
+    before = _run("SELECT * FROM erp.copy_computers")
+    monkeypatch.setitem(erp_app.config, "WTF_CSRF_ENABLED", True)
+    browser = erp_super_admin_client
+    (number,) = _run("SELECT computer_id FROM erp.copy_computers")[0]
+
+    assert browser.post("/copies", data={"name": "Theirs"}).status_code == 400
+    assert browser.post(f"/copies/{number}/remove").status_code == 400
+    assert browser.post("/copies/pair", json={"code": "guess"}).status_code == 403
+    assert browser.post("/copies/done", json={"name": NAME}).status_code == 403
+    assert _run("SELECT * FROM erp.copy_computers") == before
+
+    assert computer.post("/copies/done", json={"name": NAME}).status_code == 200
+
+
 def test_nothing_in_the_database_opens_anything(computer):
     stored = str(_run("SELECT * FROM erp.copy_computers"))
     key = computer.environ_base["HTTP_AUTHORIZATION"].split()[1]
