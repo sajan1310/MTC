@@ -117,7 +117,9 @@ def test_no_value_of_a_statement_is_sent(erp_app, sent):
             psycopg2.extras.DictCursor,
         ):
             with database.get_conn(cursor_factory=factory) as (_conn, cur):
-                cur.execute("SELECT %s AS a, 'O''SECRET' AS b, 4711 AS c", ("SECRET",))
+                cur.execute(
+                    "SELECT %s AS a, 'O''SECRET' AS b, 471147114711 AS c", ("SECRET",)
+                )
                 assert cur.fetchone()[0 if factory is None else "a"] == "SECRET"
         with database.get_conn() as (_conn, cur):
             cur.execute("CREATE TEMP TABLE told (a text) ON COMMIT DROP")
@@ -129,7 +131,8 @@ def test_no_value_of_a_statement_is_sent(erp_app, sent):
             assert cur.fetchone()[0] == 3
     text = sent.as_text()
     assert "SECRET" not in text
-    assert "4711" not in text
+    # Longer than the digits of a time: 4711 was once found in 16:13:28.084711.
+    assert "471147114711" not in text
     assert sent("bulk statement")
     assert sent("SELECT")[0].attributes["db.query.text"] == (
         "SELECT %s AS a, ? AS b, ? AS c"

@@ -403,7 +403,11 @@ def test_the_audit_has_nothing_to_say_about_a_merge(erp_admin_client):
     assert {f["check"] for f in found if beta.lower() in str(f["item"]).lower()} <= {
         "large_count_variance"
     }
-    assert [f["check"] for f in found if number in str(f["refs"])] == []
+    # That the test's Units master has no Pcs is no fault of the merge. It names one
+    # bill as its example, the first by number, and the numbers here are random.
+    assert {f["check"] for f in found if number in str(f["refs"])} <= {
+        "unit_not_in_master"
+    }
 
 
 def test_the_migration_settles_earlier_merges(erp_client):
