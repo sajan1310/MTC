@@ -212,11 +212,7 @@ def save_issue_stock(conn, cur, form_data):
     if not issued_to:
         raise ValueError("Issued To is required.")
 
-    issue_date = date_utils.to_safe_date(form_data.get("date"))
-    if not issue_date:
-        raise ValueError(
-            "Invalid issue date. Accepted formats: DD/MM/YYYY or YYYY-MM-DD."
-        )
+    issue_date = date_utils.entry_date(form_data.get("date"), "issue")
 
     reference = str(form_data.get("reference") or "").strip()
     remarks = str(form_data.get("remarks") or "").strip()

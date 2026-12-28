@@ -68,6 +68,26 @@ def to_safe_date(date_val) -> date | None:
     return date(*parts)
 
 
+def entry_date(date_val, what: str) -> date:
+    """The day somebody typed for a return, a wastage note or an issue.
+
+    A date box takes a year typed as "26" for the year 0026 and calls it
+    valid. Saved like that, the record comes before every count ever taken,
+    so it moves no stock.
+    """
+    day = to_safe_date(date_val)
+    if not day:
+        raise ValueError(
+            f"Invalid {what} date. Accepted formats: DD/MM/YYYY or YYYY-MM-DD."
+        )
+    if day.year < 2000:
+        raise ValueError(
+            f"The {what} date {to_display_string(day)} has the wrong year. "
+            f"Enter all four digits of it, as in {date.today().year}."
+        )
+    return day
+
+
 def to_iso_string(date_val) -> str | None:
     """'YYYY-MM-DD' or None, ports _toSafeDateString."""
     parts = parse_date_parts(date_val)

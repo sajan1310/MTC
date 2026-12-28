@@ -289,8 +289,9 @@ def test_a_return_from_before_a_recount_is_already_inside_it(erp_client):
     yesterday = date.today() - timedelta(days=1)
     body = _return(erp_client, [_pool_line(name, 30)], when=yesterday)
     assert (
-        f'Note: "{name}" was recounted on {date.today():%d/%m/%Y}. What left before '
-        "then is already missing from that count, so the Warehouse Pool does not change."
+        f"Note: This entry is dated {yesterday:%d/%m/%Y}, from before a count: "
+        f'"{name}" was recounted on {date.today():%d/%m/%Y}. What left before a count '
+        "is already missing from it, so the Warehouse Pool does not change."
     ) in _ok(body)["message"]
     assert "Warning" not in body["message"]
     # Once, not again for an Items Stock that has nothing to do with it.

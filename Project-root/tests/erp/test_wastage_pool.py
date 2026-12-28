@@ -255,6 +255,7 @@ def test_wastage_dated_before_a_recount_is_already_inside_it(erp_client):
     yesterday = date.today() - timedelta(days=1)
     body = _log(erp_client, [_pool_line(name, 30)], when=yesterday)
     assert body["success"] is True, body["message"]
+    assert f"This entry is dated {yesterday:%d/%m/%Y}" in body["message"]
     assert f"was recounted on {date.today():%d/%m/%Y}" in body["message"]
     assert "Warning" not in body["message"]
     assert _bucket(erp_client, name)["availableQty"] == 12

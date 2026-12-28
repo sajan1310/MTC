@@ -1129,6 +1129,16 @@ App.Wastage = {
       return;
     }
 
+    const saved = App.State.globalWastage.find(w => String(w.wastageId) === formData.existingWastageId);
+    const question = App.Utils.farDateQuestion('wastage', formData.date, dateToInputValue(saved?.dateRaw, saved?.date));
+    if (question) {
+      App.Utils.confirmAction(question, () => this.save(formData));
+      return;
+    }
+    await this.save(formData);
+  },
+
+  async save(formData) {
     const isEdit = !!formData.existingWastageId;
     const submitBtn = document.getElementById('wastageSubmitBtn');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Saving…'; }
@@ -1345,8 +1355,12 @@ document.addEventListener('DOMContentLoaded', () => {
       ? `Are you sure you want to update Return #${formData.returnNumber}?`
       : `Are you sure you want to record ${formData.returnNumber ? `Return #${formData.returnNumber}` : 'this return'}? It will be taken off ${from}.`;
 
+    const saved = App.State.globalReturns.find(r => String(r.returnNumber) === formData.existingReturnNumber);
+    const farDate = App.Utils.farDateQuestion(
+      'return', formData.returnDate, dateToInputValue(saved?.returnDateRaw, saved?.returnDate));
+
     App.Utils.confirmAction(
-      confirmMsg,
+      [confirmMsg, farDate].filter(Boolean).join('\n\n'),
       async () => {
         setDisabled('returnSubmitBtn', true);
         try {

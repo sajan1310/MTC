@@ -699,7 +699,10 @@
 // longer from the scripts. print-templates.js, print.js, core.js and the
 // modules that print carry it.
 // v150: tidying up. print-templates.js, process.js and stock.js are precached.
-const CACHE_NAME = 'erp-shell-v150';
+// v151: a stock issue, wastage or return dated more than a month back, or in
+// the future, is asked about before it is saved. core.js, issue.js and
+// return.js are precached.
+const CACHE_NAME = 'erp-shell-v151';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',

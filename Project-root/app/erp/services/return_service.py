@@ -375,11 +375,7 @@ def save_return(conn, cur, form_data):
             f'Return number "{return_number}" already exists. Please use a unique return number.'
         )
 
-    return_date = date_utils.to_safe_date(form_data.get("returnDate"))
-    if not return_date:
-        raise ValueError(
-            "Invalid return date. Accepted formats: DD/MM/YYYY or YYYY-MM-DD."
-        )
+    return_date = date_utils.entry_date(form_data.get("returnDate"), "return")
 
     vendor = str(form_data.get("vendor") or "").strip()
     if not vendor:

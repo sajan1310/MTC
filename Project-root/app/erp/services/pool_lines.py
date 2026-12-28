@@ -160,7 +160,9 @@ def check(cur, lines: list, already_taken: dict, at, sub_group_advice: str) -> s
         if short
         else ""
     )
-    return warning + stock_service.recount_note(counted.values(), "the Warehouse Pool")
+    return warning + stock_service.recount_note(
+        counted.values(), "the Warehouse Pool", at
+    )
 
 
 def any_in(cur, lines_table: str, header_ids: list) -> bool:

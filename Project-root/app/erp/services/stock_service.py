@@ -1023,19 +1023,29 @@ _ENTRY_TABLES = {
 }
 
 
-def recount_note(counted, place: str) -> str:
+def recount_note(counted, place: str, dated) -> str:
     """What the message of a save adds about lines that move nothing, because
     a later count already left their units out. That is correct, and without
     a word it looked like an entry that got lost. `counted` holds
-    (label, when counted) for each such line."""
+    (label, when counted) for each such line.
+
+    `dated` is the entry's own date, and the note says it: a date typed wrong
+    is the other reason to end up here, and with only the counts' dates to
+    read, an issue made today seemed to be held against a count months old."""
     by_day: dict = {}
     for label, when in counted:
         by_day.setdefault(f"{when:%d/%m/%Y}", []).append(label)
-    return "".join(
-        f" Note: {', '.join(labels)} {'was' if len(labels) == 1 else 'were'} "
-        f"recounted on {day}. What left before then is already missing from that "
-        f"count, so {place} does not change."
+    if not by_day:
+        return ""
+    counts = "; ".join(
+        f"{', '.join(labels)} {'was' if len(labels) == 1 else 'were'} "
+        f"recounted on {day}"
         for day, labels in by_day.items()
+    )
+    return (
+        f" Note: This entry is dated {dated:%d/%m/%Y}, from before a count: {counts}. "
+        "What left before a count is already missing from it, so "
+        f"{place} does not change. If the date is wrong, edit the entry and correct it."
     )
 
 
@@ -1046,7 +1056,7 @@ def stock_recount_note(cur, entry: str, header_id) -> str:
     cur.execute(
         f"""
         WITH {_ANCHOR_CTE}
-        SELECT l.item_name, l.size, a.at
+        SELECT l.item_name, l.size, a.at, {day} AS dated
           FROM {lines} l
           JOIN {headers} h ON h.id = l.header_id
           JOIN anchor a ON a.name_k = lower(btrim(l.item_name))
@@ -1057,13 +1067,16 @@ def stock_recount_note(cur, entry: str, header_id) -> str:
         """,
         (header_id,),
     )
+    rows = cur.fetchall()
+    if not rows:
+        return ""
     counted = {
         f'"{row["item_name"]}"' + (f" ({row['size']})" if row["size"] else ""): row[
             "at"
         ]
-        for row in cur.fetchall()
+        for row in rows
     }
-    return recount_note(counted.items(), "Items Stock")
+    return recount_note(counted.items(), "Items Stock", rows[0]["dated"])
 
 
 @rpc_method("adjustStockManually", mutation=True)
