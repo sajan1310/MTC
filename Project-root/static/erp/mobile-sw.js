@@ -371,7 +371,8 @@
 // api.js carry it.
 // v138: the company's name, address and GSTIN come from its settings and no
 // longer from the scripts. print-templates.js and mobile.js carry it.
-const CACHE_NAME = 'erp-mobile-shell-v138';
+// v139: tidying up. print-templates.js carries it.
+const CACHE_NAME = 'erp-mobile-shell-v139';
 
 // The shell's own scripts and stylesheet carry ?v=<n>, matching what
 // pages.py renders into mobile.html (it reads this same CACHE_NAME, so

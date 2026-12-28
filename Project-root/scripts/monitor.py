@@ -55,6 +55,7 @@ NOT_COUNTED = ("/erp/render-pdf", "/static/", "/health", "/metrics")
 ATTENTION = {
     "backups": "The newest backup is more than a day and a half old, or has no checksum.",
     "disk.backups": "The disk is almost full.",
+    "copies": "A computer that keeps copies of the data has not collected one for four days. See Copies on a Computer in the app's menu.",
     "redis": "Redis does not answer. The app cannot be restarted without it.",
     "database.durability": "PostgreSQL is set so that a power cut can lose data (fsync, full_page_writes).",
 }
@@ -144,6 +145,7 @@ TITLES = {
     "errors": "requests are failing",
     "backups": "no recent backup",
     "disk.backups": "the disk is almost full",
+    "copies": "a computer no longer collects its copies",
     "redis": "Redis is down",
     "database.durability": "unsafe database settings",
 }

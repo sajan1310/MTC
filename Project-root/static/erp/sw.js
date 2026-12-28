@@ -698,7 +698,8 @@
 // v149: the company's name, address and GSTIN come from its settings and no
 // longer from the scripts. print-templates.js, print.js, core.js and the
 // modules that print carry it.
-const CACHE_NAME = 'erp-shell-v149';
+// v150: tidying up. print-templates.js, process.js and stock.js are precached.
+const CACHE_NAME = 'erp-shell-v150';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',
