@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <title>Keep copies on this computer</title>
+    <link rel="icon" href="{{ company().icon_url(48) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v={{ config.VERSION }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/login.css') }}?v={{ config.VERSION }}">
+</head>
+<body class="login-page">
+    <main class="login-container card setup-card">
+        {% if computer %}
+        <div class="login-header">
+            <h1 class="login-title">Keep copies on this computer</h1>
+            <p class="login-subtitle">{{ company().name or 'Your company' }}'s data, saved here every day by itself. For the computer called {{ computer }}.</p>
+        </div>
+        <ol class="copies-steps">
+            <li>Copy this line:
+                <pre class="companies-command" id="command">{{ command }}</pre>
+                <button type="button" class="button primary full" id="copy">Copy</button></li>
+            <li>Press the <strong>Windows key</strong>, type <strong>powershell</strong> and press <strong>Enter</strong>.</li>
+            <li>Click the right mouse button in the window that opens, then press <strong>Enter</strong>. Wait until it says <strong>Done</strong>.</li>
+        </ol>
+        <p class="form-text">Do this only if the person who looks after your ERP sent you this page. Use a computer that
+            only you and people you trust can open: the copies hold everything in the system.</p>
+        <script>
+            var line = document.getElementById('command'), button = document.getElementById('copy');
+            button.addEventListener('click', function () {
+                getSelection().selectAllChildren(line);
+                // Without https there is no clipboard API, and a browser may refuse it.
+                (navigator.clipboard ? navigator.clipboard.writeText(line.textContent) : Promise.reject())
+                    .catch(function () { return document.execCommand('copy') || Promise.reject(); })
+                    .then(function () { button.textContent = 'Copied'; },
+                        function () { button.textContent = 'Marked. Now press Ctrl and C'; });
+            });
+        </script>
+        {% else %}
+        <div class="login-header">
+            <h1 class="login-title">This link no longer works</h1>
+            <p class="login-subtitle">It works once, and for one day. Ask the person who looks after your ERP for a new one.</p>
+        </div>
+        {% endif %}
+    </main>
+</body>
+</html>

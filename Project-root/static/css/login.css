@@ -551,3 +551,14 @@ body.login-page.login-page--split {
     overflow-wrap: anywhere;
     user-select: all;
 }
+
+/* Copies on a Computer (templates/copies_set_up.html) */
+.copies-steps {
+    margin: 0 0 1.5rem;
+    padding-left: 1.25rem;
+    text-align: left;
+}
+
+.copies-steps li {
+    margin-bottom: 1rem;
+}

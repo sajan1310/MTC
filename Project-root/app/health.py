@@ -296,12 +296,19 @@ def _backups_section() -> dict:
     return section
 
 
+def _copies_section() -> dict:
+    from app.erp import copies
+
+    return copies.health()
+
+
 _SECTIONS = {
     "app": _app_section,
     "database": _database_section,
     "redis": _redis_section,
     "breakers": _outside_section,
     "backups": _backups_section,
+    "copies": _copies_section,
 }
 
 

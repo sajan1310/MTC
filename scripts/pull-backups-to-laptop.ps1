@@ -37,17 +37,17 @@
 #>
 [CmdletBinding()]
 param(
-    [int]$KeepDaily = 60
+    [int]$KeepDaily = 60,
+    # Tailscale first: the laptop is usually not on the factory Wi-Fi.
+    [string[]]$Hosts = @('mtc-erp@100.93.74.28', 'mtc-erp@192.168.31.86'),
+    # Deliberately outside OneDrive: a synced folder would upload the whole
+    # business database to Microsoft's cloud.
+    [string]$LocalDir = 'C:\Users\erkar\mtc-backups'
 )
 
 $ErrorActionPreference = 'Stop'
 
-# Tailscale first: the laptop is usually not on the factory Wi-Fi.
-$Hosts     = @('mtc-erp@100.93.74.28', 'mtc-erp@192.168.31.86')
 $ServerDir = '/opt/mtc/src/backups'
-# Deliberately outside OneDrive: a synced folder would upload the whole
-# business database to Microsoft's cloud.
-$LocalDir  = 'C:\Users\erkar\mtc-backups'
 $LogFile   = Join-Path $LocalDir 'pull.log'
 $StaleHours = 50
 $NamePattern = '^mtc_(\d{8})_(\d{6})\.dump$'
@@ -58,6 +58,15 @@ function Write-Log([string]$Message) {
     $line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
     Add-Content -Path $LogFile -Value $line -Encoding UTF8
     Write-Host $line
+}
+
+# Runs a program without its error output; $LASTEXITCODE says how it went.
+# Windows PowerShell makes an error of the script out of each redirected line,
+# and 'Stop' would end the run there: an address that does not answer would keep
+# the next one from being tried.
+function Invoke-Quietly([scriptblock]$Command) {
+    $ErrorActionPreference = 'Continue'
+    & $Command 2>$null
 }
 
 # A notice in the corner of the screen, for the one thing that must not go
@@ -94,7 +103,7 @@ function Test-Snapshot([string]$DumpPath, [string]$ShaPath) {
     $expected = ((Get-Content $ShaPath -Raw).Trim() -split '\s+')[0].ToLower()
     $actual = (Get-FileHash $DumpPath -Algorithm SHA256).Hash.ToLower()
     if ($expected -ne $actual) { return "checksum mismatch (expected $expected, got $actual)" }
-    $null = & pg_restore -l $DumpPath 2>&1
+    $null = Invoke-Quietly { & pg_restore -l $DumpPath }
     if ($LASTEXITCODE -ne 0) { return 'pg_restore cannot read it' }
     return $null
 }
@@ -110,7 +119,7 @@ try {
     $listing = $null
     foreach ($candidate in $Hosts) {
         # ConnectTimeout keeps an unreachable address to a few seconds.
-        $out = & ssh -o BatchMode=yes -o ConnectTimeout=10 $candidate "ls -1 $ServerDir/" 2>$null
+        $out = Invoke-Quietly { & ssh -o BatchMode=yes -o ConnectTimeout=10 $candidate "ls -1 $ServerDir/" }
         if ($LASTEXITCODE -eq 0) { $server = $candidate; $listing = $out; break }
     }
     if (-not $server) {

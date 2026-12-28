@@ -872,7 +872,7 @@ App.Process = {
     this.clearComponentsTable();
     this.clearColorGroups();
     this._resetFormAxes(null);
-    this.refreshFormColorAxes();
+    void this.refreshFormColorAxes();
     this.clearColorLinks();
     this.toggleColorLinksAvailability(false);
     this.clearContractorRatesTable();
@@ -1055,7 +1055,7 @@ App.Process = {
       App.Utils.showToast(err.message || 'Failed to load process components', true);
     }
     if (seq !== this._modalLoadSeq) return;
-    this.refreshFormColorAxes();
+    void this.refreshFormColorAxes();
     App.ProcessType.populateSelect();
     App.Utils.setSavedChoice(document.getElementById('processFormProcessType'), p.processType, p.processType);
 
@@ -1527,7 +1527,7 @@ App.Process = {
   // later one's result. The same changes can add or drop a Color Axis, so
   // the Primary Axis picker is re-asked here too (refreshFormColorAxes).
   async refreshUpstreamColorCombos() {
-    this.refreshFormColorAxes();
+    void this.refreshFormColorAxes();
     const seq = ++this._upstreamColorSeq;
     const itemNames = new Set();
     document.querySelectorAll('#processComponentsBody tr, #processColorGroupsContainer .proc-colorgroup-body tr').forEach(row => {
@@ -2034,7 +2034,7 @@ App.Process = {
     card.remove();
     this.refreshColorAxisOptions();
     // Its rows may have been the recipe's only pull on a pool axis.
-    this.refreshFormColorAxes();
+    void this.refreshFormColorAxes();
   },
 
   initColorGroupSelect2(card) {
@@ -2083,7 +2083,7 @@ App.Process = {
     if (!tbody || !colorSelect || !colorSelect.value) return;
     // A card without a Color isn't sent on save (serializeComponents), so
     // giving it one can bring its pool rows -- and their axes -- in.
-    this.refreshFormColorAxes();
+    void this.refreshFormColorAxes();
 
     const newColor = colorSelect.value;
     const oldColor = (colorSelect.dataset.prevColor || '').trim();

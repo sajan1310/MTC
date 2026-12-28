@@ -28,6 +28,7 @@ _HOUSEKEEPING = {
     "audit_finding_reviews",
     "audit_runs",
     "bom_access_tokens",
+    "copy_computers",
     "ledger_audit_log",
     "migrations_applied",
     "password_reset_tokens",

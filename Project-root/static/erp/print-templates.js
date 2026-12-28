@@ -2513,7 +2513,7 @@ const PrintTemplates = {
       .split(/-{2,}/)
       .map(seg => seg.trim())
       .filter(seg => seg !== '')
-      .map(seg => esc(seg).replace(/-/g, '$&\u200B'))
+      .map(seg => esc(seg).replaceAll('-', '-\u200B'))
       .join(' ');
     // A colour heads a narrow column: it may break after a hyphen or a
     // slash too ("BLUE-SKY BLUE / BCP").
@@ -2531,7 +2531,7 @@ const PrintTemplates = {
     const small = (text, t) => text
       ? ` <span style="font-weight:400;color:${INK_MUTED};font-size:${t.small}px;">${text}</span>`
       : '';
-    const details = (...parts) => parts.map(v => String(v || '').trim()).filter(Boolean).map(esc).join(' · ');
+    const details = (...parts) => parts.map(v => String(v || '').trim()).filter(Boolean).map(v => esc(v)).join(' · ');
     // The quantity and its unit never part: a column too narrow for both
     // widens the table, which the fit sees, instead of wrapping "Pcs" under
     // the figure.
