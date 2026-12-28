@@ -399,6 +399,16 @@ App.Issue = {
       return;
     }
 
+    const saved = App.State.globalIssues.find(i => String(i.issueId) === formData.existingIssueId);
+    const question = App.Utils.farDateQuestion('issue', formData.date, dateToInputValue(saved?.dateRaw, saved?.date));
+    if (question) {
+      App.Utils.confirmAction(question, () => this.save(formData));
+      return;
+    }
+    await this.save(formData);
+  },
+
+  async save(formData) {
     const isEdit = !!formData.existingIssueId;
     const submitBtn = document.getElementById('issueStockSubmitBtn');
     if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Saving…'; }

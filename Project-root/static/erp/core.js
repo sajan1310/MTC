@@ -1551,6 +1551,26 @@ const App = {
         window.jQuery(selectEl).trigger('change.select2');
     },
 
+    // What to ask before a return, a wastage note or an issue is saved with a
+    // date far from today, or '' when there is nothing to ask. A date box
+    // moves on by itself: "26" and then a "2", with the "1" of December
+    // missed, is 26 February, and an issue saved like that is older than the
+    // counts since and takes nothing off the stock. `saved` is the date the
+    // record already has -- keeping it is nothing to ask about.
+    farDateQuestion(what, date, saved = '') {
+      const DAYS_BACK = 31;
+      // The server refuses a year typed as "26" (0026) and says why.
+      if (!date || date === saved || date < '2000') return '';
+      const days = Math.round((Date.parse(todayIso()) - Date.parse(date)) / 86400000);
+      if (!(days > DAYS_BACK || days < 0)) return '';
+      const shown = date.split('-').reverse().join('/');
+      const away = Math.abs(days) === 1 ? '1 day' : `${Math.abs(days)} days`;
+      return days < 0
+        ? `The ${what} date is ${shown}, ${away} from now. Save it with this date?`
+        : `The ${what} date is ${shown}, ${away} ago. Save it with this date?\n\n`
+          + 'The stock of an item counted since then will not change.';
+    },
+
     confirmAction(message, callback) {
       const msgText = document.getElementById('confirmMessageText');
       if (msgText) {

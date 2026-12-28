@@ -214,9 +214,55 @@ def test_an_entry_dated_before_the_last_count_says_that_stock_stays(erp_client, 
 
     assert _stock(erp_client, name, "24") == 50
     assert (
-        f'Note: "{name}" (24) was recounted on {TODAY:%d/%m/%Y}. What left before '
-        "then is already missing from that count, so Items Stock does not change."
+        f"Note: This entry is dated {EARLIER:%d/%m/%Y}, from before a count: "
+        f'"{name}" (24) was recounted on {TODAY:%d/%m/%Y}. What left before a count is '
+        "already missing from it, so Items Stock does not change. If the date is "
+        "wrong, edit the entry and correct it."
     ) in body["message"]
+
+
+def test_counts_of_different_days_are_told_in_one_note(erp_client, entry):
+    """An issue of 28/12/2026 was saved as 26/02/2026, and the message gave a
+    paragraph for each count and not the date that was wrong."""
+    first, second = item_on_file(erp_client, "Handle"), item_on_file(erp_client, "Tyre")
+    counted = {first: TODAY - timedelta(days=2), second: TODAY}
+    for name, day in counted.items():
+        _count(erp_client, name, 50)
+        with database.get_conn() as (conn, cur):
+            cur.execute(
+                "UPDATE erp.stock_adjustments SET created_at = %s WHERE item_name = %s",
+                (day, name),
+            )
+            conn.commit()
+
+    body = _ok(entry.enter(erp_client, {"name": first}, {"name": second}, day=EARLIER))
+
+    assert body["message"].count("Note:") == 1
+    assert (
+        f"This entry is dated {EARLIER:%d/%m/%Y}, from before a count: "
+        f'"{first}" was recounted on {counted[first]:%d/%m/%Y}; '
+        f'"{second}" was recounted on {TODAY:%d/%m/%Y}.'
+    ) in body["message"]
+
+    # With the date put right, both come off the shelf.
+    number = body["data"][entry.id_key]
+    body = _ok(
+        entry.enter(erp_client, {"name": first}, {"name": second}, existing=number)
+    )
+    assert "Note" not in body["message"]
+    assert (_stock(erp_client, first), _stock(erp_client, second)) == (48, 48)
+
+
+def test_a_year_typed_with_two_digits_is_refused(erp_client, entry):
+    """A date box makes the year 0026 of "26" and calls it valid."""
+    name = item_on_file(erp_client, "Rim")
+    before = len(_call(erp_client, entry.listed)["data"])
+
+    body = entry.enter(erp_client, {"name": name}, day=TODAY.replace(year=26, day=1))
+
+    assert body["success"] is False
+    assert f"/{TODAY:%m}/0026 has the wrong year" in body["message"]
+    assert len(_call(erp_client, entry.listed)["data"]) == before
 
 
 def test_only_the_counted_items_are_named(erp_client, entry):
@@ -237,7 +283,7 @@ def test_only_the_counted_items_are_named(erp_client, entry):
     )
 
     note = body["message"].split("Note: ", 1)[1]
-    assert note.startswith(f'"{counted}", "{second}" were recounted on ')
+    assert f'before a count: "{counted}", "{second}" were recounted on ' in note
     assert other not in note
     assert _stock(erp_client, other) == -2
 

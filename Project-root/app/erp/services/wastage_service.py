@@ -214,11 +214,7 @@ def save_wastage(conn, cur, form_data):
         )
         entered_at = existing["created_at"] or entered_at
 
-    wastage_date = date_utils.to_safe_date(form_data.get("date"))
-    if not wastage_date:
-        raise ValueError(
-            "Invalid wastage date. Accepted formats: DD/MM/YYYY or YYYY-MM-DD."
-        )
+    wastage_date = date_utils.entry_date(form_data.get("date"), "wastage")
 
     vendor = str(form_data.get("vendor") or "").strip()
     remarks = str(form_data.get("remarks") or "").strip()

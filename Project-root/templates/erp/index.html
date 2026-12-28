@@ -251,7 +251,10 @@
     </div>
   </div>
 
-  <div class="modal fade" id="confirmModal" tabindex="-1" aria-hidden="true" style="z-index: 1070;">
+  <!-- Above a form opened on top of another window, which sits at 1070
+       (safeModalShow) and comes later in the page: at the same height the
+       question was behind the form that asked it. -->
+  <div class="modal fade" id="confirmModal" tabindex="-1" aria-hidden="true" style="z-index: 1075;">
     <div class="modal-dialog modal-dialog-centered">
       <div class="modal-content">
         <div class="modal-header bg-warning">

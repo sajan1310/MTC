@@ -123,7 +123,7 @@ def test_a_return_made_before_the_count_is_inside_it(erp_client):
     body = _return(erp_client, name, 30, date.today(), _ago(minutes=2))
 
     assert _stock(erp_client, name) == 68
-    assert f'Note: "{name}" was recounted on' in body["message"]
+    assert f'from before a count: "{name}" was recounted on' in body["message"]
 
 
 def test_a_return_made_after_the_count_comes_off_it(erp_client):
