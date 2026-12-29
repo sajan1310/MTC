@@ -773,6 +773,24 @@ def create_app(config_name: str | None = None) -> Flask:
     # Load configuration and validate
     _load_config(app, config_name)
 
+    # Ahead of every other before_request: the CSRF check below and the rate
+    # limiter answer some requests by themselves, and a request they turn away
+    # needs its own id and start time as well. Registered after them, it was
+    # logged with those of the thread's previous request: a phone whose
+    # sign-in had lapsed was refused in 2 ms and logged as 120 s, which sent
+    # "the app is slow" by e-mail (2026-12-28).
+    if not app.config.get("DISABLE_REQUEST_ID_MIDDLEWARE"):
+        try:
+            from app.middleware import setup_request_id_middleware
+
+            setup_request_id_middleware(app)
+        except Exception:
+            app.logger.exception("Failed to initialize request id middleware")
+
+    from .middleware.error_handling import request_id_middleware
+
+    app.before_request(request_id_middleware)
+
     # Initialize extensions (use module-level instances; don't reassign)
     csrf.init_app(app)
     login_manager.init_app(app)
@@ -1127,15 +1145,6 @@ def create_app(config_name: str | None = None) -> Flask:
     if app.config.get("BASE_URL", "").startswith("https://"):
         app.config["PREFERRED_URL_SCHEME"] = "https"
 
-    # Request ID middleware (optional)
-    if not app.config.get("DISABLE_REQUEST_ID_MIDDLEWARE"):
-        try:
-            from app.middleware import setup_request_id_middleware
-
-            setup_request_id_middleware(app)
-        except Exception:
-            app.logger.exception("Failed to initialize request id middleware")
-
     # Error handlers
     _register_error_handlers(app)
 
@@ -1456,11 +1465,6 @@ def create_app(config_name: str | None = None) -> Flask:
     # Compatibility middleware: warn when clients call underscore-style API paths
     @app.before_request
     def _underscore_api_deprecation_check():
-        from .middleware.error_handling import request_id_middleware
-
-        # PHASE 5: Initialize request ID middleware for tracking
-        request_id_middleware()
-
         path = request.path or ""
         if path.startswith("/api/") and "_" in path:
             if path in _DEPRECATION_WARNED:

@@ -182,3 +182,33 @@ def test_sanitiser_rejects_everything_else(bad):
     from app.middleware.request_id import _sanitize_request_id
 
     assert _sanitize_request_id(bad) is None
+
+
+# ── A request turned away early is still a request of its own ────────────
+
+
+def test_a_refused_request_is_logged_with_its_own_time_and_id(app, caplog):
+    """The CSRF check answers before most of the app has run. It used to run
+    before the request was given an id and a start time too, so a phone whose
+    sign-in had lapsed was logged with those of the thread's previous request:
+    2 ms became 120 s, and the monitor wrote that the app was slow
+    (2026-12-28)."""
+    import logging
+    import time
+
+    from app.middleware.error_handling import RequestContext
+
+    app.config["WTF_CSRF_ENABLED"] = True
+    client = app.test_client()
+    earlier = client.get("/health").headers["X-Request-ID"]
+    RequestContext._get_context()["start_time"] = time.time() - 120
+
+    with caplog.at_level(logging.INFO):
+        reply = client.post("/api/erp/rpc/getMobileDashboard", json={"args": []})
+
+    event = [r for r in caplog.records if getattr(r, "event", "") == "request_end"][-1]
+    assert event.path == "/api/erp/rpc/getMobileDashboard"
+    assert reply.status_code in (400, 401)
+    assert event.status_code == reply.status_code
+    assert event.duration_ms < 60_000
+    assert event.request_id == reply.headers["X-Request-ID"] != earlier
