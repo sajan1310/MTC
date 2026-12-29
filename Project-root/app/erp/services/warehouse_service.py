@@ -2348,6 +2348,28 @@ def _build_warehouse_pool_buckets(
     return buckets
 
 
+_POOL_COLUMNS = (
+    "output_item_name, process_id, product_tag, produced_qty, consumed_qty, "
+    "available_qty, color, counts_toward_total, wasted_qty, returned_qty"
+)
+
+
+def _as_written(row: dict) -> tuple:
+    """A stored pool row as _recalculate_warehouse_pool writes one."""
+    return (
+        row["output_item_name"],
+        row["process_id"],
+        row["product_tag"],
+        float(row["produced_qty"]),
+        float(row["consumed_qty"]),
+        float(row["available_qty"]),
+        row["color"],
+        row["counts_toward_total"],
+        float(row["wasted_qty"]),
+        float(row["returned_qty"]),
+    )
+
+
 def _recalculate_warehouse_pool(cur, events: list | None = None) -> None:
     """Full rebuild of erp.warehouse_pool from source data -- mirrors
     recalculateStock()'s "always rebuild from source data" approach.
@@ -2365,36 +2387,47 @@ def _recalculate_warehouse_pool(cur, events: list | None = None) -> None:
     # overlapping is ordinary, not exotic.
     #
     # Namespace-wide rather than per-bucket: the rebuild has no per-key
-    # granularity to exploit, and it is not on a hot path.
+    # granularity to exploit. So every save that touches the pool waits for
+    # the one before it, and what this function costs is what they wait.
     locks.lock_namespace(cur, locks.POOL)
 
     buckets = _build_warehouse_pool_buckets(cur, include_opening=True, events=events)
 
-    # Rewrite the table from scratch (small dataset -- process count is tiny).
-    cur.execute("DELETE FROM erp.warehouse_pool")
-    for bucket in buckets.values():
-        if not bucket["outputItemName"]:
-            continue
-        cur.execute(
-            """
-            INSERT INTO erp.warehouse_pool
-                (output_item_name, process_id, product_tag, produced_qty, consumed_qty, available_qty, color,
-                 counts_toward_total, wasted_qty, returned_qty)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                bucket["outputItemName"],
-                bucket["processId"],
-                bucket["productTag"],
-                bucket["producedQty"],
-                bucket["consumedQty"],
-                bucket["producedQty"] - bucket["consumedQty"],
-                bucket["color"],
-                _bucket_counts_as_units(bucket),
-                bucket["wastedQty"],
-                bucket["returnedQty"],
-            ),
+    rows = [
+        (
+            bucket["outputItemName"],
+            bucket["processId"],
+            bucket["productTag"],
+            float(bucket["producedQty"]),
+            float(bucket["consumedQty"]),
+            float(bucket["producedQty"] - bucket["consumedQty"]),
+            bucket["color"],
+            _bucket_counts_as_units(bucket),
+            float(bucket["wastedQty"]),
+            float(bucket["returnedQty"]),
         )
+        for bucket in buckets.values()
+        if bucket["outputItemName"]
+    ]
+
+    # Many saves move nothing here -- a lot still being made, a remark -- and
+    # then there is nothing to write.
+    cur.execute(f"SELECT {_POOL_COLUMNS} FROM erp.warehouse_pool ORDER BY id")
+    if rows == [_as_written(row) for row in cur.fetchall()]:
+        return
+
+    # All of it rather than the rows that differ: readers that do not sort
+    # get the rows in the order they were written, and for the colour axes
+    # (process_service._pool_items_by_colors) the first row of an item
+    # decides. In one statement, not one per row: 2,946 of those took most of
+    # a second on the production server (2026-12-28).
+    cur.execute("DELETE FROM erp.warehouse_pool")
+    psycopg2.extras.execute_values(
+        cur,
+        f"INSERT INTO erp.warehouse_pool ({_POOL_COLUMNS}) VALUES %s",
+        rows,
+        page_size=1000,
+    )
 
 
 def _get_real_history_colors_by_process(cur) -> dict:

@@ -3431,12 +3431,23 @@ def get_axis_order_by_process(cur) -> dict:
         if pid:
             components_by_process.setdefault(pid, []).append(component)
 
-    pool_rows = _get_all_warehouse_pool_rows_for_color_axes(cur)
+    # Sorted by item once. Every save that touches the pool comes through
+    # here, and going through the whole pool again for each of 183 processes
+    # was the largest single cost of one (2026-12-29).
+    rows_by_item: dict = {}
+    for row in _get_all_warehouse_pool_rows_for_color_axes(cur):
+        key = row["outputItemName"].strip().lower()
+        rows_by_item.setdefault(key, []).append(row)
     color_links = _get_all_process_color_links(cur)
 
     result: dict = {}
     for pid, components in components_by_process.items():
         try:
+            pool_rows = [
+                row
+                for key in _pool_item_keys(components)
+                for row in rows_by_item.get(key, ())
+            ]
             axes = (
                 _compute_color_axes_for_process(pid, components, pool_rows, color_links)
                 or []
