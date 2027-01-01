@@ -15,12 +15,13 @@ and returns, in whichever worker takes its lock. Production, items and stock,
 the paths that stalled, had gone untouched for 14 hours in every worker.
 
 So a worker that has served nothing for IDLE_SECONDS runs the reads a
-morning starts with -- production, items, process master, the dashboard
-(which also reads stock) -- then a full garbage collection, and again every
-IDLE_SECONDS while it stays idle. That touches the memory those requests
-will touch, in the worker that will serve them, and the database pages
-under them. A worker in use is warm already and is left alone. Each pass
-costs a few seconds of CPU, all of it while nobody is using that worker.
+morning starts with -- the production list, items, process master, the
+dashboard (which also reads stock) -- then a full garbage collection, and
+again every IDLE_SECONDS while it stays idle. That touches the memory those
+requests will touch, in the worker that will serve them, and the database
+pages under them. A worker in use is warm already and is left alone. Each
+pass costs a second or two of CPU, all of it while nobody is using that
+worker.
 
 This is a workaround, not the cure. The cure is on the host -- keep all of
 the VM's memory resident (VMware Workstation: Preferences > Memory, "Fit all
@@ -66,7 +67,10 @@ def warm(app) -> float:
 
     started = time.monotonic()
     with app.app_context():
-        production_service.get_production_data()
+        # The list the screens open. Until 2027-01-01 this read every lot in
+        # full (getProductionData), 13 MB that no screen had asked for since
+        # 2026-12-26.
+        production_service.get_production_list()
         items_service.get_items_data()
         process_service.get_process_data()
         dashboard_service.get_dashboard_data()

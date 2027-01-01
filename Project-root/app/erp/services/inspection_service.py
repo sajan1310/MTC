@@ -163,11 +163,13 @@ MAX_ITEM_REMARK = 500
 
 _BUILTIN_ROLE_LABELS = {"user": "User", "admin": "Admin", "super_admin": "Super Admin"}
 
-_LOT_COLUMNS = """
+# What the list says of a lot (_lot_header), without its sheet.
+_LOT_HEADER_COLUMNS = """
     id, lot_number, production_date, process_id, output_item_name, product_name,
     qty, COALESCE(NULLIF(btrim(status), ''), 'Pending') AS status,
-    custom_components, components_consumed, color_breakdown, updated_at
+    color_breakdown, updated_at
 """
+_LOT_COLUMNS = f"{_LOT_HEADER_COLUMNS}, custom_components, components_consumed"
 
 
 # ── The live Production Sheet, as rows ────────────────────────────────────
@@ -961,14 +963,7 @@ def _load_summaries(cur, inspection_ids) -> dict[int, dict]:
         (inspection_ids,),
     )
     sheets = cur.fetchall()
-    cur.execute(
-        "SELECT inspection_id, item_key, result, fingerprint, snapshot "
-        "FROM erp.lot_inspection_checks WHERE inspection_id = ANY(%s) AND result = %s",
-        (inspection_ids, CHECKED),
-    )
-    checks_by_inspection: dict[int, dict[str, dict]] = {}
-    for r in cur.fetchall():
-        checks_by_inspection.setdefault(r["inspection_id"], {})[r["item_key"]] = r
+    checks_by_inspection = _checks_of(cur, inspection_ids)
     return {
         r["id"]: summarize(
             *merge_checklist(
@@ -979,6 +974,21 @@ def _load_summaries(cur, inspection_ids) -> dict[int, dict]:
         )
         for r in sheets
     }
+
+
+def _checks_of(cur, inspection_ids) -> dict[int, dict[str, dict]]:
+    """{inspection id: its ticks, as _load_checks has them}."""
+    found: dict[int, dict[str, dict]] = {}
+    if not inspection_ids:
+        return found
+    cur.execute(
+        "SELECT inspection_id, item_key, result, fingerprint, snapshot "
+        "FROM erp.lot_inspection_checks WHERE inspection_id = ANY(%s) AND result = %s",
+        (inspection_ids, CHECKED),
+    )
+    for r in cur.fetchall():
+        found.setdefault(r["inspection_id"], {})[r["item_key"]] = r
+    return found
 
 
 def _start_inspection(cur, lot, rows) -> dict:
@@ -1050,6 +1060,10 @@ def _changed_since_cleared(inspection, rows) -> bool:
 
 
 def _inspection_payload(inspection, rows) -> dict:
+    return _inspection_fields(inspection, _changed_since_cleared(inspection, rows))
+
+
+def _inspection_fields(inspection, changed_since_cleared: bool) -> dict:
     if inspection is None:
         return {"status": "", "remarks": "", "reviewNote": ""}
     return {
@@ -1063,7 +1077,7 @@ def _inspection_payload(inspection, rows) -> dict:
         "clearedByName": inspection["cleared_by_name"] or "",
         "clearedByRole": inspection["cleared_by_role"] or "",
         "acknowledged": inspection["acknowledged"] or [],
-        "changedSinceCleared": _changed_since_cleared(inspection, rows),
+        "changedSinceCleared": changed_since_cleared,
         "updatedAt": _iso(inspection["updated_at"]),
     }
 
@@ -1075,6 +1089,101 @@ def _refuse_if_closed(lot, inspection) -> None:
         )
     if inspection is not None and inspection["status"] == STATUS_CLEARED:
         raise ValueError(f"Lot #{lot['lot_number']} has already been cleared.")
+
+
+# ── The list's figures, kept until the lot or its inspection changes ─────
+#
+# What the list shows of a lot's checklist -- how many items, how many ticked,
+# whether the sheet changed since it was cleared -- is worked out from the
+# lot's sheet, its baseline, the sheet it was cleared on and every tick. By
+# 2027-01-01 that was 14 MB of JSON read on every load of the list, for 570
+# inspections, 558 of them cleared and not touched again: 0.8 s on a good day.
+#
+# So each worker keeps the figures per lot, with the stamp of what they were
+# worked out from, and reads the sheets of only the lots whose stamp moved.
+# A stamp is the row_version of the lot, of its inspection and of its newest
+# tick (a trigger moves each on every write), and the number of ticks (taking
+# one away leaves no row behind). The timestamps are there for a database
+# restored from a backup, where the same row_version can come round again.
+#
+# The stamps are read BEFORE the sheets, so a write landing in between files
+# newer figures under an old stamp, which is never asked for again -- and
+# never old figures under a new one.
+
+# {lot id: (stamp, figures)}. Replaced whole, never changed in place, so a
+# worker's threads can read it without a lock.
+_figures_kept: dict[int, tuple] = {}
+
+
+def _list_figures(cur, lots, inspections) -> dict[int, dict]:
+    """{lot id: {itemCount, summary, changedSinceCleared}} for the list.
+
+    `lots` and `inspections` ({lot id: row}) carry row_version and
+    updated_at. Callers only read what comes back."""
+    global _figures_kept
+    cur.execute(
+        "SELECT inspection_id, count(*) AS n, max(row_version) AS newest "
+        "FROM erp.lot_inspection_checks GROUP BY inspection_id"
+    )
+    ticks = {r["inspection_id"]: (r["n"], r["newest"]) for r in cur.fetchall()}
+
+    def stamp(lot) -> tuple:
+        inspection = inspections.get(lot["id"])
+        of_lot = (lot["row_version"], lot["updated_at"])
+        if inspection is None:
+            return of_lot
+        return (
+            *of_lot,
+            inspection["id"],
+            inspection["row_version"],
+            inspection["updated_at"],
+            ticks.get(inspection["id"]),
+        )
+
+    stamps = {lot["id"]: stamp(lot) for lot in lots}
+    before = _figures_kept
+    kept = {
+        lot_id: before[lot_id]
+        for lot_id, now in stamps.items()
+        if lot_id in before and before[lot_id][0] == now
+    }
+    moved = [lot_id for lot_id in stamps if lot_id not in kept]
+    if moved:
+        for lot_id, figures in _work_out_figures(cur, moved).items():
+            kept[lot_id] = (stamps[lot_id], figures)
+    _figures_kept = kept
+    return {lot_id: figures for lot_id, (_stamp, figures) in kept.items()}
+
+
+def _work_out_figures(cur, lot_ids) -> dict[int, dict]:
+    cur.execute(
+        "SELECT p.id AS lot_id, p.custom_components, p.components_consumed, "
+        "       i.id, i.status, i.baseline, i.cleared_sheet, i.item_remarks "
+        "FROM erp.production p "
+        "LEFT JOIN erp.lot_inspections i ON i.production_id = p.id "
+        "WHERE p.id = ANY(%s)",
+        (lot_ids,),
+    )
+    sheets = cur.fetchall()
+    checks_by_inspection = _checks_of(
+        cur, [r["id"] for r in sheets if r["id"] is not None]
+    )
+    figures = {}
+    for r in sheets:
+        inspection = r if r["id"] is not None else None
+        rows = sheet_rows(r["custom_components"], r["components_consumed"])
+        items, removed = merge_checklist(
+            rows,
+            checks_by_inspection.get(r["id"], {}),
+            inspection["baseline"] if inspection else None,
+        )
+        attach_remarks(inspection, items)
+        figures[r["lot_id"]] = {
+            "itemCount": len(rows),
+            "summary": summarize(items, removed),
+            "changedSinceCleared": _changed_since_cleared(inspection, rows),
+        }
+    return figures
 
 
 # ── RPC methods ───────────────────────────────────────────────────────────
@@ -1090,7 +1199,7 @@ def get_inspection_lots():
     ):
         cur.execute(
             f"""
-            SELECT {_LOT_COLUMNS}
+            SELECT {_LOT_HEADER_COLUMNS}, row_version
               FROM erp.production p
              WHERE p.deleted_at IS NULL
                AND (lower(COALESCE(NULLIF(btrim(p.status), ''), 'Pending')) = ANY(%s)
@@ -1100,30 +1209,22 @@ def get_inspection_lots():
             ([s.lower() for s in LOT_STATUSES_TO_INSPECT],),
         )
         lots = cur.fetchall()
-        cur.execute("SELECT * FROM erp.lot_inspections")
+        cur.execute(
+            "SELECT id, production_id, status, remarks, flagged_at, flagged_by_name, "
+            "       review_note, returned_at, cleared_at, cleared_by_name, "
+            "       cleared_by_role, acknowledged, updated_at, row_version "
+            "FROM erp.lot_inspections"
+        )
         inspections = {r["production_id"]: r for r in cur.fetchall()}
-        checks_by_inspection: dict[int, dict[str, dict]] = {}
-        if inspections:
-            cur.execute(
-                "SELECT inspection_id, item_key, result, fingerprint, snapshot "
-                "FROM erp.lot_inspection_checks WHERE inspection_id = ANY(%s) AND result = %s",
-                ([r["id"] for r in inspections.values()], CHECKED),
-            )
-            for r in cur.fetchall():
-                checks_by_inspection.setdefault(r["inspection_id"], {})[
-                    r["item_key"]
-                ] = r
+        figures_by_lot = _list_figures(cur, lots, inspections)
         names = _process_names(cur)
 
     out = []
     for lot in lots:
-        rows = sheet_rows(lot["custom_components"], lot["components_consumed"])
+        figures = figures_by_lot.get(lot["id"])
+        if figures is None:
+            continue  # deleted for good between the two reads
         inspection = inspections.get(lot["id"])
-        checks = checks_by_inspection.get(inspection["id"], {}) if inspection else {}
-        items, removed = merge_checklist(
-            rows, checks, inspection["baseline"] if inspection else None
-        )
-        attach_remarks(inspection, items)
         header = _lot_header(lot, names.get(_text(lot["process_id"]).lower()))
         stamps = [
             s
@@ -1133,10 +1234,11 @@ def get_inspection_lots():
             )
             if s
         ]
-        summary = summarize(items, removed)
-        payload = _inspection_payload(inspection, rows)
+        # A copy: the kept one must stay as it was worked out.
+        summary = dict(figures["summary"])
+        payload = _inspection_fields(inspection, figures["changedSinceCleared"])
         header.update(
-            itemCount=len(rows),
+            itemCount=figures["itemCount"],
             lastUpdated=_iso(max(stamps)) if stamps else "",
             inspection=dict(
                 payload, summary=summary, stage=stage(payload["status"], summary)

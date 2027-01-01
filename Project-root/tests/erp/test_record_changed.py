@@ -495,6 +495,84 @@ def test_a_status_somebody_moved_on_is_not_put_back(
     assert lot.open(erp_client)["status"] == "In Progress"
 
 
+def _tick_first_item(client, lot_id):
+    item = _call(client, "getInspection", lot_id)["data"]["items"][0]
+    _saved(
+        client,
+        "setInspectionCheck",
+        lot_id,
+        item["key"],
+        "checked",
+        item["fingerprint"],
+    )
+
+
+def test_an_inspection_begun_meanwhile_does_not_refuse_the_lot(
+    erp_app, erp_client, erp_admin_client
+):
+    """The inspector's first tick moves the lot to In Progress. The lot form
+    open at the time was refused, and refused again on every try
+    (LOT-PJKI26-0013, six times on 2026-12-31)."""
+    lot = Lot(erp_client, erp_app)
+    opened = lot.open(erp_client)
+    assert opened["status"] == "Pending"
+    _tick_first_item(erp_admin_client, lot.id)
+    assert lot.open(erp_client)["status"] == "In Progress"
+
+    done = lot.save(
+        erp_client, lot.edit("Mine", status="Pending", **lot.expect(opened))
+    )
+    assert done["success"] is True, done["message"]
+    assert (
+        "Its inspection began while you had it open, so it is In Progress."
+        in (done["message"])
+    )
+    now = lot.open(erp_client)
+    assert (now["remarks"], now["status"]) == ("Mine", "In Progress")
+    assert done["data"]["row"]["version"] == now["version"]
+
+    # Saved again from what that save handed back, there is nothing to say.
+    again = lot.save(
+        erp_client, lot.edit("Again", status="In Progress", **lot.expect(now))
+    )
+    assert again["success"] is True, again["message"]
+    assert "inspection" not in again["message"]
+
+
+def test_a_status_chosen_on_the_form_stands_over_the_inspection(
+    erp_app, erp_client, erp_admin_client
+):
+    lot = Lot(erp_client, erp_app)
+    opened = lot.open(erp_client)
+    _tick_first_item(erp_admin_client, lot.id)
+    done = lot.save(
+        erp_client, lot.edit("Mine", status="Completed", **lot.expect(opened))
+    )
+    assert done["success"] is True, done["message"]
+    assert "Its inspection began while you had it open." in done["message"]
+    assert lot.open(erp_client)["status"] == "Completed"
+
+
+@pytest.mark.parametrize("edited_first", [True, False])
+def test_an_inspection_hides_no_other_change(
+    erp_app, erp_client, erp_admin_client, edited_first
+):
+    lot = Lot(erp_client, erp_app)
+    opened = lot.open(erp_client)
+    if not edited_first:
+        _tick_first_item(erp_admin_client, lot.id)
+    theirs = lot.open(erp_admin_client)
+    edit = lot.edit("Theirs", status=theirs["status"], **lot.expect(theirs))
+    assert lot.save(erp_admin_client, edit)["success"] is True
+    if edited_first:
+        _tick_first_item(erp_admin_client, lot.id)
+
+    mine = lot.edit("Mine", status="Pending", **lot.expect(opened))
+    assert lot.save(erp_client, mine)["data"] == {"recordChanged": True}
+    now = lot.open(erp_client)
+    assert (now["remarks"], now["status"]) == ("Theirs", "In Progress")
+
+
 def test_a_process_guards_the_components_its_form_read_as_it_opened(
     erp_app, erp_client, erp_admin_client
 ):

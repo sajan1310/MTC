@@ -946,6 +946,33 @@ def _lot_version(row, lot_refs) -> str:
     return edit_guard.version_of([said, [ref["rowIdx"] for ref in lot_refs or []]])
 
 
+def _only_its_inspection_began(cur, lot_id: int, form_data: dict) -> bool:
+    """Whether all that changed since the form was opened is that an inspector
+    began on the lot: the first tick moves it from Pending to In Progress,
+    the one write inspection_service makes to a lot.
+
+    That tick used to refuse the save, and every save after it from the same
+    form: LOT-PJKI26-0013 was refused six times on 2026-12-31. It undoes
+    nothing the form says, so there is nothing to open the lot again for.
+    With any other change beside it the save is refused as before, and so is
+    one over a status somebody moved on a lot nobody is inspecting.
+    """
+    expected = str(form_data.get("expectedVersion") or "").strip()
+    if not expected:
+        return False
+    cur.execute(
+        f"SELECT {_PRODUCTION_SELECT_COLS} FROM erp.production p "
+        "WHERE p.id = %s AND p.status = 'In Progress' AND EXISTS "
+        "(SELECT 1 FROM erp.lot_inspections i WHERE i.production_id = p.id)",
+        (lot_id,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return False
+    refs = lot_reference_service.load_lot_refs(cur, [lot_id]).get(lot_id)
+    return _lot_version({**row, "status": "Pending"}, refs) == expected
+
+
 def _production_record_fields(row, receipts, lot_refs) -> dict:
     return {
         **_production_list_fields(row, receipts, lot_refs),
@@ -1653,6 +1680,7 @@ def save_production(conn, cur, form_data):
     is_edit = bool(row_idx)
 
     existing = None
+    inspection_note = ""
     if is_edit:
         target_id = _coerce_row_id(
             row_idx, "Invalid production record selected for edit."
@@ -1669,14 +1697,24 @@ def save_production(conn, cur, form_data):
         existing = cur.fetchone()
         if existing is None:
             raise ValueError("Invalid production record selected for edit.")
-        edit_guard.refuse_if_changed(
-            cur,
-            "erp.production",
-            target_id,
-            form_data,
-            lambda: [_fetch_production_record(cur, target_id)],
-            f"Lot #{existing['lot_number']}",
-        )
+        if _only_its_inspection_began(cur, target_id, form_data):
+            inspection_note = "Its inspection began while you had it open."
+            # "Pending" is what the form was opened with, not a choice made
+            # on it. Any other status is one, and stands.
+            if status == "Pending":
+                status = existing["status"]
+                inspection_note = (
+                    f"Its inspection began while you had it open, so it is {status}."
+                )
+        else:
+            edit_guard.refuse_if_changed(
+                cur,
+                "erp.production",
+                target_id,
+                form_data,
+                lambda: [_fetch_production_record(cur, target_id)],
+                f"Lot #{existing['lot_number']}",
+            )
 
         current_process_id = str(existing["process_id"] or "").strip()
         if current_process_id and current_process_id.lower() != process_id.lower():
@@ -1918,6 +1956,8 @@ def save_production(conn, cur, form_data):
     pool_warning = _rebuild_pool(cur, lot_number, pool_short)
 
     message = f"Lot #{lot_number} updated." if is_edit else f"Lot #{lot_number} saved."
+    if inspection_note:
+        message = f"{message} {inspection_note}"
     if sheet_reset:
         message = f"{message} Its Production Sheet now shows these changes, replacing the sheet's earlier edits."
     if dropped_colour_warning:
