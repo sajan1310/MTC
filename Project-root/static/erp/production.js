@@ -617,7 +617,7 @@ App.Production = {
     } finally {
       if (seq === this._listSeq) {
         this._showUpdating(false);
-        this._readAhead();
+        void this._readAhead();
       }
     }
   },
