@@ -431,6 +431,25 @@ def test_keep_warm_runs_the_morning_reads(erp_app):
     assert took >= 0.0
 
 
+def test_keep_warm_reads_the_list_the_screens_open(erp_app, monkeypatch):
+    """Not every lot with its materials, 13 MB that no screen asks for since
+    the Production list travels without them."""
+    read = []
+    real = production_service.get_production_list
+
+    def refuse():
+        raise AssertionError("the warm pass read every lot in full")
+
+    monkeypatch.setattr(production_service, "get_production_data", refuse)
+    monkeypatch.setattr(
+        production_service,
+        "get_production_list",
+        lambda: read.append("list") or real(),
+    )
+    keep_warm.warm(erp_app)
+    assert read == ["list"]
+
+
 # What would turn a read into a change: a statement that writes, takes a row
 # or advisory lock, or moves a sequence. Word-bounded, so updated_at,
 # deleted_at and created_at do not count; and looked for outside quoted

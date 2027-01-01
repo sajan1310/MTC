@@ -563,6 +563,116 @@ def test_the_list_shows_lots_to_inspect_and_lots_already_inspected(erp_app, erp_
     assert lots[completed_inspected]["inspection"]["stage"] == "complete"
 
 
+def _lots(client) -> list:
+    return _ok(_rpc(client, "getInspectionLots"))["data"]
+
+
+def _set_check(client, lot_id, item, result):
+    _ok(
+        _rpc(
+            client,
+            "setInspectionCheck",
+            [lot_id, item["key"], result, item["fingerprint"]],
+            mutation=True,
+        )
+    )
+
+
+def test_the_list_says_the_same_kept_as_read_afresh(
+    erp_app, erp_client, erp_admin_client, monkeypatch
+):
+    """The list keeps each lot's figures until something they came from
+    changes. After every kind of change, what it says from the kept ones is
+    what it says with nothing kept."""
+    lot_id = _insert_lot(erp_app)
+
+    def said():
+        kept = _lots(erp_client)
+        monkeypatch.setattr(insp, "_figures_kept", {})
+        assert kept == _lots(erp_client)
+        lot = next(lot for lot in kept if lot["rowIdx"] == lot_id)
+        summary = lot["inspection"]["summary"]
+        return lot["itemCount"], summary["checked"], lot["inspection"]["stage"]
+
+    assert said() == (3, 0, "not_started")
+
+    first, second, third = _checklist(erp_client, lot_id)["items"]
+    _set_check(erp_client, lot_id, first, "checked")
+    _set_check(erp_client, lot_id, second, "checked")
+    assert said() == (3, 2, "partial")
+    _set_check(erp_client, lot_id, second, "")
+    assert said() == (3, 1, "partial")
+
+    _ok(
+        _rpc(
+            erp_client,
+            "setInspectionItemRemark",
+            [lot_id, third["key"], "Two are bent"],
+            mutation=True,
+        )
+    )
+    assert said() == (3, 1, "partial")
+    mine = next(lot for lot in _lots(erp_client) if lot["rowIdx"] == lot_id)
+    assert mine["inspection"]["summary"]["remarked"] == 1
+
+    _set_consumed(
+        erp_app,
+        lot_id,
+        [dict(COMPONENTS[0], qty=45), *COMPONENTS[1:], _component("Valve Cap", 60)],
+    )
+    assert said() == (4, 0, "not_started")
+    _check_all(erp_client, lot_id)
+    assert said() == (4, 4, "complete")
+
+    _ok(_rpc(erp_client, "clearInspection", [lot_id], mutation=True))
+    assert said() == (4, 4, "cleared")
+    _set_consumed(erp_app, lot_id, COMPONENTS)
+    assert said()[2] == "cleared"
+    mine = next(lot for lot in _lots(erp_client) if lot["rowIdx"] == lot_id)
+    assert mine["inspection"]["changedSinceCleared"] is True
+
+
+def test_the_list_reads_the_sheets_of_changed_lots_only(
+    erp_app, erp_client, monkeypatch
+):
+    lot_id, other_id = _insert_lot(erp_app), _insert_lot(erp_app)
+    _lots(erp_client)
+
+    read = []
+    real = insp._work_out_figures
+
+    def spy(cur, lot_ids):
+        read.append(sorted(lot_ids))
+        return real(cur, lot_ids)
+
+    monkeypatch.setattr(insp, "_work_out_figures", spy)
+    _lots(erp_client)
+    assert read == []
+
+    item = _checklist(erp_client, lot_id)["items"][0]
+    _set_check(erp_client, lot_id, item, "checked")
+    _lots(erp_client)
+    _lots(erp_client)
+    assert read == [[lot_id]]
+
+    _set_check(erp_client, lot_id, item, "")
+    _lots(erp_client)
+    _set_consumed(erp_app, other_id, COMPONENTS[:2])
+    _lots(erp_client)
+    assert read == [[lot_id], [lot_id], [other_id]]
+
+
+def test_a_reader_of_the_list_cannot_change_what_is_kept(erp_app, erp_client):
+    lot_id = _insert_lot(erp_app)
+    with erp_app.app_context():
+        lots = insp.get_inspection_lots()["data"]
+        next(lot for lot in lots if lot["rowIdx"] == lot_id)["inspection"][
+            "summary"
+        ].clear()
+    mine = next(lot for lot in _lots(erp_client) if lot["rowIdx"] == lot_id)
+    assert mine["inspection"]["summary"]["total"] == 3
+
+
 def test_each_row_says_which_item_its_tile_is_grouped_under(erp_app, erp_client):
     """The checklist's tiles are grouped by item (asked 2026-12-14), by the
     Materials List's rule: an item's colour variants, told apart by Color
