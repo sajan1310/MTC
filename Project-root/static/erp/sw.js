@@ -702,7 +702,9 @@
 // v151: a stock issue, wastage or return dated more than a month back, or in
 // the future, is asked about before it is saved. core.js, issue.js and
 // return.js are precached.
-const CACHE_NAME = 'erp-shell-v151';
+// v152: the Production Log's action buttons stand on one line, as tall as the
+// search box. styles.css is precached.
+const CACHE_NAME = 'erp-shell-v152';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',
