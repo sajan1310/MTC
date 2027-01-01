@@ -783,9 +783,12 @@ App.PO = {
   // ensured here (not just inside refreshNarrationList/applyDependentSizeList
   // themselves, which read the shared state synchronously) so the row's
   // Size/Narration suggestions are correct on the very first render instead
-  // of silently empty until those tabs happen to be visited later.
+  // of silently empty until those tabs happen to be visited later. The POs
+  // too, with the vendors they bring: the Dashboard's tile opens this form on
+  // a session that may never have visited this tab.
   async _ensureRowSuggestionData() {
     await Promise.all([
+      this.ensureLoaded(),
       App.Item ? App.Item.ensureLoaded() : Promise.resolve(),
       App.Bill ? App.Bill.ensureLoaded() : Promise.resolve()
     ]);

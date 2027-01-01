@@ -133,6 +133,10 @@ beforeEach(() => {
       sameColor(a, b) { return this.sameText(a, b); },
       isCommonColorGroup: g => String(g ?? '').trim().toUpperCase() === 'COMMON'
     },
+    // What a sheet reads besides its lot, already in.
+    Process: { ensureLoaded: async () => {} },
+    Color: { ensureLoaded: async () => {} },
+    Item: { ensureLoaded: async () => {} },
     Selection: {
       isSelected: (arr, key) => arr.indexOf(key) !== -1,
       updateButton: (id, count, label) => {
