@@ -1809,6 +1809,74 @@
     font-size: 16px;
   }
 
+  /* The action buttons beside or below those controls, as tall as they are
+     and on one line: as the window narrows they first draw closer, then drop
+     the words that say least (.label-extra, then .label-more). The widths are
+     the window's with the side menu open and a scroll bar showing, so there
+     is never less room than they allow for. The ticked rows' buttons have a
+     line of their own, and so never push the others onto a second one. */
+  .list-actions {
+    margin-left: auto;
+  }
+
+  .list-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  /* Space below the buttons, not the line, so none ticked takes no room. */
+  .list-actions-bulk {
+    row-gap: 0;
+  }
+
+  .list-actions-bulk .btn {
+    margin-bottom: 8px;
+  }
+
+  .list-actions .btn {
+    min-height: 39px;
+    padding: 0 12px;
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  @media (max-width: 1419.98px) {
+    .list-actions-row {
+      column-gap: 6px;
+    }
+
+    .list-actions .btn {
+      padding: 0 10px;
+      font-size: 12.5px;
+    }
+  }
+
+  @media (max-width: 1349.98px) {
+    .list-actions .label-extra {
+      display: none;
+    }
+  }
+
+  @media (max-width: 1249.98px) {
+    .list-actions .label-more {
+      display: none;
+    }
+  }
+
+  @media (max-width: 1099.98px) {
+    .list-actions .btn {
+      padding: 0 7px;
+    }
+  }
+
+  @media (max-width: 576px) {
+    .list-actions .btn {
+      flex: 1 1 auto;
+    }
+  }
+
   .list-menu {
     --bs-dropdown-bg: var(--bg-light);
     --bs-dropdown-color: var(--text-primary);

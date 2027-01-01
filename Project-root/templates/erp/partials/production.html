@@ -66,52 +66,58 @@
           </ul>
         </div>
       </div>
-      <div class="d-flex gap-2 flex-wrap justify-content-end">
-        <button class="btn btn-outline-dark fw-bold shadow-sm d-none" id="btnBulkPrintProduction" type="button"
-          onclick="App.Production.bulkPrint()" style="white-space: nowrap;">
-          <i class="bi bi-printer"></i> Print Selected
-        </button>
-        <button class="btn btn-outline-dark fw-bold shadow-sm d-none" id="btnBulkDownloadPdfProduction" type="button"
-          onclick="App.Production.bulkDownloadPDF()" style="white-space: nowrap;">
-          <i class="bi bi-file-earmark-pdf"></i> Download PDFs
-        </button>
-        <button class="btn btn-outline-dark fw-bold shadow-sm d-none" id="btnBulkShareProduction" type="button"
-          onclick="App.Production.bulkShare()" style="white-space: nowrap;">
-          <i class="bi bi-share"></i> Share Selected
-        </button>
-        <button class="btn btn-danger fw-bold shadow-sm d-none" id="btnBulkDeleteProduction" type="button"
-          onclick="App.Production.bulkDelete()" style="white-space: nowrap;">
-          <i class="bi bi-trash"></i> Delete Selected
-        </button>
-        <button class="btn btn-outline-dark fw-bold shadow-sm" type="button"
-          onclick="App.Production.openColorwiseSummaryModal()" style="white-space: nowrap;">
-          <i class="bi bi-palette"></i> Colorwise Summary
-        </button>
-        <button class="btn btn-outline-dark fw-bold shadow-sm" type="button"
-          onclick="App.Production.openWorkOrderModal()" style="white-space: nowrap;">
-          <i class="bi bi-file-earmark-text"></i> Download Work Order
-        </button>
-        <button class="btn btn-outline-dark fw-bold shadow-sm" type="button"
-          onclick="App.MaterialsList.open()" style="white-space: nowrap;">
-          <i class="bi bi-list-check"></i> Materials List
-        </button>
-        <!-- One-off/repeatable repair: rewrites each already-logged lot's stored
-             component narration, unit, and item name (casing only) to the
-             CURRENT Items Master values. New and re-saved lots already write
-             narration fresh (production_service._with_master_narration), so
-             this is for lots logged before a value was set/corrected, or
-             before an item's Base Unit or casing changed. -->
-        <button class="btn btn-outline-secondary fw-bold shadow-sm" id="btnRefreshProductionFromItems" type="button"
-          onclick="App.Production.refreshFromItemsMaster()" style="white-space: nowrap;"
-          title="Refreshes narration, unit, and item name (casing only) stored on every already-logged production lot to match Items Master. Quantities, colours, item identities and status are never changed.">
-          <i class="bi bi-arrow-repeat"></i> Refresh from Items Master
-        </button>
-        <button class="finance-only btn btn-dark fw-bold shadow-sm" type="button" onclick="App.Issue.openIssueModal()"
-          style="white-space: nowrap;">
-          <i class="bi bi-box-arrow-up"></i> Issue Stock
-        </button>
-        <button class="btn btn-success fw-bold shadow-sm" onclick="App.Production.openCreateModal()">+ Log Production
-          Lot</button>
+      <!-- One line each (.list-actions in styles.css): what can be done to
+           the ticked lots, shown while any is ticked, above what is always
+           there. A narrow window leaves out .label-extra, then .label-more. -->
+      <div class="list-actions">
+        <div class="list-actions-row list-actions-bulk">
+          <button class="btn btn-outline-dark fw-bold shadow-sm d-none" id="btnBulkPrintProduction" type="button"
+            onclick="App.Production.bulkPrint()">
+            <i class="bi bi-printer"></i> Print Selected
+          </button>
+          <button class="btn btn-outline-dark fw-bold shadow-sm d-none" id="btnBulkDownloadPdfProduction" type="button"
+            onclick="App.Production.bulkDownloadPDF()">
+            <i class="bi bi-file-earmark-pdf"></i> Download PDFs
+          </button>
+          <button class="btn btn-outline-dark fw-bold shadow-sm d-none" id="btnBulkShareProduction" type="button"
+            onclick="App.Production.bulkShare()">
+            <i class="bi bi-share"></i> Share Selected
+          </button>
+          <button class="btn btn-danger fw-bold shadow-sm d-none" id="btnBulkDeleteProduction" type="button"
+            onclick="App.Production.bulkDelete()">
+            <i class="bi bi-trash"></i> Delete Selected
+          </button>
+        </div>
+        <div class="list-actions-row">
+          <button class="btn btn-outline-dark fw-bold shadow-sm" type="button"
+            onclick="App.Production.openColorwiseSummaryModal()" title="Colorwise Summary">
+            <i class="bi bi-palette"></i> <span>Colorwise<span class="label-more"> Summary</span></span>
+          </button>
+          <button class="btn btn-outline-dark fw-bold shadow-sm" type="button"
+            onclick="App.Production.openWorkOrderModal()" title="Download Work Order">
+            <i class="bi bi-file-earmark-text"></i> <span><span class="label-more">Download </span>Work Order</span>
+          </button>
+          <button class="btn btn-outline-dark fw-bold shadow-sm" type="button"
+            onclick="App.MaterialsList.open()">
+            <i class="bi bi-list-check"></i> Materials List
+          </button>
+          <!-- One-off/repeatable repair: rewrites each already-logged lot's stored
+               component narration, unit, and item name (casing only) to the
+               CURRENT Items Master values. New and re-saved lots already write
+               narration fresh (production_service._with_master_narration), so
+               this is for lots logged before a value was set/corrected, or
+               before an item's Base Unit or casing changed. -->
+          <button class="btn btn-outline-secondary fw-bold shadow-sm" id="btnRefreshProductionFromItems" type="button"
+            onclick="App.Production.refreshFromItemsMaster()"
+            title="Refresh from Items Master: refreshes narration, unit, and item name (casing only) stored on every already-logged production lot to match Items Master. Quantities, colours, item identities and status are never changed.">
+            <i class="bi bi-arrow-repeat"></i> <span>Refresh<span class="label-extra"> from Items Master</span></span>
+          </button>
+          <button class="finance-only btn btn-dark fw-bold shadow-sm" type="button" onclick="App.Issue.openIssueModal()">
+            <i class="bi bi-box-arrow-up"></i> Issue Stock
+          </button>
+          <button class="btn btn-success fw-bold shadow-sm" type="button" onclick="App.Production.openCreateModal()"
+            title="Log Production Lot"><span>+ Log<span class="label-more"> Production</span> Lot</span></button>
+        </div>
       </div>
     </div>
 
