@@ -101,6 +101,42 @@ describe('opening the tab', () => {
     expect(asked('getProductionData')).toEqual([]);
   });
 
+  // The table waited for the items, and those for the stock and every PO,
+  // vendor, bill and return: 6 s for a list that was ready in one (2027-01-01).
+  test('the list is shown while the items are still on their way', async () => {
+    const items = deferred();
+    App.Item.ensureLoaded = jest.fn(() => items.promise);
+    await App.Production.loadData();
+    expect(numbers()).toEqual(['3', '2']);
+    expect(updating()).toBe(false);
+    // Asked for behind it, so the first lot opened need not wait.
+    expect(App.Item.ensureLoaded).toHaveBeenCalled();
+    items.resolve();
+  });
+
+  test('the items are not asked for until the list is in', async () => {
+    const wait = deferred();
+    hold.getProductionList = wait.promise;
+    App.Item.ensureLoaded = jest.fn(async () => {});
+    const loading = App.Production.loadData();
+    await settle();
+    expect(App.Item.ensureLoaded).not.toHaveBeenCalled();
+    wait.resolve();
+    await loading;
+    expect(App.Item.ensureLoaded).toHaveBeenCalledTimes(1);
+  });
+
+  test('the list waits for the process names it shows', async () => {
+    const processes = deferred();
+    App.Process.ensureLoaded = () => processes.promise;
+    const loading = App.Production.loadData();
+    await settle();
+    expect(numbers()).toEqual([]);
+    processes.resolve();
+    await loading;
+    expect(numbers()).toEqual(['3', '2']);
+  });
+
   test('again: the last list at once, then the new one in its place', async () => {
     await App.Production.loadData();
     server.unshift(brief(4));
@@ -205,6 +241,36 @@ describe('a lot is whole before anything is made from it', () => {
     server[1].qty = 25;
     await App.Production.viewProductionSheet(1);
     expect(document.querySelector('tr[data-row-key="2"]').textContent).toContain('25 Units');
+  });
+
+  // Without the items a sheet shows stored narrations and "Pcs" for every
+  // unit, and looks finished.
+  test('a sheet asked for before the items are in waits for them', async () => {
+    const items = deferred();
+    App.Item.ensureLoaded = () => items.promise.then(() => {
+      App.State.globalItems = [{ name: 'Paint 2', size: '', narration: 'Gloss', baseUnit: 'Kg' }];
+    });
+    await App.Production.loadData();
+    const open = App.Production.viewProductionSheet(1);
+    await settle();
+    expect(document.getElementById('productionSheetModal').classList.contains('show')).toBe(false);
+    items.resolve();
+    await open;
+    expect(document.getElementById('productionSheetModal').classList.contains('show')).toBe(true);
+    expect(App.Production._resolveDisplayUnit('Paint 2', '')).toBe('Kg');
+  });
+
+  test('so does the sheet of a lot that is whole already', async () => {
+    await App.Production.loadData();
+    Object.assign(App.State.globalProduction[1], whole(server[1]));
+    const items = deferred();
+    App.Item.ensureLoaded = () => items.promise;
+    const open = App.Production.viewProductionSheet(1);
+    await settle();
+    expect(document.getElementById('productionSheetModal').classList.contains('show')).toBe(false);
+    items.resolve();
+    await open;
+    expect(document.getElementById('productionSheetModal').classList.contains('show')).toBe(true);
   });
 
   test('no answer: no sheet opens', async () => {

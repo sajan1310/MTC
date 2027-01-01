@@ -147,7 +147,7 @@ _LOT_STOCK_MOMENT_SQL = (
 # the higher id, the row entered last.
 #
 # MATERIALIZED is load-bearing. Postgres cannot estimate how many lots
-# survive the JSONB filters in _PRODUCTION_CONSUMED_SQL (it guesses one), so
+# survive the JSONB filters in _LOT_PARTS_CONSUMED_SQL (it guesses one), so
 # left to inline this CTE it re-sorted erp.stock_adjustments once per lot:
 # 7.4 s for the production term on the 2026-10-07 snapshot instead of ~0.1 s.
 # Computed once, it is a few hundred rows hashed for every join.
@@ -370,10 +370,10 @@ _MOVEMENT_SQL = _MOVEMENT_SQL_TEMPLATE.format(
 # Reimplementing that in SQL would duplicate a business rule, which is exactly
 # what this codebase has been careful not to do.
 #
-# So SQL does the part it is good at -- unnesting the JSONB array, discarding
-# POOL-sourced entries, and collapsing everything to one row per
-# (item, size, unit) -- and Python still performs the conversion, once per
-# GROUP rather than once per component.
+# So SQL does the part it is good at -- unnesting the JSONB array and
+# discarding POOL-sourced entries -- and Python collapses the lines to one
+# figure per (item, size, unit) and converts once per GROUP rather than once
+# per component.
 #
 # That regrouping is exact, not an approximation: convert_qty_to_base_unit is
 # strictly linear in qty on both of its branches
@@ -391,43 +391,36 @@ _MOVEMENT_SQL = _MOVEMENT_SQL_TEMPLATE.format(
 # already been counted without them. Marked Completed on its own date after
 # the count, it comes off: the count was taken while the work was going on.
 #
-# The components are expanded once, into their own MATERIALIZED CTE, and
-# only then joined to the anchors. Joined inside the lateral expansion, the
-# planner -- which estimates one surviving lot -- ran a separate hash join
-# per lot against every anchor: 0.41 s on the 2026-10-07 snapshot, twice the
-# unanchored query. One join over the whole expansion keeps it level.
-_PRODUCTION_CONSUMED_SQL = (
+# The lines are read lot by lot and kept (_completed_lot_lines), because the
+# reading is what costs: unpacking 53,000 component lines took 0.64 s of a
+# 0.78 s Stock read on 2027-01-01, and was most of the Dashboard's 1.2 s. The
+# anchors are applied afterwards, in _production_consumed_map, so a new count
+# needs no lot read again.
+_LOT_LINES_SQL = (
     """
-    WITH """
-    + _ANCHOR_CTE
-    + """,
-    comps AS MATERIALIZED (
-        SELECT lower(btrim(comp ->> 'itemName'))                 AS name_k,
-               lower(btrim(COALESCE(comp ->> 'size', '')))       AS size_k,
-               btrim(COALESCE(comp ->> 'unit', ''))              AS unit,
-               COALESCE(NULLIF(comp ->> 'qty', '')::numeric, 0)  AS qty,
-               """
+    SELECT p.id, p.row_version, p.updated_at, """
     + _LOT_STOCK_MOMENT_SQL
-    + """                                       AS at
-        FROM {table} p
-        CROSS JOIN LATERAL jsonb_array_elements(p.components_consumed) AS comp
-        WHERE p.deleted_at IS NULL
-          AND lower(p.status) = 'completed'
-          AND p.id <> ALL(%(in_parts)s::int[])
-          -- jsonb_array_elements ERRORS on a non-array. The Python it
-          -- replaces iterated whatever was there and skipped non-dict
-          -- entries, so a lot whose components_consumed is an object must
-          -- be ignored, not fatal.
-          AND jsonb_typeof(p.components_consumed) = 'array'
-          AND jsonb_typeof(comp) = 'object'
-          AND upper(btrim(COALESCE(comp ->> 'sourceType', ''))) <> 'POOL'
-          AND btrim(COALESCE(comp ->> 'itemName', '')) <> ''
-    )
-    SELECT c.name_k, c.size_k, c.unit, SUM(c.qty) AS qty
-    FROM comps c
-    LEFT JOIN anchor a ON a.name_k = c.name_k AND a.size_k = c.size_k
-    WHERE a.at IS NULL OR c.at > a.at
-    GROUP BY 1, 2, 3
+    + """ AS at, c.name_k, c.size_k, c.unit, c.qty
+      FROM {table} p
+      LEFT JOIN LATERAL (
+            SELECT lower(btrim(comp ->> 'itemName'))                 AS name_k,
+                   lower(btrim(COALESCE(comp ->> 'size', '')))       AS size_k,
+                   btrim(COALESCE(comp ->> 'unit', ''))              AS unit,
+                   COALESCE(NULLIF(comp ->> 'qty', '')::numeric, 0)  AS qty
+              -- jsonb_array_elements ERRORS on a non-array. The Python it
+              -- replaces iterated whatever was there and skipped non-dict
+              -- entries, so a lot whose components_consumed is an object
+              -- must be ignored, not fatal.
+              FROM jsonb_array_elements(
+                       CASE WHEN jsonb_typeof(p.components_consumed) = 'array'
+                            THEN p.components_consumed ELSE '[]'::jsonb END
+                   ) AS comp
+             WHERE jsonb_typeof(comp) = 'object'
+               AND upper(btrim(COALESCE(comp ->> 'sourceType', ''))) <> 'POOL'
+               AND btrim(COALESCE(comp ->> 'itemName', '')) <> ''
+           ) c ON TRUE
+     WHERE p.id = ANY(%(ids)s)
+       AND p.deleted_at IS NULL AND lower(p.status) = 'completed'
 """
 )
 
@@ -437,8 +430,7 @@ _PRODUCTION_CONSUMED_SQL = (
 # colour a component belongs to is a heuristic Python already owns, and it is
 # not re-implemented in SQL -- and arrive as four parallel arrays, one entry
 # per (lot, part, component index). A separate statement rather than a branch
-# of the one above, so the query every Stock read runs is unchanged when
-# nothing is received in parts, which is most of the time.
+# of the one above: its lots are few, and their shares move with every receipt.
 _LOT_PARTS_CONSUMED_SQL = (
     """
     WITH """
@@ -517,7 +509,54 @@ def _movement_map(cur, keys: list | None = None) -> dict:
     }
 
 
-def _production_consumed_map(cur, keys: list | None = None) -> dict:
+# {lot id: (stamp, moment, ((("name|size", unit), qty), ...))} for every
+# Completed lot, as last read by this worker. The stamp is the lot's
+# row_version and updated_at, which a trigger writes on every insert and
+# update, so a changed lot is read again and no other. Everything kept comes
+# from the lot's own row. Replaced whole, never changed in place, so a worker's
+# threads can read it without a lock.
+_lot_lines_kept: dict = {}
+
+
+def _completed_lot_lines(cur, table: str) -> dict:
+    """_lot_lines_kept, brought up to date: the lots Completed now."""
+    global _lot_lines_kept
+    cur.execute(
+        f"SELECT id, row_version, updated_at FROM {table} "
+        "WHERE deleted_at IS NULL AND lower(status) = 'completed'"
+    )
+    stamps = {row["id"]: (row["row_version"], row["updated_at"]) for row in cur}
+    kept = _lot_lines_kept
+    lots = {
+        lot_id: kept[lot_id]
+        for lot_id, stamp in stamps.items()
+        if lot_id in kept and kept[lot_id][0] == stamp
+    }
+    changed = [lot_id for lot_id in stamps if lot_id not in lots]
+    if changed:
+        cur.execute(_LOT_LINES_SQL.format(table=table), {"ids": changed})
+        # The stamp beside the lines is the one they were read under. The few
+        # hundred names and quantities are held once each, not once a line.
+        once: dict = {}
+        read: dict = {}
+        for row in cur:
+            lot = read.setdefault(
+                row["id"], ((row["row_version"], row["updated_at"]), row["at"], [])
+            )
+            if row["name_k"] is not None:
+                group = (f"{row['name_k']}|{row['size_k']}", row["unit"])
+                line = (once.setdefault(group, group), row["qty"])
+                lot[2].append(once.setdefault(line, line))
+        for lot_id, (stamp, moment, lines) in read.items():
+            lots[lot_id] = (stamp, moment, tuple(lines))
+    if changed or len(lots) != len(kept):
+        _lot_lines_kept = lots
+    return lots
+
+
+def _production_consumed_map(
+    cur, keys: list | None = None, anchors: dict | None = None
+) -> dict:
     """{"name|size": base-unit qty} consumed by Completed production lots,
     and by what was received of lots received in parts, that took effect
     after each item's newest count (all of them, for an item never counted).
@@ -536,22 +575,27 @@ def _production_consumed_map(cur, keys: list | None = None) -> dict:
     # Measured, not assumed. The four line tables carry
     # `lower(item_name), lower(size)` expression indexes, so restricting them
     # to a page turns four full scans into index lookups -- 60ms to 18ms at
-    # five years of volume. JSONB component arrays have no such index: the
-    # expansion has to happen before an item name exists to filter on, so an
-    # item filter cannot avoid any work, it can only add a row-wise IN
-    # evaluated against every expanded component. Benchmarked on the same
-    # data: unfiltered 82ms, filter-after-expansion 397ms,
-    # filter-during-expansion 642ms.
+    # five years of volume. Here the lines are already in memory, and adding
+    # all of them up is a few hundredths of a second.
     #
     # So this computes every item every time and the caller looks up the ones
-    # it wants -- which is still a large improvement on the row-by-row Python
-    # fold it replaced, and `keys` is accepted only to keep the two halves'
-    # signatures symmetrical.
+    # it wants, and `keys` is accepted only to keep the two halves' signatures
+    # symmetrical. `anchors` is every item's, when the caller has it already.
     in_parts = lot_receipts.component_shares(cur)
-    cur.execute(
-        _PRODUCTION_CONSUMED_SQL.format(table=table), {"in_parts": list(in_parts)}
-    )
-    rows = cur.fetchall()
+    if anchors is None:
+        anchors = _anchor_map(cur)
+
+    # As numeric, the way the database adds them up, and a float only at the
+    # end: the same figure to the last digit.
+    totals: dict = {}
+    for lot_id, (_stamp, moment, lines) in _completed_lot_lines(cur, table).items():
+        if lot_id in in_parts:
+            continue
+        for group, qty in lines:
+            anchor = anchors.get(group[0])
+            if anchor is None or (moment is not None and moment > anchor[0]):
+                totals[group] = totals.get(group, 0) + qty
+    rows = [(key, unit, qty) for (key, unit), qty in totals.items()]
 
     flat = [
         (lot_id, index, share, moment)
@@ -570,7 +614,10 @@ def _production_consumed_map(cur, keys: list | None = None) -> dict:
                 "moments": moments,
             },
         )
-        rows = list(rows) + cur.fetchall()
+        rows += [
+            (f"{row['name_k']}|{row['size_k']}", row["unit"], row["qty"])
+            for row in cur.fetchall()
+        ]
 
     if not rows:
         return {}
@@ -581,14 +628,13 @@ def _production_consumed_map(cur, keys: list | None = None) -> dict:
     units_map = units_service.get_units_map(cur)
 
     consumed: dict = {}
-    for row in rows:
-        qty = float(row["qty"] or 0)
-        unit = row["unit"]
+    for key, unit, qty in rows:
+        qty = float(qty or 0)
         if unit:
             # Blank unit means "already in the item's Base Unit" -- same
             # convention as the row-by-row version, which guarded on `if unit:`.
             unit_info = items_service.lookup_item_unit_info(
-                item_unit_map, row["name_k"], row["size_k"]
+                item_unit_map, *key.rsplit("|", 1)
             )
             try:
                 qty = units_service.convert_qty_to_base_unit(
@@ -598,7 +644,6 @@ def _production_consumed_map(cur, keys: list | None = None) -> dict:
                 # An unconvertible unit must never block a Stock read -- fall
                 # back to the as-entered qty, exactly as before.
                 pass
-        key = f"{row['name_k']}|{row['size_k']}"
         consumed[key] = consumed.get(key, 0) + qty
     return consumed
 
@@ -674,12 +719,15 @@ def _get_stock_terms(cur, keys: list | None = None) -> StockTerms:
     # (name_lower, size_lower) tuples, which is what makes a paginated read
     # cheap rather than merely smaller. None means "every item", the
     # whole-table behaviour every existing caller relies on.
+    anchors = _anchor_map(cur, keys)
     return StockTerms(
-        anchors=_anchor_map(cur, keys),
+        anchors=anchors,
         moved=_movement_map(cur, keys),
         # Guarded via TABLE_NAMES inside the helper itself -- a no-op until
         # erp.production exists, same as before this was factored out.
-        consumed=_production_consumed_map(cur, keys),
+        consumed=_production_consumed_map(
+            cur, keys, anchors=anchors if keys is None else None
+        ),
     )
 
 
@@ -722,11 +770,11 @@ def _stock_key(name, size) -> str:
 
 # ── What production has used, kept until something it depends on changes ──
 #
-# _production_consumed_map expands every completed lot's components (28,000
-# rows by 2026-11) on every call: ~420 ms, and 99% of opening an inspection
-# checklist, which asks it for a dozen items at a time. The answer only moves
-# when one of its inputs does, so current_stock_of keeps the last one, per
-# worker, with the inputs' signature it was computed under:
+# _production_consumed_map adds up every completed lot's components (44,000
+# lines by 2027-01) on every call, for an inspection checklist that asks it for
+# a dozen items at a time. The answer only moves when one of its inputs does,
+# so current_stock_of keeps the last one, per worker, with the inputs'
+# signature it was computed under:
 #
 #   erp.production / items / units   count, highest row_version (a trigger
 #                                    stamps every insert and update from one
@@ -740,7 +788,7 @@ def _stock_key(name, size) -> str:
 # so a figure is never filed under inputs older than the data it came from.
 # CONSUMED_CACHE_MAX_AGE_S bounds anything a path not listed here could
 # change. Only current_stock_of uses this; the Stock page and the dashboards
-# still compute the map every time.
+# add the kept lines up every time (_completed_lot_lines).
 _CONSUMED_INPUTS_SQL = """
 SELECT concat_ws(';',
   (SELECT concat_ws(',', count(*), max(row_version), max(id)) FROM erp.production),

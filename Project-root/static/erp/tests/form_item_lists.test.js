@@ -189,6 +189,38 @@ describe('from the Dashboard, on a session that never opened Items Master', () =
     expect(document.querySelector('#issueItemsBody .i-item-name').getAttribute('list')).toBe('itemList');
     expect(errors).toEqual([]);
   });
+
+  // It used to get the POs and the vendors only because Items Master brought
+  // them along.
+  test('New PO lists every vendor, and knows what was ordered before', async () => {
+    await App.PO.openCreateModal();
+
+    expect(options('itemList')).toEqual(ITEM_NAMES);
+    expect(options('formVendor')).toEqual(['Avon Cycles', 'Hero Parts']);
+    expect(App.State.globalPOs.map(po => po.poNumber)).toEqual(['1204']);
+    expect(App.State.globalVendors).toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('Items Master, read by a page that only looks items up', () => {
+  const DOCUMENTS = ['getPOData', 'getVendorsData', 'getBillData', 'getReturnData'];
+
+  test('brings the items and their stock, and no documents', async () => {
+    await App.Item.ensureLoaded();
+
+    expect(calls.sort()).toEqual(['getItemsData', 'getStockData']);
+    expect(options('itemList')).toEqual(ITEM_NAMES);
+  });
+
+  test('its own tab still reads what the Pending Order column is made of', async () => {
+    await App.Item.ensureLoaded();
+    await App.Item.loadData({ fresh: true });
+
+    DOCUMENTS.forEach(method => expect(calls).toContain(method));
+    const row = [...document.querySelectorAll('#itemTableBody tr')].find(tr => tr.textContent.includes('14G'));
+    expect(row.textContent).toMatch(/Pending[^0-9]*100/);
+  });
 });
 
 describe('on the Return tab', () => {

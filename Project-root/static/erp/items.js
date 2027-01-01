@@ -45,12 +45,17 @@ App.Item = {
   // Mirrors App.Process.ensureLoaded.
   async ensureLoaded() {
     if (App.State.globalItems && App.State.globalItems.length) return;
-    await this.loadData();
+    await this.loadData({ lookup: true });
   },
 
   // `fresh` is a visit to the tab, which reads the documents behind the
   // Pending Order column again: they may have changed on another computer.
-  async loadData({ fresh = false } = {}) {
+  // `lookup` is another page that only reads the items (ensureLoaded). It
+  // has no use for those documents, and they are most of the work: the POs
+  // bring the vendors, and those the bills and returns. Opening the
+  // Production tab waited for all of it (2027-01-01). A form that needs them
+  // as well asks for them itself, as App.PO._ensureRowSuggestionData does.
+  async loadData({ fresh = false, lookup = false } = {}) {
     const tbody = document.getElementById('itemTableBody');
     if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="text-center p-4">Fetching Items Master…</td></tr>';
 
@@ -70,7 +75,7 @@ App.Item = {
       const [res, stockRes] = await Promise.all([
         Api.call('getItemsData'),
         stockNeeded ? Api.call('getStockData') : Promise.resolve(null),
-        App.PO && hasItemTable ? pendingOrders() : Promise.resolve()
+        App.PO && hasItemTable && !lookup ? pendingOrders() : Promise.resolve()
       ]);
 
       if (stockRes?.success) {

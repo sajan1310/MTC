@@ -505,13 +505,12 @@ App.Production = {
     }
   },
 
-  // True once every one of `lots` is whole. False, with the reason on
-  // screen, when that failed.
+  // True once every one of `lots` is whole, and the lists their sheets read
+  // are in. False, with the reason on screen, when that failed.
   async withWholeLots(lots) {
-    if (!lots.some(p => p && p.brief)) return true;
     document.body.style.cursor = 'progress';
     try {
-      await this._fillIn(lots);
+      await Promise.all([this._fillIn(lots), this._ensureSheetLookups()]);
       return true;
     } catch (err) {
       App.Utils.showToast(`Could not load ${lots.length === 1 ? 'this lot' : 'these lots'}: ${err.message || 'no answer from the server'}`, true);
@@ -519,6 +518,30 @@ App.Production = {
     } finally {
       document.body.style.cursor = '';
     }
+  },
+
+  // What a lot's sheet reads besides the lot. Items Master is more than an
+  // item picker: component narration and Base Unit are resolved live against
+  // globalItems (_resolveDisplayNarration / _resolveDisplayUnit), so without
+  // it every component falls back to its stored narration and a blanket
+  // 'Pcs' unit. Each is a no-op once its list is in.
+  _ensureSheetLookups() {
+    return Promise.all([
+      App.Process.ensureLoaded(),
+      App.Color.ensureLoaded(),
+      App.Item.ensureLoaded()
+    ]);
+  },
+
+  // The same lists, and the products of the lot form, read behind the list
+  // once it is on screen, so the first lot opened need not wait for them.
+  // Whatever opens before they are in asks for its own: _ensureFormLookups,
+  // withWholeLots.
+  _readAhead() {
+    return Promise.all([
+      this._ensureSheetLookups(),
+      typeof App.BOM !== 'undefined' ? App.BOM.ensureProductListLoaded() : null
+    ]).catch(err => console.warn('[Production] reading ahead:', err));
   },
 
   // Which load of the list is the newest, and how many saves have been
@@ -552,32 +575,16 @@ App.Production = {
     }
 
     try {
-      // Items Master is needed for more than the item pickers: component
-      // narration and Base Unit are resolved live against globalItems at
-      // render time (_resolveDisplayNarration / _resolveDisplayUnit), so
-      // without it every component falls back to its stored narration and
-      // a blanket 'Pcs' unit.
-      const lookups = [
-        App.Process.ensureLoaded(),
-        App.Color.ensureLoaded(),
-        App.Item.ensureLoaded(),
-        // The Create/Edit Lot form's "Product (optional -- tags this packed
-        // lot so Dispatch can find it)" dropdown reads App.State.globalBOMs,
-        // and nothing in the Production tab's own path ever filled it: on a
-        // session that had not first visited Clients, Stock's Warehouse
-        // Opening modal, or an unlocked BOM tab, that dropdown offered
-        // "Untagged" and nothing else -- a final-stage lot could not be
-        // tagged at all, and Dispatch could never find it. Loading it here
-        // (idempotent, cost-free, needs no BOM password) covers both the
-        // Create and the Edit path, which are only reachable after this.
-        typeof App.BOM !== 'undefined' ? App.BOM.ensureProductListLoaded() : Promise.resolve()
-      ];
+      // The process names are all the table itself needs. It used to wait
+      // for the colours, products, items and stock too, and the items for
+      // every PO, vendor, bill and return: 6 s on the evening of 2027-01-01,
+      // for a list that was ready in one. See _readAhead.
       // A list asked for before a save and answered after it shows the lot
       // as it was: ask again. Three times at most, for a busy moment.
       let response;
       for (let tries = 0; tries < 3; tries += 1) {
         const writes = this._writes;
-        [response] = await Promise.all([Api.call('getProductionList'), ...lookups]);
+        [response] = await Promise.all([Api.call('getProductionList'), App.Process.ensureLoaded()]);
         // Overtaken by a later load, whose list is the one to show. Whoever
         // waits for this one waits for that.
         if (seq !== this._listSeq) return this._listLoading;
@@ -608,7 +615,10 @@ App.Production = {
         App.Utils.showToast(err.message || 'Failed to load production logs', true);
       }
     } finally {
-      if (seq === this._listSeq) this._showUpdating(false);
+      if (seq === this._listSeq) {
+        this._showUpdating(false);
+        this._readAhead();
+      }
     }
   },
 
@@ -1989,7 +1999,7 @@ App.Production = {
       console.warn('[Print] Production sheet container not found');
       return;
     }
-    if (lots.some(p => p.brief) && !(await this.withWholeLots(lots))) return;
+    if (!(await this.withWholeLots(lots))) return;
 
     // The dialog may have a sheet open behind this; put it back afterwards so
     // printing a selection does not change what the user is looking at.
@@ -2025,7 +2035,7 @@ App.Production = {
   // from "Print Sheet" for the very same lot.
   async bulkDownloadPDF() {
     const lots = this._selectedLots();
-    if (lots.some(p => p.brief) && !(await this.withWholeLots(lots))) return;
+    if (!(await this.withWholeLots(lots))) return;
     const documents = this._selectedSheetDocuments(lots);
     if (!documents.length) return;
     await App.Print.downloadMany(documents, App.Print.bulkZipName('PRD'),
@@ -2035,7 +2045,7 @@ App.Production = {
   // "Share Selected" -- the same files, handed to the share sheet.
   async bulkShare() {
     const lots = this._selectedLots();
-    if (lots.some(p => p.brief) && !(await this.withWholeLots(lots))) return;
+    if (!(await this.withWholeLots(lots))) return;
     const documents = this._selectedSheetDocuments(lots);
     if (!documents.length) return;
     await App.Print.shareMany(documents, App.Print.bulkZipName('PRD'),
@@ -2201,7 +2211,7 @@ App.Production = {
     if (!rowKey) return;
     const p = (App.State.globalProduction || []).find(r => String(r.rowIdx) === String(rowKey));
     if (!p) return;
-    if (p.brief && !(await this.withWholeLots([p]))) return;
+    if (!(await this.withWholeLots([p]))) return;
     if (this._openProductionSheetRowKey() !== String(rowKey)) return;
     this._populateProductionSheetData(p);
   },
@@ -8682,6 +8692,7 @@ App.Production = {
       App.Contractor.ensureLoaded(),
       App.ProcessType.ensureLoaded(),
       App.Model.ensureLoaded(),
+      App.Color ? App.Color.ensureLoaded() : Promise.resolve(),
       App.Item ? App.Item.ensureLoaded() : Promise.resolve(),
       // Never rejects (see its own comment); fills the dropdown itself.
       App.BOM ? App.BOM.ensureProductListLoaded() : Promise.resolve()
@@ -9025,7 +9036,7 @@ App.Production = {
 
     // Only the last sheet asked for opens.
     const seq = this._sheetSeq = (this._sheetSeq || 0) + 1;
-    if (p.brief && !(await this.withWholeLots([p]))) return;
+    if (!(await this.withWholeLots([p]))) return;
     if (seq !== this._sheetSeq) return;
 
     this._populateProductionSheetData(p);

@@ -704,7 +704,10 @@
 // return.js are precached.
 // v152: the Production Log's action buttons stand on one line, as tall as the
 // search box. styles.css is precached.
-const CACHE_NAME = 'erp-shell-v152';
+// v153: the Production tab shows its list without waiting for the items, the
+// stock and every PO, vendor, bill and return. production.js, items.js and
+// po.js are precached.
+const CACHE_NAME = 'erp-shell-v153';
 
 const PRECACHE_URLS = [
   '/erp/offline.html',
